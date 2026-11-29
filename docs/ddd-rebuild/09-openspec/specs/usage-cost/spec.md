@@ -3,7 +3,9 @@
 > Bounded Context：BC-12 用量与成本（目标态）
 > 聚合：A15 UsageLedger
 > 本 Spec 只描述业务规则与不变量；Provider usage 字段/价格表细节见 `../../design.md`。
-> 现状：gateway 未解析 usage；TaskPanel 仅显示前缀缓存；stats 插件为占位。
+> 现状（2026-11-30 更新）：gateway 已解析 usage（登记了 `streamUsage` 的接入方）且未返回 usage 的请求记 `usageUnknown` 条目；
+> 设置页「本会话用量」显示真实 token/成本，缓存命中率取 `prompt_cache_hit_tokens`；「前缀缓存」一行已改述为本地前缀复用率（D5）。
+> **价格表不内置**（价格是易变外部事实——写死会过期成假数据）：唯一供给是设置页手填 JSON，未配置时成本诚实为 `unknown`（D2 裁定的产品形态）。
 
 ---
 
