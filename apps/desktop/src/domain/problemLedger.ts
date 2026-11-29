@@ -31,6 +31,10 @@ export interface LedgerProblem {
   revision?: number
   deletedAt?: string
   snapshot?: LedgerProblemSnapshot
+  /** 2026-11-29 审计修复（门禁强制移到 main）：创建该问题时的会话 ID。
+   * 验收记录按 sessionId 存放（acceptanceStore），main 据此在执行「关闭问题」前查门禁。
+   * 旧数据缺失时为空——此时无法校验，按既有行为放行（不因缺字段而阻断历史数据）。 */
+  sessionId?: string
 }
 
 export interface ProblemLedgerPayload {
@@ -99,6 +103,7 @@ function normalizeOne(value: unknown): LedgerProblem | null {
       : 0
   const updatedAtIso = asString(raw.updatedAtIso) ?? undefined
   const deletedAt = asString(raw.deletedAt) ?? undefined
+  const sessionId = asString(raw.sessionId) ?? undefined
   return {
     id,
     title,
@@ -107,6 +112,7 @@ function normalizeOne(value: unknown): LedgerProblem | null {
     ...(updatedAtIso ? { updatedAtIso } : {}),
     revision,
     ...(deletedAt ? { deletedAt } : {}),
+    ...(sessionId ? { sessionId } : {}),
     ...(normalizeSnapshot(raw.snapshot) ? { snapshot: normalizeSnapshot(raw.snapshot) } : {}),
   }
 }
@@ -218,4 +224,36 @@ export function mergeProblemLedgers(
   const active = sorted.filter((p) => !p.deletedAt).slice(0, PROBLEMS_MAX)
   const tombstones = sorted.filter((p) => p.deletedAt)
   return { problems: [...active, ...tombstones], conflicts }
+}
+
+// ── 2026-11-29 审计修复：关闭问题的门禁强制（原只在前端 disabled 按钮）──
+
+/** 门禁结论是否放行关闭（与 acceptance.evaluateGate 的 verdict 精简对齐，避免领域层反向依赖）。 */
+export type GateVerdictLike = 'passed' | 'passed-with-waivers' | 'failed' | 'incomplete'
+
+/** 从「即将写入的问题列表」中找出由非关闭态变为 closed 的条目。
+ *  只拦截**新关闭**：已是 closed 的条目再次保存（同步/改名）不重复校验，
+ *  否则验收记录被清理后用户将无法再保存台账。 */
+export function newlyClosedProblems(
+  incoming: readonly LedgerProblem[],
+  existing: readonly LedgerProblem[],
+): LedgerProblem[] {
+  const before = new Map(existing.map((p) => [p.id, p]))
+  return incoming.filter((p) => p.status === 'closed' && before.get(p.id)?.status !== 'closed')
+}
+
+/** 判定一个「新关闭」是否被门禁放行。
+ *  - 无 sessionId（旧数据）：无法查验收记录 → 放行（不因缺字段阻断历史台账）
+ *  - 无验收记录：放行（spec「验收记录缺失」场景明确允许显式确认后关闭）
+ *  - 有记录：verdict 必须 passed / passed-with-waivers
+ *  返回 null = 放行；返回字符串 = 拒绝原因（调用方原样回给 renderer）。 */
+export function closeGateRejection(
+  problem: LedgerProblem,
+  verdictOf: (sessionId: string) => GateVerdictLike | null,
+): string | null {
+  if (!problem.sessionId) return null
+  const verdict = verdictOf(problem.sessionId)
+  if (verdict === null) return null
+  if (verdict === 'passed' || verdict === 'passed-with-waivers') return null
+  return `验收未通过（${verdict}）——不能关闭问题「${problem.title}」`
 }

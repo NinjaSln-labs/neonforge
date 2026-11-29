@@ -237,10 +237,13 @@ test('T0 自测 4：交付对账重搭——demo 注入 + silent + 打开已有�
   await page.getByRole('button', { name: '确认问题关闭' }).click()
   await expectVisible(page.locator('.nf-delivery__badge--closed'))
   // 2026-11-25 事件语义补课：问题台账事件载荷——problem.closed 携带 problemId（关闭可审计）
+  // 2026-11-29 审计修复（P1-3-1）：problem.closed 的发射点从 renderer 移到 main——
+  // 关闭要过 main 的验收门禁，renderer 乐观发事件会在被拒时污染审计链。
+  // 因此这里断言「renderer 不再自行写 problem.closed」；携带 problemId 的载荷由主进程侧
+  // tests/unit/problemCloseGate.test.ts 用真实 registerIpc handler 覆盖。
   const problemEvts =
     (await h.readCapture<Array<{ type: string; detail?: Record<string, unknown> }>>(
       '__nfProblem',
     )) ?? []
-  const closed = problemEvts.find((e) => e.type === 'problem.closed')
-  expect(typeof closed?.detail?.problemId).toBe('string')
+  expect(problemEvts.find((e) => e.type === 'problem.closed')).toBeUndefined()
 })

@@ -8,7 +8,7 @@ import { PROBLEMS_MAX as MAX } from '../domain/problemLedger'
 const PROBLEMS_MAX = MAX // 本地别名保持既有调用点不变
 
 // 发送消息 → 创建问题实例（title 截断 20 字；status 执行中；updatedAt 时分；快照 goal=首句）
-export function createProblem(text: string): ProblemInstance {
+export function createProblem(text: string, sessionId?: string): ProblemInstance {
   const title = text.length > 20 ? text.slice(0, 20) + '…' : text
   const now = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
   return {
@@ -19,6 +19,8 @@ export function createProblem(text: string): ProblemInstance {
     updatedAtIso: new Date().toISOString(),
     revision: 1,
     snapshot: { goal: text, decisions: [], authorized: [], pending: [] },
+    // 2026-11-29：记录会话 ID——验收记录按 sessionId 存，main 关闭前据此查门禁
+    ...(sessionId ? { sessionId } : {}),
   }
 }
 
@@ -94,10 +96,17 @@ export async function loadProblemsAuthoritative(
   }
 }
 
-export async function saveProblemsMain(problems: ProblemInstance[]): Promise<void> {
+/** 2026-11-29：返回 main 的拒绝原因（null = 成功或被接受）。
+ *  main 现在会强制验收门禁——拒绝必须让调用方看见，否则用户以为关闭成功而实际没有。 */
+export async function saveProblemsMain(
+  problems: ProblemInstance[],
+): Promise<{ ok: boolean; error?: string }> {
   try {
-    await window.neonforge?.problems?.save?.(problems.slice(0, PROBLEMS_MAX))
+    const r = await window.neonforge?.problems?.save?.(problems.slice(0, PROBLEMS_MAX))
+    if (!r) return { ok: true } // mock 未实现 save：保持既有行为
+    return { ok: r.ok, ...(r.error ? { error: r.error } : {}) }
   } catch {
     /* main 不可用——localStorage 仍保留 */
+    return { ok: true }
   }
 }

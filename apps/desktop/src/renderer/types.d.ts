@@ -556,6 +556,7 @@ export interface ProblemInstance {
   revision?: number // 同步冲突合并版本（ADR-018）
   deletedAt?: string // 同步 tombstone（本阶段 UI 不提供删除）
   snapshot?: ProblemSnapshot // 断点续做快照（可选——旧数据兼容）
+  sessionId?: string // 2026-11-29：创建该问题的会话 ID——main 据此在关闭前查验收门禁
 }
 
 export interface ProblemSyncStatus {

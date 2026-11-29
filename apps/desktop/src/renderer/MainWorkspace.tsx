@@ -347,7 +347,10 @@ function TaskPanel({
           </>
         ) : null}
       </details>
-      <p className="nf-placeholder">待审核变更：无（审核在「产物」区）</p>
+      {/* 2026-11-29 审计修复（#3-18）：原来这里写死「待审核变更：无」——无论真实状态如何都这么显示。
+          产品已把「待审核/已暂存计数」记为 V1.5 延后（00-product-design.md:516），正确做法是**不显示**，
+          而不是显示一个恒为「无」的假状态。改指向真实位置。 */}
+      <p className="nf-placeholder">变更审核在「产物」区</p>
       <details open>
         <summary>本轮用量</summary>
         {usage ? (
@@ -667,7 +670,7 @@ export default function MainWorkspace({
     }
     // 06 问题台账：发送 → 创建问题实例（持久化——断点续做基础；同标题复跑 → 更新状态不新增）
     // 2026-08-04 修复：setActiveProblem 移出 setProblems updater（React 严格模式 updater 双调 + updater 内 setState 反模式——activeProblem 设置不可靠，导致目标确认回写台账失败）
-    const inst = createProblem(text)
+    const inst = createProblem(text, sessionId)
     const dup = problems.find((x) => x.title === inst.title)
     tlog(dup ? 'problem.rerun' : 'problem.created', {
       problemId: dup ? dup.id : inst.id,
@@ -690,9 +693,23 @@ export default function MainWorkspace({
     })
   }
   // 06 问题台账：台账持久化（localStorage 降级；main 为同步权威——ADR-018）
+  // 2026-11-29：main 现在强制验收门禁（关闭前查记录）。拒绝时必须让用户看见，
+  // 并回滚本地乐观关闭——否则 UI 显示已关闭而 main 仍保留旧状态，两边分叉。
+  const [problemSaveError, setProblemSaveError] = useState<string | null>(null)
   useEffect(() => {
     saveProblems(problems)
-    if (problemsHydrated && !demoProblemsRef.current) void saveProblemsMain(problems)
+    if (!problemsHydrated || demoProblemsRef.current) return
+    void saveProblemsMain(problems).then((r) => {
+      if (r.ok) {
+        setProblemSaveError(null)
+        return
+      }
+      setProblemSaveError(r.error ?? '问题台账保存被拒绝')
+      // 回滚：从 main 重新取权威状态（关不掉的条目会回到原状态）
+      void loadProblemsAuthoritative(problems).then((authoritative) => {
+        if (authoritative.length > 0) setProblems(authoritative)
+      })
+    })
   }, [problems, problemsHydrated])
   // 06 问题台账：选中问题——closed 复开 → 复跑（「上次那个再跑一遍」）
   const handleSelectProblem = (id: string) => {
@@ -736,7 +753,9 @@ export default function MainWorkspace({
       })
     }
     if (!activeProblem) return
-    tlog('problem.closed', { problemId: activeProblem })
+    // 2026-11-29 审计修复（P1-3-1）：不再在这里乐观写 problem.closed。
+    // 关不关得掉由 main 的验收门禁决定，事件由 main 在保存成功后发出——
+    // 否则被拒时时间线会留一条假的「已关闭」（审计链污染）。
     setProblems((prev) =>
       prev.map((p) => (p.id === activeProblem ? { ...p, status: 'closed' as const } : p)),
     )
@@ -839,6 +858,13 @@ export default function MainWorkspace({
             2026-08-07 无阶段重构 S4：阶段卡/推进按钮删除 → 目标确认卡 + 执行确认卡（无阶段交互）
             2026-08-07 无阶段修复（用户「最上面的那块都不需要了」）：dock 顶部全清——GoalCard/执行确认卡都删除，
             确认流程全部走对话（模型【目标确认】标记 / 用户打字确认词）——dock 无任何卡片残留 */}
+        {/* 2026-11-29 审计修复（P1-3-1）：验收门禁已移到 main——renderer 只做乐观更新，
+            被拒时网络层回滚并把原因播到这里（原实现只在前端 disabled 关闭按钮，绕过 IPC 即可关） */}
+        {problemSaveError ? (
+          <p className="nf-panel__alert" role="alert">
+            {problemSaveError}
+          </p>
+        ) : null}
         <div className="nf-panel__body">
           {chatTab === 'chat' ? (
             <ConversationPanel

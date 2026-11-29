@@ -38,7 +38,15 @@ import { getPriceStore } from './priceStore.instance.js'
 import { getUsageStore } from './usageStore.instance.js'
 import { getAcceptanceStore } from './acceptanceStore.instance.js'
 import { getProblemLedgerStore } from './problemLedgerStore.instance.js'
-import type { AcceptanceSource } from '../domain/acceptance.js'
+import {
+  closeGateRejection,
+  newlyClosedProblems,
+  normalizeProblemLedger,
+} from '../domain/problemLedger.js'
+import {
+  evaluateGate as evaluateAcceptanceGate,
+  type AcceptanceSource,
+} from '../domain/acceptance.js'
 import { getChangeSetService } from './changeSetService.instance.js'
 import { getTaskQueueStore } from './taskQueueStore.instance.js'
 import { getMcpManager } from './mcpManager.instance.js'
@@ -241,7 +249,41 @@ export function registerIpc(): void {
   ipcMain.handle('problems:save', (_e, opts: { problems: unknown[] }) => {
     const valid = validateIpc(opts, IPC_SCHEMAS.problemsSave)
     if (!valid.ok) return { ok: false, problems: [], error: `参数校验失败：${valid.error}` }
-    return getProblemLedgerStore().save(opts.problems as never)
+    // 2026-11-29 审计修复（P1）：关闭门禁原只在 renderer 靠按钮 disabled 实现，
+    // 绕过 UI（或 renderer 竞态）即可把未过验收的问题写成 closed。main 在此强制：
+    // 对「新关闭」的条目查验收记录，verdict 不是 passed/passed-with-waivers 则整次保存拒绝。
+    const incoming = normalizeProblemLedger(opts.problems)
+    const existing = getProblemLedgerStore().load().problems
+    const acceptanceStore = getAcceptanceStore()
+    const closing: typeof existing = []
+    for (const problem of newlyClosedProblems(incoming, existing)) {
+      const rejection = closeGateRejection(problem, (sid) => {
+        const record = acceptanceStore.get(sid)
+        // null = 无验收记录 → 放行（spec「验收记录缺失」场景）；有记录则取门禁结论
+        return record ? evaluateAcceptanceGate(record).verdict : null
+      })
+      if (rejection) {
+        return { ok: false, problems: existing, error: rejection }
+      }
+      const original = existing.find((p) => p.id === problem.id)
+      if (original) closing.push(original)
+    }
+    // incoming 已规范化（与门禁判定同一份数据），避免再传原始 unknown[] 并被迫 as never
+    const saved = getProblemLedgerStore().save(incoming)
+    // 2026-11-29：problem.closed 改由 main 在验收通过**且落盘成功之后**发出。原实现是 renderer
+    // 点按钮时乐观写的——门禁在 main，被拒时时间线已记下一条假的「已关闭」，而时间线是审计链。
+    // 放在 save 之后：落盘失败也不留假事件。sessionId 取自关闭前的原条目（领域函数拿不到会话）。
+    if (saved.ok) {
+      for (const problem of closing) {
+        logTimeline({
+          session: problem.sessionId,
+          type: 'problem.closed',
+          role: 'system',
+          detail: { problemId: problem.id },
+        })
+      }
+    }
+    return saved
   })
   ipcMain.handle('problems:sync-status', () => getProblemLedgerStore().status())
   ipcMain.handle('problems:set-sync-folder', (_e, opts: { folder: string | null }) => {
