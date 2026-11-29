@@ -22,6 +22,9 @@ interface ProblemLedgerView {
   updatedAtIso?: string
   revision?: number
   deletedAt?: string
+  // 2026-11-29 审计修复（P1-3-1）：验收门禁在 main 关闭前按此查 acceptanceStore。
+  // 漏了这个字段，renderer 创建的 sessionId 就会在类型层被「看不见」——门禁读不到数据只能放行。
+  sessionId?: string
   snapshot?: {
     goal: string
     decisions: string[]

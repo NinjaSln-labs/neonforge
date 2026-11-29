@@ -907,6 +907,12 @@ textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
 }
 .nf-delivery__error svg { flex-shrink: 0; }
 
+/* 2026-11-29 审计修复（P1-3-1）：问题台账保存被 main 门禁拒绝时的横幅 */
+.nf-panel__alert {
+  background: rgba(239, 68, 68, 0.12); border-bottom: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5; font-size: var(--nf-font-sm); padding: var(--nf-space-2) var(--nf-space-3);
+}
+
 /* 2026-08-03 审计修复（B2）：内联 SVG 图标与文本基线对齐（状态点/勾选/标记） */
 .nf-ledger__dot {
   display: inline-flex; vertical-align: -2px;
