@@ -93,195 +93,204 @@ beforeEach(() => {
   handlers.clear()
 })
 
-describe('主进程发点事件（headless IPC harness——真实 registerIpc handler）', () => {
-  it('gateway:stream-chat onUsage → usage.recorded（tokens/cost）与 budget_threshold_reached（一次去重）', async () => {
-    const { initTools } = await import('../../src/main/tools.js')
-    const { registerIpc } = await import('../../src/main/ipc.js')
-    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
-      await import('../../src/main/timelineLogger.js')
+// 2026-11-29：这两类用例走真实存储 IO（WAL 写入 + 时间线 fsync + 回环 HTTP），不做 mock。
+// Mac 高负载下整套跑时被其它 worker 挤占，单例超过 5s 默认上限——放宽超时，不放宽断言。
+describe(
+  '主进程发点事件（headless IPC harness——真实 registerIpc handler）',
+  { timeout: 30_000 },
+  () => {
+    it('gateway:stream-chat onUsage → usage.recorded（tokens/cost）与 budget_threshold_reached（一次去重）', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+        await import('../../src/main/timelineLogger.js')
 
-    // 隔离目录（真实存储代码 + 时间线 Outbox）
-    rmSync(UD, { recursive: true, force: true })
-    mkdirSync(path.join(UD, 'config'), { recursive: true })
-    mkdirSync(path.join(UD, 'logs'), { recursive: true })
-    setTimelineUserData(UD)
-    resetTimelineRuntimeState()
+      // 隔离目录（真实存储代码 + 时间线 Outbox）
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
 
-    // 月预算 0（任何花费 ≥ 0 即达阈值 → 事件必然触发）
-    const budget = await import('../../src/main/budgetStore.instance.js')
-    budget.getBudgetStore().save({ limitUsd: 0, pauseOnReach: false })
-    // 价格表：100 in + 20 out → 精确成本可断言
-    const price = await import('../../src/main/priceStore.instance.js')
-    price.getPriceStore().save({
-      version: 'harness-v1',
-      models: {
-        'commandcode:deepseek/deepseek-v4.1-flash': {
-          promptPerMillion: 1,
-          completionPerMillion: 2,
+      // 月预算 0（任何花费 ≥ 0 即达阈值 → 事件必然触发）
+      const budget = await import('../../src/main/budgetStore.instance.js')
+      budget.getBudgetStore().save({ limitUsd: 0, pauseOnReach: false })
+      // 价格表：100 in + 20 out → 精确成本可断言
+      const price = await import('../../src/main/priceStore.instance.js')
+      price.getPriceStore().save({
+        version: 'harness-v1',
+        models: {
+          'commandcode:deepseek/deepseek-v4.1-flash': {
+            promptPerMillion: 1,
+            completionPerMillion: 2,
+          },
         },
-      },
+      })
+
+      initTools()
+      registerIpc()
+      const handler = handlers.get('gateway:stream-chat')
+      expect(handler).toBeTypeOf('function')
+
+      const sent: Array<Record<string, unknown>> = []
+      const event = {
+        sender: { send: (_ch: string, payload: Record<string, unknown>) => sent.push(payload) },
+      }
+      const r = (await handler!(event, {
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: 'sess-usage-1',
+      })) as { ok: boolean }
+      expect(r.ok).toBe(true)
+      // SSE 内容透传到 renderer
+      expect(sent.some((p) => p.type === 'content' && p.text === 'ok')).toBe(true)
+      expect(sent.at(-1)?.type).toBe('done')
+
+      // —— 时间线载荷断言（Outbox 已同步 drain——文件可立即读）——
+      const readEvents = (session: string) =>
+        readFileSync(timelineFile(session), 'utf-8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+      const events = readEvents('sess-usage-1')
+      const recorded = events.filter((e) => e.type === 'usage.recorded')
+      expect(recorded).toHaveLength(1)
+      // cost = 100/1e6*1 + 20/1e6*2 = 1.4e-4
+      expect(recorded[0]?.detail).toEqual({
+        provider: 'commandcode',
+        model: 'deepseek/deepseek-v4.1-flash',
+        tokens: 120,
+        cost: 0.00014,
+      })
+      const budgetEvt = events.filter((e) => e.type === 'usage.budget_threshold_reached')
+      expect(budgetEvt).toHaveLength(1)
+      expect(budgetEvt[0]?.detail).toEqual({ limit: 0, spent: 0.00014 })
+
+      // 同进程第二轮流：再次达阈值但 budgetNotified 去重 → 不重复发
+      const r2 = (await handler!(event, {
+        messages: [{ role: 'user', content: 'again' }],
+        sessionId: 'sess-usage-1',
+      })) as { ok: boolean }
+      expect(r2.ok).toBe(true)
+      const events2 = readEvents('sess-usage-1')
+      expect(events2.filter((e) => e.type === 'usage.recorded')).toHaveLength(2)
+      expect(events2.filter((e) => e.type === 'usage.budget_threshold_reached')).toHaveLength(1)
     })
 
-    initTools()
-    registerIpc()
-    const handler = handlers.get('gateway:stream-chat')
-    expect(handler).toBeTypeOf('function')
+    // 2026-11-29 审计修复（P0）：默认接入方（commandcode）不声明 streamUsage → 上游不回 usage。
+    // 原实现在此直接跳过 onUsage，台账恒空。修复后必须落一条「计量未知」条目，且不计入 token 汇总。
+    it('无 usage 的流 → 仍落 usage.recorded（usageUnknown），token 为 null 且不伪造 0', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+        await import('../../src/main/timelineLogger.js')
+      const { getUsageStore } = await import('../../src/main/usageStore.instance.js')
 
-    const sent: Array<Record<string, unknown>> = []
-    const event = {
-      sender: { send: (_ch: string, payload: Record<string, unknown>) => sent.push(payload) },
-    }
-    const r = (await handler!(event, {
-      messages: [{ role: 'user', content: 'hi' }],
-      sessionId: 'sess-usage-1',
-    })) as { ok: boolean }
-    expect(r.ok).toBe(true)
-    // SSE 内容透传到 renderer
-    expect(sent.some((p) => p.type === 'content' && p.text === 'ok')).toBe(true)
-    expect(sent.at(-1)?.type).toBe('done')
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
+      const handler = handlers.get('gateway:stream-chat')!
+      const event = { sender: { send: () => {} } }
 
-    // —— 时间线载荷断言（Outbox 已同步 drain——文件可立即读）——
-    const readEvents = (session: string) =>
-      readFileSync(timelineFile(session), 'utf-8')
+      sseForNext = noUsageSse()
+      const r = (await handler(event, {
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: 'sess-usage-unknown',
+      })) as { ok: boolean }
+      expect(r.ok).toBe(true)
+
+      const events = readFileSync(timelineFile('sess-usage-unknown'), 'utf-8')
         .split('\n')
         .filter(Boolean)
         .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
-    const events = readEvents('sess-usage-1')
-    const recorded = events.filter((e) => e.type === 'usage.recorded')
-    expect(recorded).toHaveLength(1)
-    // cost = 100/1e6*1 + 20/1e6*2 = 1.4e-4
-    expect(recorded[0]?.detail).toEqual({
-      provider: 'commandcode',
-      model: 'deepseek/deepseek-v4.1-flash',
-      tokens: 120,
-      cost: 0.00014,
+      const recorded = events.filter((e) => e.type === 'usage.recorded')
+      expect(recorded).toHaveLength(1)
+      // tokens 为 null（不是 0）——「未知」不得伪装成精确计量
+      expect(recorded[0]?.detail).toMatchObject({ usageUnknown: true, tokens: null })
+      expect(recorded[0]?.detail?.provider).toBe('commandcode')
+
+      // 台账里有一条 usageUnknown 条目；汇总时不计入 token（entries 计 1）
+      const store = getUsageStore()
+      const entries = store.load().filter((e) => e.sessionId === 'sess-usage-unknown')
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.usageUnknown).toBe(true)
+      const summary = store.summary('sess-usage-unknown')
+      expect(summary.entries).toBe(1)
+      expect(summary.usageUnknownEntries).toBe(1)
+      expect(summary.totalTokens).toBe(0)
     })
-    const budgetEvt = events.filter((e) => e.type === 'usage.budget_threshold_reached')
-    expect(budgetEvt).toHaveLength(1)
-    expect(budgetEvt[0]?.detail).toEqual({ limit: 0, spent: 0.00014 })
 
-    // 同进程第二轮流：再次达阈值但 budgetNotified 去重 → 不重复发
-    const r2 = (await handler!(event, {
-      messages: [{ role: 'user', content: 'again' }],
-      sessionId: 'sess-usage-1',
-    })) as { ok: boolean }
-    expect(r2.ok).toBe(true)
-    const events2 = readEvents('sess-usage-1')
-    expect(events2.filter((e) => e.type === 'usage.recorded')).toHaveLength(2)
-    expect(events2.filter((e) => e.type === 'usage.budget_threshold_reached')).toHaveLength(1)
-  })
+    it('tools:execute bash 失败 → capability.ledger_updated（首个归因 id）与 tool.failed（exit/stderr/命令）', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+        await import('../../src/main/timelineLogger.js')
 
-  // 2026-11-29 审计修复（P0）：默认接入方（commandcode）不声明 streamUsage → 上游不回 usage。
-  // 原实现在此直接跳过 onUsage，台账恒空。修复后必须落一条「计量未知」条目，且不计入 token 汇总。
-  it('无 usage 的流 → 仍落 usage.recorded（usageUnknown），token 为 null 且不伪造 0', async () => {
-    const { initTools } = await import('../../src/main/tools.js')
-    const { registerIpc } = await import('../../src/main/ipc.js')
-    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
-      await import('../../src/main/timelineLogger.js')
-    const { getUsageStore } = await import('../../src/main/usageStore.instance.js')
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
 
-    rmSync(UD, { recursive: true, force: true })
-    mkdirSync(path.join(UD, 'config'), { recursive: true })
-    mkdirSync(path.join(UD, 'logs'), { recursive: true })
-    setTimelineUserData(UD)
-    resetTimelineRuntimeState()
-    initTools()
-    registerIpc()
-    const handler = handlers.get('gateway:stream-chat')!
-    const event = { sender: { send: () => {} } }
+      const handler = handlers.get('tools:execute')
+      expect(handler).toBeTypeOf('function')
+      const projectRoot = '/tmp/nf-main-harness-proj'
+      mkdirSync(projectRoot, { recursive: true })
 
-    sseForNext = noUsageSse()
-    const r = (await handler(event, {
-      messages: [{ role: 'user', content: 'hi' }],
-      sessionId: 'sess-usage-unknown',
-    })) as { ok: boolean }
-    expect(r.ok).toBe(true)
+      // node 命令失败（exit 1）→ 归因 node-runtime（首个命中 id）
+      const r = (await handler!(
+        {},
+        {
+          name: 'bash',
+          args: { command: 'node -e "process.exit(1)"' },
+          approved: true,
+          rootPath: projectRoot,
+          sessionId: 'sess-bash-1',
+        },
+      )) as { ok: boolean; error?: string }
+      expect(r.ok).toBe(false)
 
-    const events = readFileSync(timelineFile('sess-usage-unknown'), 'utf-8')
-      .split('\n')
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
-    const recorded = events.filter((e) => e.type === 'usage.recorded')
-    expect(recorded).toHaveLength(1)
-    // tokens 为 null（不是 0）——「未知」不得伪装成精确计量
-    expect(recorded[0]?.detail).toMatchObject({ usageUnknown: true, tokens: null })
-    expect(recorded[0]?.detail?.provider).toBe('commandcode')
-
-    // 台账里有一条 usageUnknown 条目；汇总时不计入 token（entries 计 1）
-    const store = getUsageStore()
-    const entries = store.load().filter((e) => e.sessionId === 'sess-usage-unknown')
-    expect(entries).toHaveLength(1)
-    expect(entries[0]?.usageUnknown).toBe(true)
-    const summary = store.summary('sess-usage-unknown')
-    expect(summary.entries).toBe(1)
-    expect(summary.usageUnknownEntries).toBe(1)
-    expect(summary.totalTokens).toBe(0)
-  })
-
-  it('tools:execute bash 失败 → capability.ledger_updated（首个归因 id）与 tool.failed（exit/stderr/命令）', async () => {
-    const { initTools } = await import('../../src/main/tools.js')
-    const { registerIpc } = await import('../../src/main/ipc.js')
-    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
-      await import('../../src/main/timelineLogger.js')
-
-    rmSync(UD, { recursive: true, force: true })
-    mkdirSync(path.join(UD, 'logs'), { recursive: true })
-    setTimelineUserData(UD)
-    resetTimelineRuntimeState()
-    initTools()
-    registerIpc()
-
-    const handler = handlers.get('tools:execute')
-    expect(handler).toBeTypeOf('function')
-    const projectRoot = '/tmp/nf-main-harness-proj'
-    mkdirSync(projectRoot, { recursive: true })
-
-    // node 命令失败（exit 1）→ 归因 node-runtime（首个命中 id）
-    const r = (await handler!(
-      {},
-      {
+      const readEvents = (session: string) =>
+        readFileSync(timelineFile(session), 'utf-8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+      const events = readEvents('sess-bash-1')
+      const ledger = events.filter((e) => e.type === 'capability.ledger_updated')
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]?.detail).toEqual({ capabilityId: 'node-runtime', ok: false })
+      const failed = events.filter((e) => e.type === 'tool.failed')
+      expect(failed).toHaveLength(1)
+      expect(failed[0]?.detail).toMatchObject({
         name: 'bash',
-        args: { command: 'node -e "process.exit(1)"' },
-        approved: true,
-        rootPath: projectRoot,
-        sessionId: 'sess-bash-1',
-      },
-    )) as { ok: boolean; error?: string }
-    expect(r.ok).toBe(false)
+        command: 'node -e "process.exit(1)"',
+      })
+      expect(String(failed[0]?.detail?.error)).toMatch(/^exit-1:/)
 
-    const readEvents = (session: string) =>
-      readFileSync(timelineFile(session), 'utf-8')
-        .split('\n')
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
-    const events = readEvents('sess-bash-1')
-    const ledger = events.filter((e) => e.type === 'capability.ledger_updated')
-    expect(ledger).toHaveLength(1)
-    expect(ledger[0]?.detail).toEqual({ capabilityId: 'node-runtime', ok: false })
-    const failed = events.filter((e) => e.type === 'tool.failed')
-    expect(failed).toHaveLength(1)
-    expect(failed[0]?.detail).toMatchObject({ name: 'bash', command: 'node -e "process.exit(1)"' })
-    expect(String(failed[0]?.detail?.error)).toMatch(/^exit-1:/)
-
-    // 不归因命令（ls 无输出 exit 1——不可构造 exit≠0 而不归因；用 `sh -c 'exit 3'`：
-    // 命令文本不含 node/python/npm 关键词 → 不发 ledger 事件，但 tool.failed 照发）
-    const r2 = (await handler!(
-      {},
-      {
-        name: 'bash',
-        args: { command: "sh -c 'exit 3'" },
-        approved: true,
-        rootPath: projectRoot,
-        sessionId: 'sess-bash-1',
-      },
-    )) as { ok: boolean; error?: string }
-    expect(r2.ok).toBe(false)
-    const events2 = readEvents('sess-bash-1')
-    expect(events2.filter((e) => e.type === 'capability.ledger_updated')).toHaveLength(1)
-    expect(events2.filter((e) => e.type === 'tool.failed')).toHaveLength(2)
-    rmSync(projectRoot, { recursive: true, force: true })
-  })
-})
+      // 不归因命令（ls 无输出 exit 1——不可构造 exit≠0 而不归因；用 `sh -c 'exit 3'`：
+      // 命令文本不含 node/python/npm 关键词 → 不发 ledger 事件，但 tool.failed 照发）
+      const r2 = (await handler!(
+        {},
+        {
+          name: 'bash',
+          args: { command: "sh -c 'exit 3'" },
+          approved: true,
+          rootPath: projectRoot,
+          sessionId: 'sess-bash-1',
+        },
+      )) as { ok: boolean; error?: string }
+      expect(r2.ok).toBe(false)
+      const events2 = readEvents('sess-bash-1')
+      expect(events2.filter((e) => e.type === 'capability.ledger_updated')).toHaveLength(1)
+      expect(events2.filter((e) => e.type === 'tool.failed')).toHaveLength(2)
+      rmSync(projectRoot, { recursive: true, force: true })
+    })
+  },
+)
 
 // 供调试观察请求落点（不在断言中使用）
 export const __harnessProbe = { received, getMockOrigin: () => mockOrigin }
