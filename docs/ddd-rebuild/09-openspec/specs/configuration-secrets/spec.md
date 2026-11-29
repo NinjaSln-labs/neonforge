@@ -3,6 +3,17 @@
 > Bounded Context：BC-07 配置与凭据
 > 聚合：A9 ProviderProfile
 > 本 Spec 只描述业务规则与不变量；存储细节见 `../../design.md`。
+>
+> **现状（2026-11-30 裁定，审计 D3）**：接入方是**固定 4 个内置 descriptor**
+> （`providers/descriptors/`：commandcode / deepseek / opencodeZen / opencodeGo），
+> 产品明确「不是多模型客户端」（`00-product-design.md:21`）。下文「新增接入方」「删除接入方」
+> 两个 Scenario 描述的是**目标态**：新增接入方 = 加一个 descriptor + 注册（`05-context-map.md:79`），
+> 不是运行时 CRUD。用户在 V1 里能切换的是 **model**，不能新增/删除接入方。
+
+## Requirements（V1 已实现范围）
+
+- 凭据存储 / 读取 / 容错 / 环境变量与凭据文件引用 / 默认模型切换 / 无效端点拒绝——均在生产路径
+- 接入方「新增 / 删除」——**目标态，V1 不实现**（见上方现状注）
 
 ---
 
