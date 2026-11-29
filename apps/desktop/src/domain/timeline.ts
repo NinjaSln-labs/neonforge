@@ -252,11 +252,12 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   // 2026-11-28 审计：保留登记（V2 周期结算预留——见 ADR-019）
   'usage.period_closed': { domain: 'usage', role: 'system', detailKeys: ['period', 'total'] },
   'changeset.proposed': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },
-  // 2026-11-28 审计：保留登记（V1.5 变更审核接线时启用——见 ADR-019）
+  // 2026-11-29：已接线（changeset:review → ChangeSetService.review）。生产路径暂无可审核项
+  // （recordMutation 直接置 applied），待 V1.5 Flow 6 真实 diff 供给后可见——见 ADR-019。
   'changeset.reviewed': {
     domain: 'changeset',
     role: 'system',
-    detailKeys: ['changeId', 'itemId', 'decision'],
+    detailKeys: ['changeId', 'itemId', 'decision', '?reason'],
   },
   'changeset.applied': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },
   'changeset.reverted': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },

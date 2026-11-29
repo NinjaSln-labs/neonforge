@@ -69,4 +69,33 @@ describe('ChangeSet（BC-10）', () => {
     expect(reverted.status).toBe('reverted')
     expect(reverted.items.every((i) => i.status === 'reverted')).toBe(true)
   })
+
+  // 2026-11-29（OpenSpec change-version「全部拒绝」场景）
+  it('全部拒绝 → 变更集 rejected（不产生文件变化）', () => {
+    let s = makeSet()
+    s = reviewItem(s, 'i1', 'rejected', '方向不对')
+    expect(s.status).toBe('reviewed') // 只拒一项：仍是已审核
+    s = reviewItem(s, 'i2', 'rejected', '范围太大')
+    expect(s.status).toBe('rejected')
+    expect(s.items.every((i) => i.status === 'rejected')).toBe(true)
+  })
+
+  it('拒绝原因被记录；未给原因时不写 reviewReason 字段', () => {
+    const s = makeSet()
+    expect(reviewItem(s, 'i1', 'rejected', '不需要').items[0].reviewReason).toBe('不需要')
+    expect(reviewItem(s, 'i1', 'approved').items[0].reviewReason).toBeUndefined()
+  })
+
+  it('非 pending 项不可再审核（不得把已应用项改写成 approved 绕过授权事实）', () => {
+    let s = makeSet()
+    s = reviewItem(s, 'i1', 'approved')
+    s = reviewItem(s, 'i2', 'approved')
+    s = applyChangeSet(s, { i1: true, i2: true })
+    expect(() => reviewItem(s, 'i1', 'rejected', '事后翻案')).toThrow(/不可再审核/)
+    expect(s.items[0].status).toBe('applied')
+  })
+
+  it('审核不存在的变更项 → 抛错（不静默创建）', () => {
+    expect(() => reviewItem(makeSet(), 'nope', 'approved')).toThrow(/变更项不存在/)
+  })
 })

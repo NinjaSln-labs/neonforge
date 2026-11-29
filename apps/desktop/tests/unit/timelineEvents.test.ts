@@ -641,4 +641,29 @@ describe('TIMELINE_EVENT_SPECS 注册表遍历（事件 schema 自洽）', () =>
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('未登记')
   })
+
+  // 2026-11-29：changeset.reviewed 从预留登记转为活事件（changeset:review 唯一发射点）
+  it('changeset.reviewed：必选 changeId/itemId/decision，reason 可选（批准无原因）', () => {
+    const spec = TIMELINE_EVENT_SPECS['changeset.reviewed']
+    expect(spec.domain).toBe('changeset')
+    expect(spec.detailKeys).toEqual(['changeId', 'itemId', 'decision', '?reason'])
+    expect(
+      validateTimelineEvent('changeset.reviewed', {
+        changeId: 'c1',
+        itemId: 'i1',
+        decision: 'approved',
+      }),
+    ).toEqual([])
+    expect(
+      validateTimelineEvent('changeset.reviewed', {
+        changeId: 'c1',
+        itemId: 'i1',
+        decision: 'rejected',
+        reason: '不需要',
+      }),
+    ).toEqual([])
+    expect(
+      validateTimelineEvent('changeset.reviewed', { changeId: 'c1', itemId: 'i1' }).length,
+    ).toBeGreaterThan(0)
+  })
 })

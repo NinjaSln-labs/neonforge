@@ -210,4 +210,20 @@ describe('IPC 契约校验（P1-04）', () => {
         .ok,
     ).toBe(true)
   })
+
+  // 2026-11-29：changeset:review（逐项审核）——sessionId/itemId/decision 必填
+  it('changesetReview：三字段必填；reason 可省略、可空串，超长拒绝', () => {
+    const base = { sessionId: 's1', itemId: 'item-1', decision: 'rejected' }
+    expect(validateIpc(base, IPC_SCHEMAS.changesetReview).ok).toBe(true)
+    expect(validateIpc({ ...base, reason: '不需要' }, IPC_SCHEMAS.changesetReview).ok).toBe(true)
+    expect(validateIpc({ ...base, reason: '' }, IPC_SCHEMAS.changesetReview).ok).toBe(true)
+    for (const key of ['sessionId', 'itemId', 'decision']) {
+      const missing: Record<string, unknown> = { ...base }
+      delete missing[key]
+      expect(validateIpc(missing, IPC_SCHEMAS.changesetReview).ok, `缺少 ${key} 应拒绝`).toBe(false)
+    }
+    expect(validateIpc({ ...base, reason: 'x'.repeat(4001) }, IPC_SCHEMAS.changesetReview).ok).toBe(
+      false,
+    )
+  })
 })

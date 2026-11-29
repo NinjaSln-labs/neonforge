@@ -33,7 +33,7 @@ export default function DeliveryPanel({
   // BC-10：变更集（真实变更的基线/状态/整集回滚）
   const [changeSet, setChangeSet] = useState<{
     status: string
-    items: Array<{ id: string; path: string; status: string }>
+    items: Array<{ id: string; path: string; status: string; reviewReason?: string }>
   } | null>(null)
   // 2026-08-03 A3 审计修复：操作失败内联错误条（替代原生 alert——深色 UI 割裂 + 阻断式）
   const [error, setError] = useState<string | null>(null)
@@ -42,7 +42,19 @@ export default function DeliveryPanel({
     try {
       const c = await window.neonforge.changeset?.list(sid)
       if (sessionIdRef.current !== sid) return
-      setChangeSet(c ? { status: c.status, items: c.items } : null)
+      setChangeSet(
+        c
+          ? {
+              status: c.status,
+              items: c.items.map((i) => ({
+                id: i.id,
+                path: i.path,
+                status: i.status,
+                ...(i.reviewReason ? { reviewReason: i.reviewReason } : {}),
+              })),
+            }
+          : null,
+      )
     } catch (e) {
       if (sessionIdRef.current === sid) setError(e instanceof Error ? e.message : String(e))
     }
@@ -64,6 +76,39 @@ export default function DeliveryPanel({
       await refreshChangeSet(sessionId)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  // 2026-11-29（ADR-019 预留事件接线）：逐项审核——只有「待审核」项可批准/拒绝；
+  // 拒绝必须带原因（领域与 IPC 两侧都强制），审核结论经 changeset:review 落盘并发 changeset.reviewed。
+  const [reviewFor, setReviewFor] = useState<{
+    itemId: string
+    decision: 'approved' | 'rejected'
+  } | null>(null)
+  const [reviewReason, setReviewReason] = useState('')
+  const [reviewBusy, setReviewBusy] = useState(false)
+  const reviewChangeItem = async (
+    itemId: string,
+    decision: 'approved' | 'rejected',
+    reason?: string,
+  ) => {
+    if (!sessionId) return
+    setError(null)
+    setReviewBusy(true)
+    try {
+      const r = await window.neonforge.changeset?.review(sessionId, itemId, decision, reason)
+      if (sessionIdRef.current !== sessionId) return
+      if (!r) return
+      if (!r.ok) {
+        setError(r.error ?? '审核失败')
+        return
+      }
+      setReviewFor(null)
+      setReviewReason('')
+      await refreshChangeSet(sessionId)
+    } catch (e) {
+      if (sessionIdRef.current === sessionId) setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (sessionIdRef.current === sessionId) setReviewBusy(false)
     }
   }
   // P1 修复：异步响应必须属于当前会话（旧会话迟到响应不得覆盖新会话状态）
@@ -299,6 +344,7 @@ export default function DeliveryPanel({
         reviewed: '已审核',
         applied: '已应用',
         reverted: '已回滚',
+        rejected: '已全部拒绝',
         conflicted: '有冲突',
       }[changeSet.status as 'proposed'] ?? changeSet.status)
     : null
@@ -460,10 +506,66 @@ export default function DeliveryPanel({
               <li key={it.id}>
                 <IconFile size={12} /> {it.path}
                 <span className="nf-meta"> · {it.status}</span>
+                {it.reviewReason && <span className="nf-meta"> · 原因：{it.reviewReason}</span>}
+                {it.status === 'pending' && (
+                  <span className="nf-delivery__review-actions">
+                    <button
+                      type="button"
+                      aria-label={`批准变更：${it.path}`}
+                      disabled={reviewBusy}
+                      onClick={() => void reviewChangeItem(it.id, 'approved')}
+                    >
+                      <IconCheck size={12} /> 批准
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`拒绝变更：${it.path}`}
+                      disabled={reviewBusy}
+                      onClick={() => {
+                        setError(null)
+                        setReviewReason('')
+                        setReviewFor({ itemId: it.id, decision: 'rejected' })
+                      }}
+                    >
+                      <IconX size={12} /> 拒绝
+                    </button>
+                  </span>
+                )}
+                {reviewFor?.itemId === it.id && (
+                  <span className="nf-delivery__review-actions">
+                    <input
+                      aria-label={`拒绝原因：${it.path}`}
+                      value={reviewReason}
+                      placeholder="拒绝原因（必填）"
+                      onChange={(e) => setReviewReason(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`确认拒绝：${it.path}`}
+                      disabled={!reviewReason.trim() || reviewBusy}
+                      onClick={() =>
+                        void reviewChangeItem(it.id, reviewFor.decision, reviewReason.trim())
+                      }
+                    >
+                      确认拒绝
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`取消拒绝：${it.path}`}
+                      disabled={reviewBusy}
+                      onClick={() => {
+                        setReviewFor(null)
+                        setReviewReason('')
+                      }}
+                    >
+                      取消
+                    </button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
-          {changeSet.status !== 'reverted' && (
+          {changeSet.status !== 'reverted' && changeSet.status !== 'rejected' && (
             <button
               type="button"
               className="nf-diffcard__revert"

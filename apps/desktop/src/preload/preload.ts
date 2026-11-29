@@ -198,6 +198,16 @@ contextBridge.exposeInMainWorld('neonforge', {
   },
   changeset: {
     list: (sessionId: string) => ipcRenderer.invoke('changeset:list', sessionId),
+    review: (
+      sessionId: string,
+      itemId: string,
+      decision: 'approved' | 'rejected',
+      reason?: string,
+    ) =>
+      ipcRenderer.invoke('changeset:review', { sessionId, itemId, decision, reason }) as Promise<{
+        ok: boolean
+        error?: string
+      }>,
     revert: (sessionId: string) =>
       ipcRenderer.invoke('changeset:revert', sessionId) as Promise<{
         ok: boolean

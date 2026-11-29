@@ -10,7 +10,9 @@ export type ChangeItemStatus =
 
 // 2026-11-28 审计：'superseded' 删除——唯一产生者是 supersedeChangeSet（无调用方）；
 // deriveStatus 的 previous==='superseded' 分支随之不可达（ADR-019 同类死值清理）
-export type ChangeSetStatus = 'proposed' | 'reviewed' | 'applied' | 'reverted' | 'conflicted'
+// 'rejected'：全部变更项被用户拒绝（OpenSpec change-version「全部拒绝」场景）
+export type ChangeSetStatus =
+  'proposed' | 'reviewed' | 'applied' | 'reverted' | 'rejected' | 'conflicted'
 
 export interface ChangeItemInput {
   id: string
@@ -65,7 +67,14 @@ function deriveStatus(items: ChangeItem[]): ChangeSetStatus {
     if (allReverted && allDone) return 'reverted'
     return 'applied'
   }
-  if (items.some((i) => i.status === 'approved' || i.status === 'rejected')) return 'reviewed'
+  const reviewed = items.filter((i) => i.status === 'approved' || i.status === 'rejected')
+  if (reviewed.length > 0) {
+    // 全部拒绝 → rejected（不产生文件变化；任务可重新提议变更）
+    if (reviewed.length === items.length && reviewed.every((i) => i.status === 'rejected')) {
+      return 'rejected'
+    }
+    return 'reviewed'
+  }
   return 'proposed'
 }
 
@@ -90,6 +99,13 @@ export function reviewItem(
   reason?: string,
   at?: string,
 ): ChangeSet {
+  const current = set.items.find((i) => i.id === itemId)
+  if (!current) throw new TypeError(`变更项不存在：${itemId}`)
+  // 只能审核待审核项：已应用/已回滚/冲突项不得被改写成 approved——否则审核可把真实变更
+  // 降级成「待应用」，绕过「执行前已授权」的既有事实（I17 的另一面）。
+  if (current.status !== 'pending') {
+    throw new TypeError(`变更项状态为 ${current.status}，不可再审核：${itemId}`)
+  }
   const next = replaceItem(
     set,
     itemId,
