@@ -137,6 +137,8 @@ export interface MockBridgeOptions {
   acceptanceRecord?: unknown
   /** D-1 留 3：acceptance:waive 被调用时的入参记录（handle.waiveCalls 读取） */
   captureAcceptanceWaive?: boolean
+  /** 2026-11-29（P1-3-16）：acceptance:mark 入参记录（handle.markCalls 读取） */
+  captureAcceptanceMark?: boolean
   /** 2026-11-29 逐项审核：changeset:list 返回值（默认 null = 无变更集） */
   changeSet?: {
     id: string
@@ -173,6 +175,8 @@ export interface MockBridgeHandle {
   planConfirmedCalls(): Promise<boolean[]>
   /** D-1 留 3：acceptance:waive 入参记录（需 captureAcceptanceWaive） */
   waiveCalls(): Promise<Array<{ sessionId: string; itemId: string; reason: string }>>
+  /** 2026-11-29（P1-3-16）：acceptance:mark 的入参记录 */
+  markCalls(): Promise<Array<{ sessionId: string; itemId: string; status: string }>>
   /** 2026-11-29 逐项审核：changeset:review 入参记录（需 captureChangeSetReview） */
   changeSetReviewCalls(): Promise<
     Array<{ sessionId: string; itemId: string; decision: string; reason?: string }>
@@ -218,6 +222,7 @@ interface Spec {
   usageEntriesFromPoll: boolean
   acceptanceRecord: unknown
   captureAcceptanceWaive: boolean
+  captureAcceptanceMark: boolean
   changeSet: unknown
   captureChangeSetReview: boolean
 }
@@ -260,6 +265,7 @@ export async function installMockBridge(
     usageEntriesFromPoll: opts.usageEntriesFromPoll ?? false,
     acceptanceRecord: opts.acceptanceRecord ?? null,
     captureAcceptanceWaive: opts.captureAcceptanceWaive ?? false,
+    captureAcceptanceMark: opts.captureAcceptanceMark ?? false,
     changeSet: opts.changeSet ?? null,
     captureChangeSetReview: opts.captureChangeSetReview ?? false,
   }
@@ -283,6 +289,15 @@ export async function installMockBridge(
     trustSetCalls: () => read<string[]>('__nfTrustSetCalls', page).then((v) => v ?? []),
     titleCalls: () => read<Array<{ p: string; title: string }>>('__nfTitleCalls', page),
     planConfirmedCalls: () => read<boolean[]>('__nfPlanConfirmedCalls', page),
+    markCalls: () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __nfMarkCalls?: Array<{ sessionId: string; itemId: string; status: string }>
+            }
+          ).__nfMarkCalls ?? [],
+      ),
     waiveCalls: () =>
       page.evaluate(
         () =>
@@ -338,6 +353,7 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
   const titleCalls = []
   const planConfirmedCalls = []
   const waiveCalls = []
+  const markCalls = []
   const changeSetReviewCalls = []
   const cbRef = { cb: null }
 
@@ -440,7 +456,11 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     acceptance: {
       derive: async () => null,
       list: async () => (${json(spec.acceptanceRecord)}),
-      mark: async () => (${json(spec.acceptanceRecord)}),
+      // 2026-11-29（P1-3-16）：记录 mark 入参——断言「未通过」按钮真的发 status=failed
+      mark: async (sessionId, itemId, status, extra) => {
+        if (${json(spec.captureAcceptanceMark ?? false)}) markCalls.push({ sessionId, itemId, status, extra })
+        return (${json(spec.acceptanceRecord)})
+      },
       // D-1 留 3：记录豁免入参（handle.waiveCalls 断言 reason 必填）
       waive: async (sessionId, itemId, reason) => {
         if (${json(spec.captureAcceptanceWaive)}) waiveCalls.push({ sessionId, itemId, reason })
@@ -578,6 +598,7 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
   if (${json(spec.capture.titleCalls)}) window.__nfTitleCalls = titleCalls
   if (${json(spec.capture.planConfirmedCalls)}) window.__nfPlanConfirmedCalls = planConfirmedCalls
   if (${json(spec.captureAcceptanceWaive)}) window.__nfWaiveCalls = waiveCalls
+  if (${json(spec.captureAcceptanceMark)}) window.__nfMarkCalls = markCalls
   if (${json(spec.captureChangeSetReview)}) window.__nfChangeSetReviewCalls = changeSetReviewCalls
 })()
 `
