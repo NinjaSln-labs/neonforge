@@ -23,6 +23,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { safeFileName } from './fsDurability.js'
 import type { TimelineEvent, TimelineLogger, TimelineEventType } from '../domain/timeline.js'
+import { redactDetail } from '../domain/redaction.js'
 import { TIMELINE_EVENT_SPECS, dedupeKey } from '../domain/timeline.js'
 import { TimelineOutbox, newOutboxId, type OutboxEvent } from './timelineOutbox.js'
 
@@ -145,7 +146,10 @@ function appendTimelineEvent(
   targetFile?: string,
 ): 'inserted' | 'duplicate' {
   const key = evt.session ?? 'default'
-  const detail = evt.detail ?? {}
+  // 2026-11-29 审计修复（P1-3-5）：时间线落盘前脱敏（spec「日志与导出脱敏」）。
+  // 原实现把 bash 命令、工具 args、Provider 错误体原样写盘。在**唯一落盘口**做，
+  // 而不是逐个调用方——调用方有几十处，漏一处就漏一个密钥。
+  const detail = redactDetail(evt.detail)
   const file = targetFile ?? timelineFile(evt.session)
   const index = timelineFileIndex(file)
   if (outboxId && index.outboxIds.has(outboxId)) return 'duplicate'

@@ -63,7 +63,7 @@ spec 与实现的裂口不是零散的 bug，而是**三类系统性模式**：
 | 3-2  | **队列取消运行中任务不触发停止**——只翻状态，聊天侧继续执行（孤儿）                                          | `MainWorkspace.tsx:281-285`（全文无 `stop*` 调用）                   |
 | 3-3  | 拒绝记忆对 write/edit **失效**（调用方传 `command: ''`，匹配不到 path）                                     | `useChatStream.ts:674-684` vs `conversationState.ts:794-803` ✅ #187 |
 | 3-4  | 文本「确认」不触发任务边界重置（不清 taskTrust、不 reset 计划清单）                                         | `useChatEngine.ts:641-647`                                           |
-| 3-5  | 时间线/日志**无脱敏**，bash 命令全文原样落盘                                                                | `timelineLogger.ts:141-179`；全库 `redact` 0 命中                    |
+| 3-5  | 时间线/日志**无脱敏**，bash 命令全文原样落盘                                                                | `timelineLogger.ts:141-179`；全库 `redact` 0 命中 ✅ #188            |
 | 3-6  | 用户取消无 `AbortController`——请求照跑、仍计费；消息卡在 streaming                                          | `src/main` 全库 0 命中                                               |
 | 3-7  | 预算硬限制只在手动新回合检查，**自动续聊绕过**                                                              | `useChatEngine.ts:597-607`                                           |
 | 3-8  | 阈值去重按「进程+限值」——跨月永不提醒、重启重复提醒                                                         | `ipc.ts:68,360`                                                      |
