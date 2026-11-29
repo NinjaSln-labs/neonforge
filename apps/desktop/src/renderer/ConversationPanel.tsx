@@ -245,6 +245,9 @@ export default function ConversationPanel({
   >(async () => {})
   // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
   const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
+  // P1-3-4（2026-11-30）：文本确认 → 卡按钮同源回调（props 只能在 hook 之后读取——ref 迟绑定）
+  const onGoalConfirmedRef = useRef<((title: string) => void) | undefined>(onGoalConfirmed)
+  const onPlanConfirmedRef = useRef<(() => void) | undefined>(onPlanConfirmed)
   // 2026-11-29（P1-3-2）：已处理的 stopRequest 计数（避免重复触发）
   const stopSeenRef = useRef(0)
   // 2026-08-06 DDD 落地（progress-aware 卡住检测——领域层状态）：连续无进展计数 + 升级次数（不可变 StuckState）+ 已读文件集合
@@ -547,6 +550,9 @@ export default function ConversationPanel({
       onActionPromiseHint,
       onUserMessage,
       onWorkingChange,
+      // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
+      onGoalConfirmed: (title) => onGoalConfirmedRef.current?.(title),
+      onPlanConfirmed: () => onPlanConfirmedRef.current?.(),
       pendingSendRef,
       prevReadFilesRef,
       recentFilesExternal,
@@ -572,6 +578,9 @@ export default function ConversationPanel({
 
   // 2026-11-29（P1-3-2）：停止入口绑定——stopRequest effect 经 ref 调用，不依赖 hook 顺序
   stopGenerationRef.current = stopGeneration
+  // P1-3-4：文本确认路径要复用卡按钮的组件层回调（props 在 hook 调用之后才可用——ref 迟绑定）
+  onGoalConfirmedRef.current = onGoalConfirmed
+  onPlanConfirmedRef.current = onPlanConfirmed
 
   const addTrust = (args: Record<string, unknown>): void => {
     // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点「允许并记住」→ trustPath('') fallback rootPath → 整个项目根被信任 → 后续所有 bash 绕过授权！

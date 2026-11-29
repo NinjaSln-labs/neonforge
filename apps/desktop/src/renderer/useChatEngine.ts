@@ -10,6 +10,8 @@ import {
   noteUserTextReply,
   shouldStopContinuation,
   type ConversationState,
+  type GoalProposal,
+  type SystemClarifyProposal,
 } from '../domain/conversationState'
 import { evaluateTurnProgress, isApprovalIntent, isConfirmIntent } from '../domain/agentLoop'
 import { buildHistory, type HistoryMessage } from './conversationHistory'
@@ -37,6 +39,15 @@ export interface ChatEngineDeps {
   onActionPromiseHint?: (hint: string | null) => void
   onUserMessage?: (text: string) => void
   onWorkingChange?: (working: boolean) => void
+  /**
+   * P1-3-4（2026-11-30）：文本确认与卡片按钮同语义——目标确认的任务边界副作用
+   * （goalSeq 递增 → clearTrust 清任务信任 + planned-files:reset）只挂在组件层回调里
+   * （MainWorkspace.handleGoalConfirmed）。文本路径必须走同一回调，否则打字确认的
+   * 换目标提议会保留上一任务的「已记住路径」——信任跨任务。
+   */
+  onGoalConfirmed?: (title: string) => void
+  /** P1-3-4：方案确认的渲染镜像（MainWorkspace.handlePlanConfirmed——卡路径同样只在组件层） */
+  onPlanConfirmed?: () => void
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
   pendingSendRef: RefObject<string[]>
   prevReadFilesRef: RefObject<Set<string>>
@@ -100,6 +111,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     messagesRef,
     nextMsgId,
     onActionPromiseHint,
+    onGoalConfirmed,
+    onPlanConfirmed,
     onUserMessage,
     onWorkingChange,
     pendingSendRef,
@@ -664,7 +677,26 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         const pendingKind = stateRef.current.pending
         if (pendingKind !== 'none' && pendingKind !== 'approval') {
           if (isConfirmIntent(text)) {
-            confirm(pendingKind)
+            // P1-3-4（2026-11-30）：文本确认必须与点卡等价——卡路径在组件层还做任务边界副作用
+            // （goal → goalSeq 递增 → clearTrust + planned-files:reset；plan → 确认位渲染镜像），
+            // 原实现只调 confirm() → 打字确认换目标时上一任务的「已记住路径」继续放行。
+            // （confirm() 自身已跑领域转换 + onTaskBoundary/onPlanConfirmed——这里补组件层回调）
+            // decisionContent 在 confirm 里会被清空——先取快照。
+            const dc = stateRef.current.decisionContent
+            const effective =
+              pendingKind === 'system_clarify'
+                ? dc?.kind === 'system_clarify'
+                  ? (dc.proposal as SystemClarifyProposal | undefined)?.underlying
+                  : undefined
+                : pendingKind
+            void confirm(pendingKind).then(() => {
+              if (effective === 'goal') {
+                const proposed = dc?.proposal as GoalProposal | undefined
+                onGoalConfirmed?.(proposed?.statement ?? text)
+              } else if (effective === 'plan') {
+                onPlanConfirmed?.()
+              }
+            })
           } else {
             reject(pendingKind, { kind: 'direction', text })
           }
