@@ -840,14 +840,19 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // 2026-08-07 T1 根因补强：ipc 返回结构化 errorType 优先（gateway 源头分类）——classifyChatError 仅兜底（字面量/未知格式）
     const errorType = errorTypeHint ?? classifyChatError(err)
     tlog('conversation.error', { errorType, message: err }, 'system') // 2026-08-08 错误打点（错误链路可追溯）
-    let content = '刚才出错了，点「重试」继续——不用重新说一遍。'
+    // 2026-11-29 审计修复（P1-3-14）：原实现无条件用错误文案**整体覆写** content——
+    // 已经流式推送给用户的那半截回答被抹掉。用户看到的是「刚才出错了」，而不是
+    // 「已经说了这些 + 中途断了」。保留已产出的部分，错误说明另起一行。
+    const partial = (messagesRef.current.at(-1)?.content ?? '').trim()
+    let notice = '刚才出错了，点「重试」继续——不用重新说一遍。'
     if (errorType === 'key-invalid') {
       // 2026-11-15 审查：应用内保存的 Key 不覆盖 env/凭据文件（来源优先级）——提示用户必须改来源
-      content =
+      notice =
         'API Key 好像失效了——请在设置里检查 Key 来源：环境变量/凭据文件优先于应用内保存，需更新该来源后重启。'
     } else if (errorType === 'service') {
-      content = '服务暂时不可用（已自动重试）。点「重试」再试一次。'
+      notice = '服务暂时不可用（已自动重试）。点「重试」再试一次。'
     }
+    const content = partial ? `${partial}\n\n（${notice}）` : notice
     workingRef.current = false // 同步清——effect 滞后会导致立刻 retryFailedTurn 被 working 门挡掉
     setWorking(false)
     onWorkingChange?.(false)
