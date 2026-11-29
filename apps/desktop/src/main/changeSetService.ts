@@ -271,21 +271,40 @@ export class ChangeSetService {
     return next
   }
 
-  /** 单文件回滚后同步状态。 */
-  recordRevert(sessionId: string, filePath: string): ChangeSet | null {
+  /** 单文件回滚**前**的基线查询：返回本变更集写下的结果**哈希**（供 applyDiff.revert 校验）。
+   *  2026-11-29 审计修复（P1-3-11）：原实现先无条件覆盖、再 recordRevert 标记 reverted，
+   *  中间没有任何基线校验——用户之后的手工修改被静默冲掉，状态却显示「已回滚」。
+   *  变更集不存 after 内容、只存 afterHash（整集回滚也用同一个哈希比较），故这里返回哈希。
+   *  返回 undefined 表示该文件不在本变更集的 applied 项里（调用方走旧行为）。 */
+  expectedAfterHash(sessionId: string, filePath: string): string | null | undefined {
+    const set = this.get(sessionId)
+    if (!set) return undefined
+    const item = set.items.find((i) => path.resolve(i.path) === path.resolve(filePath))
+    if (!item || item.status !== 'applied') return undefined
+    return item.afterHash
+  }
+
+  /** 单文件回滚后同步状态。`conflicted=true` 时记成冲突而不是已回滚。 */
+  recordRevert(sessionId: string, filePath: string, conflicted = false): ChangeSet | null {
     const set = this.get(sessionId)
     if (!set) return null
     const item = set.items.find((i) => path.resolve(i.path) === path.resolve(filePath))
     if (!item || item.status !== 'applied') return set
-    const next = revertChangeSet(set, { [item.id]: true })
+    const next = revertChangeSet(set, { [item.id]: !conflicted })
     const data = this.loadAll()
     data.sets[sessionId] = next
     this.write(data, [
-      {
-        session: sessionId,
-        type: 'changeset.reverted',
-        detail: { changeId: next.id, files: [filePath] },
-      },
+      conflicted
+        ? {
+            session: sessionId,
+            type: 'changeset.conflict_detected',
+            detail: { changeId: next.id, file: filePath },
+          }
+        : {
+            session: sessionId,
+            type: 'changeset.reverted',
+            detail: { changeId: next.id, files: [filePath] },
+          },
     ])
     return next
   }

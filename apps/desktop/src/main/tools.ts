@@ -1199,6 +1199,11 @@ export function initTools(): void {
 }
 
 // 工具写文件回滚（write/edit 写前已快照 .nf-bak——回滚恢复原样；无快照返回错误）
-export function revertToolFile(filePath: string): { ok: true } | { ok: false; error: string } {
-  return revertFile(filePath)
+// 2026-11-29 审计修复（P1-3-11）：透传基线期望——调用方（changeset 记录路径）提供时
+// 校验内容未被后续改动，避免静默覆盖用户的手工修改。
+export function revertToolFile(
+  filePath: string,
+  expect?: { afterHash: string | null },
+): { ok: true } | { ok: false; error: string; conflict?: true } {
+  return revertFile(filePath, expect)
 }

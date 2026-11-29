@@ -953,8 +953,18 @@ export function registerIpc(): void {
   ipcMain.handle('tools:revert', (_e, opts: { path: string; sessionId?: string }) => {
     const valid = validateIpc(opts, IPC_SCHEMAS.toolsRevert)
     if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
-    const r = revertToolFile(opts.path)
-    if (r.ok && opts.sessionId) getChangeSetService().recordRevert(opts.sessionId, opts.path)
+    // 2026-11-29 审计修复（P1-3-11）：有变更集记录时，回滚前先确认文件内容仍是本变更集的
+    // 产物。原实现无条件覆盖，用户之后的手工修改被静默冲掉，状态却标成 reverted。
+    const expectedHash = opts.sessionId
+      ? getChangeSetService().expectedAfterHash(opts.sessionId, opts.path)
+      : undefined
+    const r = revertToolFile(
+      opts.path,
+      expectedHash === undefined ? undefined : { afterHash: expectedHash },
+    )
+    if (opts.sessionId) {
+      getChangeSetService().recordRevert(opts.sessionId, opts.path, r.ok ? false : !!r.conflict)
+    }
     return r
   })
   // ticket 14 可撤销：任何时刻停止当前操作（bash 高危——cancelActiveCommand kill；无活动命令返回错误）
