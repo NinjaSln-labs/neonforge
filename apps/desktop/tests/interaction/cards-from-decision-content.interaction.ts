@@ -627,11 +627,16 @@ test('S6-2：外网 curl GET → ask 弹授权卡（拍板 3——安全默认�
 test('S7-1：方案卡待确认时用户直接打字 → 卡消失 + 模型收到新意图（隐式 reject——C2）', async ({
   page,
 }) => {
-  await installMockBridge(page, {
+  const h = await installMockBridge(page, {
     project: 'none',
-    // D3 回归暴露的既有 flaky 修复：模型重提议延迟拉长（默认 50ms < Playwright 轮询间隔——
-    // 「卡消失」窗口被压缩 → 断言等到的已是重提议后的卡；300ms 给消失窗口留足轮询时间）
+    // 模型重提议延迟（默认 50ms 太快——新方案卡几乎与旧卡消失同时到位）
     streamDelay: 300,
+    capture: { sentMsgs: true },
+    // 捕获领域事件（transition diff 派生 → tlog）——隐式拒绝的确定性证据
+    extraInit: `
+      window.__nfS71Tlog = [];
+      bridge.timeline = { log: async (e) => { if (e) window.__nfS71Tlog.push(e) } };
+    `,
     script: compose(
       goalConfirm('做一个待办应用'),
       // 方案确认前用户打字（pending='plan' 期间）→ 隐式 reject → 模型重提议方案
@@ -646,9 +651,44 @@ test('S7-1：方案卡待确认时用户直接打字 → 卡消失 + 模型收�
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // pending 期用户直接打字（不点按钮）——隐式 reject（C2——direction + 新意图文本）
   await sendChat(page, '换个思路，做桌面版')
-  // 卡消失（隐式拒绝——pending 清除 + dcKind 清）
-  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
-  // 模型下一轮重提议（chat4 消费第二个 planPropose）→ 方案卡重现
+  // 2026-11-30（flake 修复）：原断言是 `确认执行` toHaveCount(0)——但旧卡消失到新卡重现的
+  // 窗口实测仅 ~300ms（高精度采样：294/305/314ms），而 Playwright 轮询间隔与之同量级，
+  // Mac 首跑即因错过窗口而红（10s 内 24 次轮询每次都看到卡——不是卡死，是窗口太窄）。
+  // 改为断言**领域事件的确定性终态**，不再赌暂态窗口：
+  //   ① decision.resolved(point=plan, action=reject) 且 reason 带用户新意图文本；
+  //   ② 模型下一次请求确实收到了这条新意图（sentMessages 末条用户消息）。
+  await expect
+    .poll(
+      async () => {
+        const evts =
+          (await h.readCapture<Array<{ type: string; detail: Record<string, unknown> }>>(
+            '__nfS71Tlog',
+          )) ?? []
+        const rej = evts.find((e) => e.type === 'decision.resolved' && e.detail.point === 'plan')
+        return rej?.detail.action ?? null
+      },
+      { timeout: 10000 },
+    )
+    .toBe('reject')
+  const evts =
+    (await h.readCapture<Array<{ type: string; detail: Record<string, unknown> }>>(
+      '__nfS71Tlog',
+    )) ?? []
+  const rej = evts.find((e) => e.type === 'decision.resolved' && e.detail.point === 'plan')!
+  expect((rej.detail.reason as { kind?: string }).kind).toBe('direction')
+  expect((rej.detail.reason as { text?: string }).text).toBe('换个思路，做桌面版')
+  // 模型收到新意图（下一轮 streamChat 的末条用户消息即用户打的字——不是「确认，按方案执行」）
+  await expect
+    .poll(
+      async () => {
+        const sent = (await h.sentMessages()) ?? []
+        const users = sent.filter((m) => m.role === 'user')
+        return users.at(-1)?.content ?? null
+      },
+      { timeout: 15000 },
+    )
+    .toBe('换个思路，做桌面版')
+  // 模型下一轮重提议（chat4 消费第二个 planPropose）→ 方案卡重现（终态，确定性）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 15000)
   await expectText(page.locator('.nf-chat__list'), '/test/store.ts（状态）', 5000)
 })
