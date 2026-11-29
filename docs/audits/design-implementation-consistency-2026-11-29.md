@@ -139,6 +139,21 @@ spec 与实现的裂口不是零散的 bug，而是**三类系统性模式**：
 | execution-trust       | 需分层           | 主路径扎实；**只读判定 fail-open（P0）**     |
 | delivery-ledger       | 需分层           | 生产/台账好；diff 整节不可达（已裁延后）     |
 
+> **2026-11-30 收口后的变化**（上表是审计当时（11-29）的评估，未回写；此处列出已不成立的描述）：
+>
+> - `execution-trust`：**只读判定 fail-open（P0）已修**（#182 逐段白名单），不再是风险项。
+> - `acceptance-quality`：来源（#186 派生接生产）、`failed` 可达（#201）、关闭记录（#202 verdict）三项已修；
+>   剩余缺口是 DoD 面板（演示）与「边界只清不重派生」。
+> - `usage-cost`：无 usage 请求记 `usageUnknown`（#183）、阈值按计费周期并持久化（#195）、
+>   `/models` 失败显式暴露（#200）已修；价格表「不内置」为裁定形态（#207）。
+> - `extension-integration`：**注册表已是执行边界**——git/search/LSP/MCP 全部过 `canInvoke`
+>   （#193），MCP 参数契约落地（#211）；仍成立的是「MCP 不是沙箱」（D7）。
+> - `session-timeline`：读侧缺失改为**有意的只写审计**（D6 / ADR-019），不是缺口。
+> - `task-orchestration`：spec 已按实现改正——队列聚合 + UI 在生产，缺的是自动推进/暂停/7 态。
+> - `context-retrieval`：「索引」改为目标态（D4）；**「预热前缀无支撑」这条要减半**——预热请求真实存在，
+>   但设置页那个百分比曾被叫成「缓存命中率」（#206 已改述）。
+> - `provider-gateway`：失败路径已收紧——429 长退避（#199）、`/models` 错误透出（#200）。
+
 ## 8. 建议的处置顺序
 
 1. **P0-1 只读判定**——安全边界，应最先修，范围只碰 `conversationState.ts` 判定 + 负控单测。
