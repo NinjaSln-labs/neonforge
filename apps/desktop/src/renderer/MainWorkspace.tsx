@@ -397,8 +397,14 @@ function TaskPanel({
         ) : (
           <p className="nf-meta">—</p>
         )}
+        {/* 2026-11-30 审计修复（D5）：原标签写「前缀缓存 X% 命中」——那是 PrefixCache 对**本地
+            前缀文本 hash** 的比较（preheat.ts:94 `ensure`），跟 Provider 侧上下文缓存是否命中
+            毫无关系（被评估的请求不带任何会话历史）。真正可观测的缓存命中率在上一行的
+            cacheHitRate（usage 里的 prompt_cache_hit_tokens）。这里改述为它实际是什么。 */}
         <p className="nf-meta">
-          {preheatInfo?.cache ? `前缀缓存 ${hitRate}% 命中（hash ${preheatInfo.cache.hash}）` : '—'}
+          {preheatInfo?.cache
+            ? `标准前缀 ${preheatInfo.cache.hash} · 本地复用 ${hitRate}%（未变化即不重建；非服务端命中率）`
+            : '—'}
         </p>
         <div className="nf-settings__row">
           <span>
