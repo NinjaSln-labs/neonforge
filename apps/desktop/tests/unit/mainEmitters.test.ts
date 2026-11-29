@@ -350,6 +350,45 @@ describe(
       rmSync(projectRoot, { recursive: true, force: true })
     })
 
+    // 2026-11-30 审计修复：spec usage-cost R1「关联到任务」——taskId 此前从不传入，
+    // 台账 task_id 列恒空，「按任务汇总」无从实现。
+    it('stream-chat 带 taskId → 用量条目归属该任务；可按任务汇总', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState } =
+        await import('../../src/main/timelineLogger.js')
+      const { getUsageStore } = await import('../../src/main/usageStore.instance.js')
+
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
+
+      const handler = handlers.get('gateway:stream-chat')
+      const sent: Array<Record<string, unknown>> = []
+      const event = {
+        sender: { send: (_ch: string, payload: Record<string, unknown>) => sent.push(payload) },
+      }
+      const r = (await handler!(event, {
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: 'sess-task-1',
+        taskId: 'problem-42',
+      })) as { ok: boolean }
+      expect(r.ok).toBe(true)
+
+      const entries = getUsageStore()
+        .load()
+        .filter((e) => e.sessionId === 'sess-task-1')
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.taskId).toBe('problem-42')
+      // 按任务汇总（未过滤时也可见——只断言过滤生效）
+      expect(getUsageStore().summary('sess-task-1', 'problem-42').entries).toBe(1)
+      expect(getUsageStore().summary('sess-task-1', 'problem-999').entries).toBe(0)
+    })
+
     // 2026-11-30 审计修复（P1-3-6）：停止按钮必须真的让 main 中止在途 HTTP。
     // 原链路只有 AbortSignal.timeout——用户点停止后请求继续跑、token 继续计费，
     // renderer 只是把后续 chunk 丢掉了。

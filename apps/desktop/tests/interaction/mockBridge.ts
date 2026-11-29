@@ -551,6 +551,12 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
       resume: async () => ({ ok: true }),
       pause: async () => ({ ok: true }),
       complete: async () => ({ ok: true }),
+      // 2026-11-30：任务收口（完成/失败）——记录入参供断言
+      finish: async (sessionId, entryId, outcome, reason) => {
+        window.__nfQueueFinishCalls = window.__nfQueueFinishCalls || []
+        window.__nfQueueFinishCalls.push({ sessionId, entryId, outcome, reason })
+        return { ok: true }
+      },
       cancel: async () => ({ ok: true }),
       reorder: async () => ({ ok: true }),
     },

@@ -118,6 +118,7 @@ export interface NeonForgeBridge {
       forceTool?: boolean
       progressMode?: 'auto' | 'require-action' | 'require-advance'
       sessionId?: string
+      taskId?: string
       messages: Array<{
         role: string
         content: string | null
@@ -141,7 +142,10 @@ export interface NeonForgeBridge {
     cancelStream?: () => Promise<{ ok: boolean; cancelled: boolean }>
   }
   usage: {
-    summary: (sessionId?: string) => Promise<{
+    summary: (
+      sessionId?: string,
+      taskId?: string,
+    ) => Promise<{
       entries: number
       promptTokens: number
       completionTokens: number
@@ -242,7 +246,14 @@ export interface NeonForgeBridge {
     resume: (sessionId: string, entryId: string) => Promise<QueueResult>
     pause: (sessionId: string, entryId: string) => Promise<QueueResult>
     complete: (sessionId: string, entryId: string) => Promise<QueueResult>
-    // 2026-11-28 审计（D-1）：fail / clear 已删——无 UI 语义（cancel 覆盖用户撤销）
+    /** 2026-11-30：完成/失败二选一（回合失败不得让队列卡在 running） */
+    finish: (
+      sessionId: string,
+      entryId: string,
+      outcome: 'completed' | 'failed',
+      reason?: string,
+    ) => Promise<QueueResult>
+    // 2026-11-28 审计（D-1）：clear 已删——cancel 覆盖用户撤销
     cancel: (sessionId: string, entryId: string) => Promise<QueueResult>
     reorder: (sessionId: string, entryId: string, position: number) => Promise<QueueResult>
   }

@@ -50,8 +50,11 @@ export class UsageStore {
     }
   }
 
-  summary(sessionId?: string): UsageSummary {
-    const entries = sessionId ? this.load().filter((e) => e.sessionId === sessionId) : this.load()
+  /** 2026-11-30：可按会话与/或任务过滤（spec RT3「按会话/任务/项目/周期汇总」——此前只有会话）。 */
+  summary(sessionId?: string, taskId?: string): UsageSummary {
+    let entries = this.load()
+    if (sessionId) entries = entries.filter((e) => e.sessionId === sessionId)
+    if (taskId) entries = entries.filter((e) => e.taskId === taskId)
     return summarizeUsage(entries)
   }
 
