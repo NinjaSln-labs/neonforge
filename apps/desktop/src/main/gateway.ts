@@ -112,9 +112,11 @@ function injectChatErrorHook(): void {
   if (mode === 'network-once') throw new TypeError('fetch failed')
 }
 
-/** 可瞬态重试：超时 / 5xx / 网络；400 单独限 1 次（见 streamChat） */
+/** 可瞬态重试：超时 / 5xx / 429 / 网络；400 单独限 1 次（见 streamChat）。
+ *  2026-11-29 审计修复（P1-3-15）：429（限流）原本不重试——直接当服务故障抛给用户。
+ *  限流恰恰是**最该退避重试**的一种：服务是好的，只是请求太快。 */
 export function isTransientStreamError(e: unknown): boolean {
-  if (e instanceof GatewayHttpError) return e.status >= 500 || e.status === 400
+  if (e instanceof GatewayHttpError) return e.status >= 500 || e.status === 400 || e.status === 429
   if (e instanceof DOMException && e.name === 'TimeoutError') return true
   if (e instanceof TypeError) return true // fetch failed
   const msg = e instanceof Error ? e.message : ''
@@ -122,6 +124,8 @@ export function isTransientStreamError(e: unknown): boolean {
 }
 
 export const classifyGatewayError = (e: unknown): GatewayErrorType => {
+  // 2026-11-29（P1-3-15）：429 仍是 'service' 类别（不新增类型），但重试已覆盖它；
+  // 重试耗尽后用户看到的措辞由 renderer 按 errorType 决定，这里保持既有分类不变。
   if (e instanceof GatewayHttpError) return e.status === 401 ? 'key-invalid' : 'service'
   const msg = e instanceof Error ? e.message : ''
   if (msg.startsWith('gateway')) return 'service' // gateway: no-body 等我方网关层错误
@@ -697,7 +701,11 @@ export class DeepSeekGateway {
               : 'network'
         console.log(`[gateway] ${kind} transient — retrying (${attempt}/${maxAttempts - 1})`)
         if (emitted) opts.onDelta({ type: 'stream-reset' })
-        await new Promise((r) => setTimeout(r, 400 * attempt))
+        // 2026-11-29（P1-3-15）：限流需要明显更长的退避——400ms 起步对 429 没用，
+        // 服务方要的是「别那么快」，不是「马上再来」。
+        const backoff =
+          e instanceof GatewayHttpError && e.status === 429 ? 1500 * attempt : 400 * attempt
+        await new Promise((r) => setTimeout(r, backoff))
       }
     }
   }
