@@ -1,6 +1,7 @@
 // applyDiff：统一 diff 解析 + 应用 + 快照回滚（05 交付包执行层 A1）
 // V1 支持：行级新增/删除/替换（统一 diff 格式）；复杂变更（重命名/二进制）返回不支持
 import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 
 export interface DiffChange {
   line: number // 目标行号（1-based——原始文件）
@@ -119,10 +120,37 @@ export function cleanupSnapshots(): { removed: number } {
   return { removed }
 }
 
-// 从快照恢复
-export function revert(filePath: string): { ok: true } | { ok: false; error: string } {
+/**
+ * 从快照恢复。
+ *
+ * 2026-11-29 审计修复（P1-3-11）：原实现**无条件**用 `.nf-bak` 覆盖当前文件。
+ * 与整集回滚（`changeSetService.revert` 先校验 `nowHash === item.afterHash` 再覆盖）
+ * 语义矛盾：单文件回滚会静默冲掉用户在本任务之后的手工修改，却仍被标记为 `reverted`。
+ *
+ * 现要求调用方给出「期望的当前内容」——即本变更集写下的结果。内容对不上就不覆盖，
+ * 返回 conflict 让上层记成 `conflicted`（与整集回滚一致）。
+ *
+ * `expect` 省略时保留旧行为（供无变更集记录的 `tools:revert` 兼容路径使用），
+ * 但**只有**在确实没有变更集条目时才应省略。
+ */
+export function revert(
+  filePath: string,
+  expect?: { afterHash: string | null },
+): { ok: true } | { ok: false; error: string; conflict?: true } {
   const bak = filePath + '.nf-bak'
   if (!existsSync(bak)) return { ok: false, error: `无快照可回滚: ${filePath}` }
+  if (expect) {
+    // 与整集回滚同一判据：当前内容哈希必须等于本变更集写下的 afterHash
+    const now = existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null
+    const nowHash = now === null ? null : createHash('sha256').update(now).digest('hex')
+    if (nowHash !== expect.afterHash) {
+      return {
+        ok: false,
+        conflict: true,
+        error: `文件已被其他改动修改，回滚会覆盖这些改动：${filePath}`,
+      }
+    }
+  }
   try {
     writeFileSync(filePath, readFileSync(bak, 'utf-8'), 'utf-8')
     return { ok: true }

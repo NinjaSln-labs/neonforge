@@ -69,7 +69,7 @@ spec 与实现的裂口不是零散的 bug，而是**三类系统性模式**：
 | 3-8  | 阈值去重按「进程+限值」——跨月永不提醒、重启重复提醒                                                                                   | `ipc.ts:68,360`                                                      |
 | 3-9  | **停用扩展只对 git/mcp 生效**——`search` 与 6 个 LSP 工具不查注册表（I20 名存实亡）                                                    | `canInvoke` 仅 `tools.ts:1151,1185,1190`                             |
 | 3-10 | 未注册事件不被拒绝，写侧无注册表校验                                                                                                  | `timelineLogger.ts:293-328`                                          |
-| 3-11 | **单文件回滚绕过基线校验却仍标记 reverted**（与整集回滚语义矛盾）                                                                     | `applyDiff.ts:123-132` vs `changeSetService.ts:307-312`              |
+| 3-11 | **单文件回滚绕过基线校验却仍标记 reverted**（与整集回滚语义矛盾）                                                                     | `applyDiff.ts:123-132` vs `changeSetService.ts:307-312` ✅ #192      |
 | 3-12 | 决策点 some→some 不派生事件（强制澄清/重提议导致审计链断裂）                                                                          | `timeline.ts:525-536`                                                |
 | 3-13 | 时间线无读侧——`TimelineLogger.query` 零生产调用方                                                                                     | 仅测试引用                                                           |
 | 3-14 | 重试耗尽用错误文案**整体覆写**已推送的半截回答                                                                                        | `useChatEngine.ts:842-847`                                           |
