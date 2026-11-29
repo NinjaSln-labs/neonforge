@@ -227,6 +227,8 @@ export function registerIpc(): void {
         models: r.available,
         resolved: r.resolved,
         source: r.source,
+        // 2026-11-29（P1-3-20）：透传拉取失败原因——空列表不等于「没有模型」
+        ...(r.listError ? { listError: r.listError } : {}),
       }
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'network' }
