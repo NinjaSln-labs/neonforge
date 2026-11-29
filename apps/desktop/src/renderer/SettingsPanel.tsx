@@ -903,6 +903,27 @@ export default function SettingsPanel({
           计费表（按“接入方:模型”填写每百万 token
           单价，美元；未配置时成本显示为“未设置”，预算不累计）
         </span>
+        {/* 2026-11-30 审计修复（D2）：spec 假设「有可用价格表」，实际唯一供给是这段手填 JSON
+            ——产品不内置价格（价格是易变外部事实，写死在代码里会过期成假数据）。
+            把「从哪拿到该填什么」写清楚，别让用户对着一个空文本框猜。 */}
+        <details className="nf-settings__price-help">
+          <summary>从哪拿到这些单价？</summary>
+          <p className="nf-meta">
+            去接入方的官方定价页查当前每百万 token 的输入 / 输出单价（如有缓存价，另填
+            <code>cacheHitPerMillion</code>
+            ），按下面格式粘贴。价格会变——以官方页面为准，本应用不代你猜。
+          </p>
+          <pre className="nf-settings__price-example">{`{
+  "version": "2026-11",
+  "models": {
+    "anthropic:claude-sonnet-5-5": {
+      "promptPerMillion": 3,
+      "completionPerMillion": 15,
+      "cacheHitPerMillion": 0.3
+    }
+  }
+}`}</pre>
+        </details>
         <textarea
           className="nf-settings__mcp-editor"
           rows={7}
