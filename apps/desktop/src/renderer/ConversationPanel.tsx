@@ -106,6 +106,7 @@ export default function ConversationPanel({
   onApprovalResolved,
   onActionPromiseHint,
   externalRequest,
+  stopRequest,
   onExternalConsumed,
   onToolResult,
   onUserMessage,
@@ -131,6 +132,9 @@ export default function ConversationPanel({
   onApprovalResolved?: (result: 'approved' | 'rejected') => void // P1：授权结果（队列恢复依据）
   onActionPromiseHint?: (hint: string | null) => void // 2026-08-05 用户反馈 2：isActionPromise 提示不插入对话流（污染阅读）——状态栏非侵入提示
   externalRequest?: string | null
+  /** 2026-11-29 审计修复（P1-3-2）：外部请求停止当前生成（队列取消 running 任务时用）。
+   *  自增计数触发——与 externalRequest 同一「外部命令」模式，避免引入命令式 ref。 */
+  stopRequest?: number
   onExternalConsumed?: () => void
   onToolResult?: (r: { name: string; file?: string; ok: boolean }) => void
   onUserMessage?: (text: string) => void
@@ -239,6 +243,10 @@ export default function ConversationPanel({
       clarification?: boolean
     }) => Promise<void>
   >(async () => {})
+  // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
+  const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
+  // 2026-11-29（P1-3-2）：已处理的 stopRequest 计数（避免重复触发）
+  const stopSeenRef = useRef(0)
   // 2026-08-06 DDD 落地（progress-aware 卡住检测——领域层状态）：连续无进展计数 + 升级次数（不可变 StuckState）+ 已读文件集合
   const stuckStateRef = useRef(initialStuckState)
   // research→propose：分析期连续纯 web 轮 streak（与 StuckDetector 分立；确认后清零）
@@ -399,6 +407,13 @@ export default function ConversationPanel({
       setTimeout(() => void sendRef.current(), 50)
     }
   }, [externalRequest])
+  // 2026-11-29 审计修复（P1-3-2）：队列里取消运行中的任务 → 真正停止生成。
+  // 原实现只把队列状态翻成 cancelled，聊天侧照跑（孤儿任务，仍计费）。
+  useEffect(() => {
+    if (!stopRequest || stopRequest === stopSeenRef.current) return
+    stopSeenRef.current = stopRequest
+    void stopGenerationRef.current?.()
+  }, [stopRequest])
   // 2026-08-04 授权架构 v4：任务边界 = 目标确认（新目标任务开始）——清除任务级信任（授权自动收回）
   // 2026-08-07 无阶段重构 S4：原 stageAdvance?.seq（阶段推进）→ goalSeq（目标确认次数——每次确认 = 任务边界，覆盖首确认与后续新任务）
   const lastGoalSeqRef = useRef(goalSeq ?? 0)
@@ -554,6 +569,9 @@ export default function ConversationPanel({
       trustPath,
       workingRef,
     })
+
+  // 2026-11-29（P1-3-2）：停止入口绑定——stopRequest effect 经 ref 调用，不依赖 hook 顺序
+  stopGenerationRef.current = stopGeneration
 
   const addTrust = (args: Record<string, unknown>): void => {
     // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点「允许并记住」→ trustPath('') fallback rootPath → 整个项目根被信任 → 后续所有 bash 绕过授权！

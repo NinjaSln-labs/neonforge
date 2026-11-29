@@ -40,11 +40,14 @@ function TaskPanel({
   sessionId,
   refreshKey,
   onStartTask,
+  onCancelRunning,
   rootPath,
 }: {
   sessionId?: string
   refreshKey?: number
   onStartTask: (title: string) => void
+  /** 2026-11-29（P1-3-2）：取消**运行中**任务时通知上层真正停止生成 */
+  onCancelRunning: () => void
   rootPath?: string | null
 }) {
   const [preheatInfo, setPreheatInfo] = useState<{
@@ -280,9 +283,12 @@ function TaskPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          // 2026-11-29 审计修复（P1-3-2）：取消**运行中**任务必须同时停止
+                          // 聊天侧生成——原实现只翻队列状态，任务继续跑（孤儿，仍计费）
+                          onCancelRunning()
                           run(() => window.neonforge.queue.cancel(sessionId!, entry.id))
-                        }
+                        }}
                       >
                         取消
                       </button>
@@ -443,6 +449,8 @@ export default function MainWorkspace({
   const [actionHint, setActionHint] = useState<string | null>(null)
   const [chatKey, setChatKey] = useState(0)
   const [rerunRequest, setRerunRequest] = useState<string | null>(null) // 05 B：复跑请求
+  // 2026-11-29（P1-3-2）：外部停止请求（队列取消运行中任务）——自增触发 ConversationPanel 停止
+  const [stopRequest, setStopRequest] = useState(0)
   const [queueRefreshKey, setQueueRefreshKey] = useState(0) // BC-11：队列变更后刷新任务面板
   const [showSettings, setShowSettings] = useState(false)
   // 竞品（Cursor/Claude）：模型名常驻可见——放状态栏右段，不抢对话区
@@ -880,6 +888,7 @@ export default function MainWorkspace({
               onActionPromiseHint={setActionHint}
               externalRequest={rerunRequest}
               onExternalConsumed={() => setRerunRequest(null)}
+              stopRequest={stopRequest}
               onToolResult={handleToolResult}
               onUserMessage={handleUserMessage}
               onGoalConfirmed={handleGoalConfirmed}
@@ -900,6 +909,11 @@ export default function MainWorkspace({
               sessionId={sessionId}
               refreshKey={queueRefreshKey}
               onStartTask={handleStartQueuedTask}
+              onCancelRunning={() => {
+                // 先切回对话区，用户能看到「已停止」
+                setChatTab('chat')
+                setStopRequest((n) => n + 1)
+              }}
               rootPath={rootPath}
             />
           )}
