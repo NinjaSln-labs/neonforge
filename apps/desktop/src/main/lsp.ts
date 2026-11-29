@@ -4,6 +4,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
+import { pluginRegistry } from './pluginSystem.js'
 
 const LSP_TOOLS = [
   'find_definition',
@@ -418,7 +419,13 @@ export function registerLspTools(registry: {
       source: 'lsp',
       requiresApproval: false,
       risk: 'none',
-      execute: (args, ctx) => lsp.query(name, args, ctx?.rootPath),
+      // 2026-11-29 审计修复（P1-3-9 / 不变式 I20）：6 个 LSP 工具原不查注册表——
+      // 用户在设置页停用 language-server 后仍可调用。统一以注册表声明的 `query 能力` 判定。
+      execute: async (args, ctx) => {
+        const decision = pluginRegistry.canInvoke('language-server', 'query')
+        if (!decision.allowed) return { ok: false, error: decision.reason }
+        return lsp.query(name, args, ctx?.rootPath)
+      },
     })
   }
 }
