@@ -58,6 +58,7 @@ function TaskPanel({
     totalTokens: number
     cost: number
     unknownCostEntries: number
+    usageUnknownEntries: number
     cacheHitRate: number | null
   } | null>(null)
   const [budget, setBudget] = useState<{
@@ -355,12 +356,18 @@ function TaskPanel({
               请求 {usage.entries} 次 · 输入 {usage.promptTokens} / 输出 {usage.completionTokens}{' '}
               tokens
               {usage.reasoningTokens > 0 ? `（推理 ${usage.reasoningTokens}）` : ''}
+              {/* 2026-11-29 审计修复：计量未知的条目单独标出，不混入 token 数字（I19 不伪造精确） */}
+              {usage.usageUnknownEntries > 0
+                ? ` · ${usage.usageUnknownEntries} 条计量未知（Provider 未返回 usage）`
+                : ''}
             </p>
             <p className="nf-meta">
               成本{' '}
               {usage.unknownCostEntries > 0
                 ? `未知（${usage.unknownCostEntries} 条无价格）`
-                : usage.cost.toFixed(4)}
+                : usage.entries === 0
+                  ? '无用量数据'
+                  : usage.cost.toFixed(4)}
               {usage.cacheHitRate !== null
                 ? ` · 缓存命中率 ${Math.round(usage.cacheHitRate * 100)}%`
                 : ' · 缓存口径未知'}

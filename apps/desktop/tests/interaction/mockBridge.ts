@@ -523,6 +523,7 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
         totalTokens: 0,
         cost: 0,
         unknownCostEntries: 0,
+        usageUnknownEntries: 0,
         cacheHitRate: null,
       }),
       export: async () => (${json(spec.usageExport)}),

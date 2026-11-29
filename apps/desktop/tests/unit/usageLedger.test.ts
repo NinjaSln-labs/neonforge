@@ -105,4 +105,39 @@ describe('UsageLedger（BC-12）', () => {
     expect(b.reached).toBe(true)
     expect(b.limit).toBe(1)
   })
+
+  // 2026-11-29 审计修复（I19）：Provider 未返回 usage 时落「计量未知」条目——
+  // 该条目必须计入 entries 但**不参与** token 汇总，否则「未知」会被当成真实 0 稀释统计。
+  it('usageUnknown 条目：计数但不参与 token 汇总', () => {
+    const s = summarizeUsage([
+      entry({ id: 'a', cost: null }),
+      entry({
+        id: 'u1',
+        promptTokens: 0,
+        completionTokens: 0,
+        reasoningTokens: 0,
+        usageUnknown: true,
+      }),
+    ])
+    expect(s.entries).toBe(2)
+    expect(s.usageUnknownEntries).toBe(1)
+    // 只有第一条已知条目的 token 进入汇总（1M prompt + 500K completion + 100K reasoning）
+    expect(s.promptTokens).toBe(1_000_000)
+    expect(s.totalTokens).toBe(1_600_000)
+  })
+
+  it('全未知：token 汇总为 0 但 usageUnknownEntries 如实计数（UI 据此显示「计量未知」）', () => {
+    const s = summarizeUsage([
+      entry({
+        id: 'u1',
+        promptTokens: 0,
+        completionTokens: 0,
+        reasoningTokens: 0,
+        usageUnknown: true,
+      }),
+    ])
+    expect(s.entries).toBe(1)
+    expect(s.usageUnknownEntries).toBe(1)
+    expect(s.totalTokens).toBe(0)
+  })
 })
