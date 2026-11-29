@@ -446,6 +446,11 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
         if (${json(spec.manualEmit)}) window.__emit = cb
         return () => { cbRef.cb = null }
       },
+      // 2026-11-30（P1-3-6）：停止按钮必须让 main 中止在途请求——记录调用次数供断言
+      cancelStream: async () => {
+        window.__nfCancelStreamCalls = (window.__nfCancelStreamCalls || 0) + 1
+        return { ok: true, cancelled: true }
+      },
     },
     delivery: {
       applyDiff: async () => ({ ok: true, file: '/test/a.txt' }),
