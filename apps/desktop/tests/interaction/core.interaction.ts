@@ -2452,3 +2452,56 @@ test('验收：豁免需原因（acceptance:waive——原因必填、调用带 
       reason: '本任务无类型定义，无需 tsc',
     })
 })
+
+// 2026-11-29：变更集逐项审核（ADR-019 预留事件 changeset.reviewed 的 UI 接线）
+test('变更集：逐项拒绝需原因，审核调用带 decision 与 reason', async ({ page }) => {
+  const h = await installMockBridge(page, {
+    project: 'open',
+    demo: {
+      delivery: {
+        status: 'delivered',
+        summary: '完成了任务',
+        artifacts: ['src/a.ts'],
+        acceptance: [],
+        nextSteps: [],
+      },
+    },
+    changeSet: {
+      id: 'change-1',
+      status: 'proposed',
+      items: [
+        {
+          id: 'item-1',
+          path: '/test/src/a.ts',
+          status: 'pending',
+          baseHash: 'b1',
+          afterHash: 'a1',
+          snapshotRef: null,
+        },
+      ],
+      createdAt: '2026-11-29T00:00:00.000Z',
+      updatedAt: '2026-11-29T00:00:00.000Z',
+    },
+    captureChangeSetReview: true,
+  })
+  await enterWorkspace(page)
+  await page.getByRole('button', { name: '产物' }).click()
+  await page.waitForTimeout(300)
+  const section = page.locator('.nf-delivery__block', { hasText: '变更集' })
+  await expect(section).toContainText('/test/src/a.ts')
+  // 拒绝入口 → 原因必填（空原因时确认按钮禁用）
+  await page.getByRole('button', { name: '拒绝变更：/test/src/a.ts' }).click()
+  const confirm = page.getByRole('button', { name: '确认拒绝：/test/src/a.ts' })
+  await expect(confirm).toBeDisabled()
+  await page.getByLabel('拒绝原因：/test/src/a.ts').fill('这处改动不该由本任务引入')
+  await expect(confirm).toBeEnabled()
+  await confirm.click()
+  await expect
+    .poll(async () => (await h.changeSetReviewCalls())[0])
+    .toEqual({
+      sessionId: expect.any(String),
+      itemId: 'item-1',
+      decision: 'rejected',
+      reason: '这处改动不该由本任务引入',
+    })
+})

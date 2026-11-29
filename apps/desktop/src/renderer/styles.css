@@ -633,6 +633,18 @@ textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
 .nf-delivery__artifacts, .nf-delivery__steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .nf-delivery__artifacts li, .nf-delivery__steps li { font-size: var(--nf-font-sm); color: var(--nf-text); padding: 2px 0; }
 .nf-delivery__steps li { color: var(--nf-text-dim); }
+/* 2026-11-29 变更集逐项审核：行内操作组（与验收行的间距/按钮尺寸对齐，不引入新视觉语言） */
+.nf-delivery__review-actions { display: inline-flex; align-items: center; gap: var(--nf-space-1); margin-left: var(--nf-space-2); }
+.nf-delivery__review-actions button {
+  background: none; border: 1px solid var(--nf-border); border-radius: 4px;
+  color: var(--nf-text-dim); font-size: var(--nf-font-sm); cursor: pointer; padding: 0 6px; line-height: 1.6;
+}
+.nf-delivery__review-actions button:hover:not(:disabled) { color: var(--nf-text); border-color: var(--nf-accent); }
+.nf-delivery__review-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
+.nf-delivery__review-actions input {
+  background: var(--nf-bg-panel); border: 1px solid var(--nf-border); border-radius: 4px;
+  color: var(--nf-text); font-size: var(--nf-font-sm); padding: 2px 6px; min-width: 160px;
+}
 /* 2026-08-04 重审：步骤引导箭头用 CSS 伪元素（读屏不读——符号清零 + 无障碍；视觉保留引导） */
 .nf-delivery__steps li::before { content: '→'; margin-right: 6px; color: var(--nf-accent); }
 .nf-delivery__acceptance { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

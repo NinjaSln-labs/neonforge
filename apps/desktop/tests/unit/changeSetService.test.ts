@@ -239,4 +239,72 @@ describe('ChangeSetService（BC-10 持久化 + 基线校验）', () => {
     expect(r.ok).toBe(true)
     expect(readFileSync(file, 'utf-8')).toBe('old')
   })
+
+  // 2026-11-29：逐项审核接线（ADR-019 预留事件 changeset.reviewed 的发射点）
+  describe('review（逐项审核）', () => {
+    function pendingSet(): { svc: ChangeSetService; itemId: string; emitted: string[] } {
+      const emitted: string[] = []
+      const es = new ChangeSetService(path.join(TMP, 'changesets-review.json'), (e) =>
+        emitted.push(e.type),
+      )
+      const file = path.join(proj, 'r.txt')
+      writeFileSync(file, 'after')
+      const set = es.recordMutation('s1', file, { content: 'before' })
+      // 生产路径在记录时即为 applied；审核只对 pending 开放——手工降级模拟「待审核」变更集
+      const data = JSON.parse(readFileSync(path.join(TMP, 'changesets-review.json'), 'utf-8'))
+      data.sets.s1.items[0].status = 'pending'
+      data.sets.s1.status = 'proposed'
+      writeFileSync(path.join(TMP, 'changesets-review.json'), JSON.stringify(data))
+      return { svc: es, itemId: set.items[0].id, emitted }
+    }
+
+    it('批准：状态 → approved、集合 → reviewed，并发射 changeset.reviewed', () => {
+      const { svc, itemId, emitted } = pendingSet()
+      const r = svc.review('s1', itemId, 'approved')
+      expect(r.ok).toBe(true)
+      const set = svc.get('s1')
+      expect(set?.items[0].status).toBe('approved')
+      expect(set?.status).toBe('reviewed')
+      expect(emitted).toContain('changeset.reviewed')
+    })
+
+    it('拒绝必须带原因：空原因 → 拒绝且不落盘、不发事件', () => {
+      const { svc, itemId, emitted } = pendingSet()
+      const before = JSON.stringify(svc.get('s1'))
+      const r = svc.review('s1', itemId, 'rejected', '   ')
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error).toMatch(/原因/)
+      expect(JSON.stringify(svc.get('s1'))).toBe(before)
+      expect(emitted).not.toContain('changeset.reviewed')
+    })
+
+    it('拒绝（有原因）：记录 reviewReason；全部拒绝 → 集合 rejected', () => {
+      const { svc, itemId } = pendingSet()
+      const r = svc.review('s1', itemId, 'rejected', ' 不需要 ')
+      expect(r.ok).toBe(true)
+      const set = svc.get('s1')
+      expect(set?.items[0]).toMatchObject({ status: 'rejected', reviewReason: '不需要' })
+      expect(set?.status).toBe('rejected')
+    })
+
+    it('已应用的变更项不可审核（不改写既有授权事实）', () => {
+      const file = path.join(proj, 'applied.txt')
+      writeFileSync(file, 'after')
+      const set = svc.recordMutation('s1', file, { content: 'before' })
+      const r = svc.review('s1', set.items[0].id, 'rejected', '事后翻案')
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error).toMatch(/不可再审核/)
+      expect(svc.get('s1')?.items[0].status).toBe('applied')
+    })
+
+    it('无变更集 / 变更项不存在 → 明确错误', () => {
+      expect(svc.review('none', 'x', 'approved').ok).toBe(false)
+      const file = path.join(proj, 'z.txt')
+      writeFileSync(file, 'after')
+      svc.recordMutation('s1', file, { content: 'before' })
+      const r = svc.review('s1', 'nope', 'approved')
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error).toMatch(/变更项不存在/)
+    })
+  })
 })

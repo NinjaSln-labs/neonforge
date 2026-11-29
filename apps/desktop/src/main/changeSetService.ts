@@ -13,6 +13,7 @@ import {
 import {
   createChangeSet,
   markConflict,
+  reviewItem,
   revertChangeSet,
   type ChangeItem,
   type ChangeSet,
@@ -108,6 +109,47 @@ export class ChangeSetService {
 
   list(sessionId: string): ChangeSet | null {
     return this.get(sessionId)
+  }
+
+  /** 逐项审核（ADR-019 预留事件 `changeset.reviewed` 的唯一发射点）。
+   * 变更集在 recordMutation 后直接是 applied（写前已授权）；逐项审核只对 `pending` 项开放——
+   * 该状态今天没有生产者，因此本方法在生产路径上会明确拒绝并给出原因，而不是静默改写已应用的项。
+   * 不变量：拒绝必须带原因（用户可追溯「为什么不要这处改动」）；状态转换失败不落盘、不发事件。 */
+  review(
+    sessionId: string,
+    itemId: string,
+    decision: 'approved' | 'rejected',
+    reason?: string,
+  ): { ok: true; set: ChangeSet } | { ok: false; error: string } {
+    const set = this.get(sessionId)
+    if (!set) return { ok: false, error: '无变更集' }
+    const item = set.items.find((i) => i.id === itemId)
+    if (!item) return { ok: false, error: `变更项不存在：${itemId}` }
+    const trimmed = (reason ?? '').trim()
+    if (decision === 'rejected' && !trimmed) {
+      return { ok: false, error: '拒绝变更项必须填写原因' }
+    }
+    let next: ChangeSet
+    try {
+      next = reviewItem(set, itemId, decision, trimmed || undefined)
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+    }
+    const data = this.loadAll()
+    data.sets[sessionId] = next
+    this.write(data, [
+      {
+        session: sessionId,
+        type: 'changeset.reviewed',
+        detail: {
+          changeId: next.id,
+          itemId,
+          decision,
+          ...(trimmed ? { reason: trimmed } : {}),
+        },
+      },
+    ])
+    return { ok: true, set: next }
   }
 
   /** 记录一次真实文件变更（write/edit/diff apply 后调用）。状态直接 applied（执行前已经过授权）。

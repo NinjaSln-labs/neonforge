@@ -135,6 +135,24 @@ export interface MockBridgeOptions {
   acceptanceRecord?: unknown
   /** D-1 留 3：acceptance:waive 被调用时的入参记录（handle.waiveCalls 读取） */
   captureAcceptanceWaive?: boolean
+  /** 2026-11-29 逐项审核：changeset:list 返回值（默认 null = 无变更集） */
+  changeSet?: {
+    id: string
+    status: string
+    items: Array<{
+      id: string
+      path: string
+      status: string
+      baseHash: string | null
+      afterHash: string | null
+      snapshotRef: string | null
+      reviewReason?: string
+    }>
+    createdAt: string
+    updatedAt: string
+  } | null
+  /** 2026-11-29 逐项审核：changeset:review 入参记录（handle.changeSetReviewCalls 读取） */
+  captureChangeSetReview?: boolean
 }
 
 export interface MockBridgeHandle {
@@ -153,6 +171,10 @@ export interface MockBridgeHandle {
   planConfirmedCalls(): Promise<boolean[]>
   /** D-1 留 3：acceptance:waive 入参记录（需 captureAcceptanceWaive） */
   waiveCalls(): Promise<Array<{ sessionId: string; itemId: string; reason: string }>>
+  /** 2026-11-29 逐项审核：changeset:review 入参记录（需 captureChangeSetReview） */
+  changeSetReviewCalls(): Promise<
+    Array<{ sessionId: string; itemId: string; decision: string; reason?: string }>
+  >
   /** 读任意捕获值（含 escape hatch 自定义的 window.__*） */
   readCapture<T>(name: string): Promise<T | undefined>
 }
@@ -193,6 +215,8 @@ interface Spec {
   usageExport: { ok: boolean; path?: string; error?: string }
   acceptanceRecord: unknown
   captureAcceptanceWaive: boolean
+  changeSet: unknown
+  captureChangeSetReview: boolean
 }
 
 export async function installMockBridge(
@@ -232,6 +256,8 @@ export async function installMockBridge(
     usageExport: opts.usageExport ?? { ok: true, path: '/tmp/nf-usage.csv' },
     acceptanceRecord: opts.acceptanceRecord ?? null,
     captureAcceptanceWaive: opts.captureAcceptanceWaive ?? false,
+    changeSet: opts.changeSet ?? null,
+    captureChangeSetReview: opts.captureChangeSetReview ?? false,
   }
 
   const source = buildInitSource(spec, opts)
@@ -261,6 +287,20 @@ export async function installMockBridge(
               __nfWaiveCalls?: Array<{ sessionId: string; itemId: string; reason: string }>
             }
           ).__nfWaiveCalls ?? [],
+      ),
+    changeSetReviewCalls: () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __nfChangeSetReviewCalls?: Array<{
+                sessionId: string
+                itemId: string
+                decision: string
+                reason?: string
+              }>
+            }
+          ).__nfChangeSetReviewCalls ?? [],
       ),
     readCapture: <T>(name: string) => read<T>(name, page),
   }
@@ -294,6 +334,7 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
   const titleCalls = []
   const planConfirmedCalls = []
   const waiveCalls = []
+  const changeSetReviewCalls = []
   const cbRef = { cb: null }
 
   const executeImpl = ${
@@ -407,9 +448,19 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
       acceptEmpty: async () => ({ items: [], source: 'none' }),
       clear: async () => {},
     },
+    // 2026-11-29 逐项审核：changeset 通道（list 用注入的变更集；review 只记入参 + 返回成功）
+    changeset: {
+      list: async () => (${json(spec.changeSet)}),
+      review: async (sessionId, itemId, decision, reason) => {
+        if (${json(spec.captureChangeSetReview)}) changeSetReviewCalls.push({ sessionId, itemId, decision, ...(reason ? { reason } : {}) })
+        if (decision === 'rejected' && !(reason && String(reason).trim())) return { ok: false, error: '拒绝变更项必须填写原因' }
+        return { ok: true }
+      },
+      revert: async () => ({ ok: false, reverted: [], conflicted: [], error: 'mock 未实现' }),
+      clear: async () => {},
+    },
     tools: {
-      list: async () => [],
-      execute: executeImpl,
+      list: async () => [],      execute: executeImpl,
       revert: async () => ({ ok: true }),
       cancel: async () => ({ ok: false, error: '无活动命令' }),
     },
@@ -494,6 +545,7 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
   if (${json(spec.capture.titleCalls)}) window.__nfTitleCalls = titleCalls
   if (${json(spec.capture.planConfirmedCalls)}) window.__nfPlanConfirmedCalls = planConfirmedCalls
   if (${json(spec.captureAcceptanceWaive)}) window.__nfWaiveCalls = waiveCalls
+  if (${json(spec.captureChangeSetReview)}) window.__nfChangeSetReviewCalls = changeSetReviewCalls
 })()
 `
 }

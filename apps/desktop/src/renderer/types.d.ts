@@ -201,7 +201,7 @@ export interface NeonForgeBridge {
   changeset: {
     list: (sessionId: string) => Promise<{
       id: string
-      status: 'proposed' | 'reviewed' | 'applied' | 'reverted' | 'conflicted'
+      status: 'proposed' | 'reviewed' | 'applied' | 'reverted' | 'rejected' | 'conflicted'
       items: Array<{
         id: string
         path: string
@@ -209,10 +209,17 @@ export interface NeonForgeBridge {
         baseHash: string | null
         afterHash: string | null
         snapshotRef: string | null
+        reviewReason?: string
       }>
       createdAt: string
       updatedAt: string
     } | null>
+    review: (
+      sessionId: string,
+      itemId: string,
+      decision: 'approved' | 'rejected',
+      reason?: string,
+    ) => Promise<{ ok: boolean; error?: string }>
     revert: (sessionId: string) => Promise<{
       ok: boolean
       reverted: string[]

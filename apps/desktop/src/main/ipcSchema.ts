@@ -318,6 +318,17 @@ export const IPC_SCHEMAS = {
     },
     required: ['sessionId', 'evidenceRefs'],
   },
+  changesetReview: {
+    type: 'object',
+    properties: {
+      sessionId: { type: 'string', minLength: 1, maxLength: 200 },
+      itemId: { type: 'string', minLength: 1, maxLength: 200 },
+      decision: { type: 'string', minLength: 1, maxLength: 20 },
+      // 拒绝必带原因（业务层再判一次）；上限与 acceptanceWaive.reason 一致
+      reason: { type: 'string', maxLength: 4000 },
+    },
+    required: ['sessionId', 'itemId', 'decision'],
+  },
   toolsRevert: {
     type: 'object',
     properties: {

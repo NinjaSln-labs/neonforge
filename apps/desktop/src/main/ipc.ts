@@ -626,6 +626,18 @@ export function registerIpc(): void {
     const valid = validateIpc(sessionId, IPC_SCHEMAS.sessionId)
     return valid.ok ? getChangeSetService().list(sessionId) : null
   })
+  // ADR-019 预留事件 changeset.reviewed 的接线（2026-11-29）
+  ipcMain.handle(
+    'changeset:review',
+    (_e, opts: { sessionId: string; itemId: string; decision: string; reason?: string }) => {
+      const valid = validateIpc(opts, IPC_SCHEMAS.changesetReview)
+      if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+      if (opts.decision !== 'approved' && opts.decision !== 'rejected') {
+        return { ok: false, error: `未知审核结论：${opts.decision}` }
+      }
+      return getChangeSetService().review(opts.sessionId, opts.itemId, opts.decision, opts.reason)
+    },
+  )
   ipcMain.handle('changeset:revert', (_e, sessionId: string) => {
     const valid = validateIpc(sessionId, IPC_SCHEMAS.sessionId)
     return valid.ok

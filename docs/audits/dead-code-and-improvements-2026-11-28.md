@@ -19,13 +19,13 @@
 
 5 个零发射点事件逐项根因取证后：3 个被更好机制取代 → 删除；2 个为 V1.5/V2 预留 → 保留并标注。
 
-| 事件                   | 根因                                                                                  | 处置              |
-| ---------------------- | ------------------------------------------------------------------------------------- | ----------------- |
-| `plan.rejected`        | 登记当日即被 `tool.blocked` gate=`out-of-plan`（载荷更全）取代，全历史 0 发射点       | 删除              |
-| `card.dismissed`       | 卡终结由 `card.resolved`/`card.rejected` 覆盖；任务重置由 `conversation.created` 承载 | 删除              |
-| `dialogue.needs_human` | ADR-010 三级梯度只落地一、二级；三级语义由 `stuck.needs_human` 实际承载               | 删除              |
-| `changeset.reviewed`   | 领域函数 `reviewItem()` 已实现有单测，IPC/UI 随批次 4 裁定 V1.5 延后                  | 保留（标注 V1.5） |
-| `usage.period_closed`  | 注册表注释自证预留；预算按自然月累计但无周期关闭动作                                  | 保留（标注 V2）   |
+| 事件                   | 根因                                                                                                | 处置            |
+| ---------------------- | --------------------------------------------------------------------------------------------------- | --------------- |
+| `plan.rejected`        | 登记当日即被 `tool.blocked` gate=`out-of-plan`（载荷更全）取代，全历史 0 发射点                     | 删除            |
+| `card.dismissed`       | 卡终结由 `card.resolved`/`card.rejected` 覆盖；任务重置由 `conversation.created` 承载               | 删除            |
+| `dialogue.needs_human` | ADR-010 三级梯度只落地一、二级；三级语义由 `stuck.needs_human` 实际承载                             | 删除            |
+| `changeset.reviewed`   | 领域函数 `reviewItem()` 已实现有单测，IPC/UI 随批次 4 裁定 V1.5 延后（2026-11-29 已接线，见第六节） | 保留 → 已接线   |
+| `usage.period_closed`  | 注册表注释自证预留；预算按自然月累计但无周期关闭动作                                                | 保留（标注 V2） |
 
 ### 批次 17–18：渲染器/域层死代码与构建卫生
 
@@ -179,6 +179,6 @@ CI 的 L3 断言 `capability.checked` 期望 1 条、实际 2 条。取证：给
 
 - **D-1 已全部处置（2026-11-28）**：删 5（#170）、留 3 已接线（#177——设置页清除密钥 / 任务 Tab 导出 CSV / 交付面板验收豁免），三条均有 L3 用例。
 - **D-2 ~ D-6 均已处置**（#169–#176，见上文各节）。
-- 预留登记：`changeset.reviewed`（V1.5 变更审核——领域函数 `reviewItem()` 已有单测，但无 IPC 端点与逐项审核 UI）、`usage.period_closed`（V2 周期结算——预算按自然月累计但无关闭动作）。二者属于完整产品能力，不是审计收尾可顺手完成的量级。
+- 预留登记：`usage.period_closed`（V2 周期结算——预算按自然月累计但无关闭动作）属于完整产品能力，不是审计收尾可顺手完成的量级。`changeset.reviewed` 已于 2026-11-29 接线（`changeset:review` IPC + `ChangeSetService.review()` + `DeliveryPanel` 逐项 批准/拒绝，拒绝原因必填），但**生产路径目前不产生可审核项**——`recordMutation` 记录变更即置 `applied`（写前已授权），`createChangeSet` 的 `pending` 分支无生产调用方；`reviewItem` 因此收紧为「只有 pending 项可审核」。UI/事件/IPC 已就绪，待 V1.5 Flow 6 真实 diff 供给后才会在真实链路上可见（见 ADR-019 后果节）。
 - **CSS 死类清理（2026-11-28 已处置，#179）**：`styles.css` 有 26 个无源码引用的类（已剔除 `nf-ledger__dot--${status}` 这类动态拼接误报），主要是 `nf-flow*` 一整组（阶段机 UI 已于 2026-08-07 S4 重构删除）与 `nf-workspace*` / `nf-editor` / `nf-filetree-tag` / `nf-panel__fold` / `nf-panel--collapsed` / `nf-session__item`。全部删除（−81 / +13 行），保留 `SettingsPanel` 仍在用的 `.nf-flow__head` / `.nf-flow__title`；两处共享选择器列表（字体、过渡）同步剔除死类。验证：L1 979/979、L3 99 passed / 3 skipped。
 - 外部验证缺口：真实网络抖动、多机 macOS、真人可用性研究（当前评测报告均为脚本化，`human=false`）。
