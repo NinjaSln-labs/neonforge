@@ -41,6 +41,8 @@ vi.mock('electron', () => ({
 // noUsageSse：模拟**默认接入方**（commandcode 未声明 streamUsage）——上游不回 usage 字段
 const noUsageSse = () => ['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]', '']
 let sseForNext: string[] | null = null
+// 2026-11-29（P1-3-15）：下一个 /chat/completions 请求的 HTTP 状态（null = 200 + SSE）
+let statusForNext: number | null = null
 const CHAT_SSE = [
   'data: {"choices":[{"delta":{"content":"ok"}}]}',
   'data: {"usage":{"prompt_tokens":100,"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":100},"choices":[]}',
@@ -60,6 +62,13 @@ beforeAll(async () => {
       received.push({ method: req.method ?? '', url: req.url ?? '', body })
       // provider baseURL 带前缀（…/provider/v1）——按后缀匹配
       if ((req.url ?? '').endsWith('/chat/completions')) {
+        if (statusForNext !== null) {
+          const code = statusForNext
+          statusForNext = null
+          res.writeHead(code, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'rate limited' }))
+          return
+        }
         const chunks = sseForNext ?? CHAT_SSE
         sseForNext = null
         res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -221,6 +230,40 @@ describe(
       expect(summary.entries).toBe(1)
       expect(summary.usageUnknownEntries).toBe(1)
       expect(summary.totalTokens).toBe(0)
+    })
+
+    // 2026-11-29 审计修复（P1-3-15）：429 限流原不重试——直接当服务故障抛给用户。
+    // 这里用回环 mock 先回 429、再回正常 SSE，断言「重试确实发生且最终成功」。
+    it('429 限流 → 自动重试一次后成功（不再直接报服务故障）', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState } =
+        await import('../../src/main/timelineLogger.js')
+
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
+
+      const before = received.length
+      statusForNext = 429 // 第一个请求被限流
+      const sent: Array<Record<string, unknown>> = []
+      const event = {
+        sender: { send: (_ch: string, p: Record<string, unknown>) => sent.push(p) },
+      }
+      const r = (await handlers.get('gateway:stream-chat')!(event, {
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: 'sess-429',
+      })) as { ok: boolean }
+
+      // 关键：最终成功（原实现这里会 ok=false）
+      expect(r.ok).toBe(true)
+      expect(sent.some((p) => p.type === 'content' && p.text === 'ok')).toBe(true)
+      // 确实发了两次请求（429 + 重试）
+      expect(received.length - before).toBeGreaterThanOrEqual(2)
     })
 
     it('tools:execute bash 失败 → capability.ledger_updated（首个归因 id）与 tool.failed（exit/stderr/命令）', async () => {
