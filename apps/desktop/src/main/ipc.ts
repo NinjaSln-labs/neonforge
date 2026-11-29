@@ -279,11 +279,15 @@ export function registerIpc(): void {
     // 放在 save 之后：落盘失败也不留假事件。sessionId 取自关闭前的原条目（领域函数拿不到会话）。
     if (saved.ok) {
       for (const problem of closing) {
+        // 2026-11-29（P1-3-17）：带上门禁结论——「为什么允许关闭」必须可回溯。
+        // 无 sessionId（旧数据）时没有门禁可查，此时不带 verdict（不是「通过了」，是「没查」）。
+        const record = problem.sessionId ? acceptanceStore.get(problem.sessionId) : null
+        const verdict = record ? evaluateAcceptanceGate(record).verdict : null
         logTimeline({
           session: problem.sessionId,
           type: 'problem.closed',
           role: 'system',
-          detail: { problemId: problem.id },
+          detail: { problemId: problem.id, ...(verdict ? { verdict } : {}) },
         })
       }
     }

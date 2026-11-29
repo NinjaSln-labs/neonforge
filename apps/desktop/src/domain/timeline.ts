@@ -238,7 +238,13 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   'problem.created': { domain: 'problem', role: 'system', detailKeys: ['problemId', 'title'] },
   'problem.rerun': { domain: 'problem', role: 'system', detailKeys: ['problemId', 'title'] },
   'problem.snapshot_updated': { domain: 'problem', role: 'system', detailKeys: ['problemId'] },
-  'problem.closed': { domain: 'problem', role: 'system', detailKeys: ['problemId'] },
+  // 2026-11-29（P1-3-17）：补门禁结论——「为什么允许关闭」必须可回溯。
+  // 无 sessionId 时没有门禁可查，此时不带 verdict（不是「通过了」，是「没查」）。
+  'problem.closed': {
+    domain: 'problem',
+    role: 'system',
+    detailKeys: ['problemId', 'verdict'],
+  },
   'usage.recorded': {
     domain: 'usage',
     role: 'system',

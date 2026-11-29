@@ -185,7 +185,75 @@ describe('problems:save 门禁（真实 IPC handler + 真实 store）', { timeou
       .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
     const closed = events.filter((e) => e.type === 'problem.closed')
     expect(closed).toHaveLength(1)
-    expect(closed[0]?.detail).toEqual({ problemId: 'c' })
+    // 2026-11-29（P1-3-17）：载荷补门禁结论——「为什么允许关闭」可回溯
+    expect(closed[0]?.detail).toEqual({ problemId: 'c', verdict: 'passed' })
+  })
+
+  // 2026-11-29（P1-3-17）：结论必须是**实际算出来的**，不是写死 passed
+  it('豁免通过 → verdict 记为 passed-with-waivers（不是硬编码 passed）', async () => {
+    const { registerIpc } = await import('../../src/main/ipc.js')
+    const acceptance = await import('../../src/main/acceptanceStore.instance.js')
+    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+      await import('../../src/main/timelineLogger.js')
+    const { readFileSync } = await import('node:fs')
+
+    setTimelineUserData(UD)
+    resetTimelineRuntimeState()
+    registerIpc()
+
+    const seed = new ProblemLedgerStore({ baseDir })
+    seed.save([prob({ id: 'e', status: 'executing', sessionId: 'sess-tl3' })])
+    const rec = acceptance.getAcceptanceStore().derive('sess-tl3', ['跑通登录'], 'manual')!
+    acceptance
+      .getAcceptanceStore()
+      .mark('sess-tl3', rec.items[0]!.id, 'waived', { reason: '本轮不适用' })
+
+    const save = handlers.get('problems:save')!
+    const r = (await save(
+      {},
+      {
+        problems: [prob({ id: 'e', status: 'closed', sessionId: 'sess-tl3' })],
+      },
+    )) as { ok: boolean }
+    expect(r.ok).toBe(true)
+
+    const closed = readFileSync(timelineFile('sess-tl3'), 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+      .filter((e) => e.type === 'problem.closed')
+    expect(closed[0]?.detail).toEqual({ problemId: 'e', verdict: 'passed-with-waivers' })
+  })
+
+  // 无 sessionId（旧数据）：没有门禁可查 → 不带 verdict（不是「通过了」，是「没查」）
+  it('旧数据无 sessionId → 事件不带 verdict 字段', async () => {
+    const { registerIpc } = await import('../../src/main/ipc.js')
+    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+      await import('../../src/main/timelineLogger.js')
+    const { readFileSync } = await import('node:fs')
+
+    setTimelineUserData(UD)
+    resetTimelineRuntimeState()
+    registerIpc()
+
+    const seed = new ProblemLedgerStore({ baseDir })
+    seed.save([prob({ id: 'f', status: 'executing' })]) // 无 sessionId
+
+    const save = handlers.get('problems:save')!
+    const r = (await save({}, { problems: [prob({ id: 'f', status: 'closed' })] })) as {
+      ok: boolean
+    }
+    expect(r.ok).toBe(true)
+
+    // 无会话 → 落在**日期**文件（timelineFile(undefined)）。
+    // 断言「不带 verdict」这一点即可——路径细节不是本用例的关注点。
+    const closed = readFileSync(timelineFile(undefined), 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+      .filter((e) => e.type === 'problem.closed')
+    expect(closed).toHaveLength(1)
+    expect(closed[0]?.detail).not.toHaveProperty('verdict')
   })
 
   // 反向：门禁拒绝时不得留下任何 problem.closed（这正是把发射点移进 main 的理由）
