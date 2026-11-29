@@ -517,6 +517,18 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     plugins: { list: async () => [], toggle: async () => true },
     preheat: { status: async () => ({ plan: { shouldPreheat: false, why: '', actions: [] }, cache: null }) },
     compaction: { compact: async () => ({ ok: false, error: '未达阈值' }) },
+    // BC-11 队列：默认空；测试可用 extra.queue 整体替换（P1-3-2 用例）
+    queue: {
+      list: async () => ({ entries: [] }),
+      enqueue: async () => ({ ok: true }),
+      start: async () => ({ ok: true }),
+      block: async () => ({ ok: true }),
+      resume: async () => ({ ok: true }),
+      pause: async () => ({ ok: true }),
+      complete: async () => ({ ok: true }),
+      cancel: async () => ({ ok: true }),
+      reorder: async () => ({ ok: true }),
+    },
     // BC-12 预算：默认「未达阈值」；测试可用 extra.budget 整体替换（P1-3-7 用例）
     budget: {
       get: async () => ({
