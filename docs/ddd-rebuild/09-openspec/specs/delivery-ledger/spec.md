@@ -3,6 +3,8 @@
 > Bounded Context：BC-04 交付与问题台账
 > 聚合：A6 ProblemInstance、A7 DeliveryPackage
 > 本 Spec 只描述业务规则与不变量；IPC/存储/框架细节见 `../../design.md`。
+> 现状（2026-11-30 审计）：问题台账（ADR-018 main 权威 + 墓碑）、交付包、验收门禁关闭校验（#186）
+> 在生产。目标态部分：真实 diff 供给（Flow 6）未接——交付包的 diff 段落生产不可达。
 
 ---
 

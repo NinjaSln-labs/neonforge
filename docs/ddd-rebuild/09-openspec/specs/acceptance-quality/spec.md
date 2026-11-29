@@ -1,6 +1,6 @@
 # Spec · 验收与质量门禁（acceptance-quality）
 
-> Bounded Context：BC-14 验收与质量门禁（目标态）
+> Bounded Context：BC-14 验收与质量门禁（主体已实现——见现状注）
 > 聚合：A17 AcceptanceRecord
 > 本 Spec 只描述业务规则与不变量；DoD/交付包细节见 `../../design.md`。
 > 现状：`DeliveryPackage.acceptance` 字段与勾选 UI 存在，但生产路径验收为空；DoD 面板为演示。

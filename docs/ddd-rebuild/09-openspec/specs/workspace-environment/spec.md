@@ -3,6 +3,10 @@
 > Bounded Context：BC-03 工作区与环境
 > 聚合：A2 PlannedFiles、A4 ProjectEnvironment、A5 ServiceInstance
 > 本 Spec 只描述业务规则与不变量；IPC/存储/框架细节见 `../../design.md`。
+>
+> 现状（2026-11-30 审计）：项目打开/初始化/文件树/读写/多会话由 main `workspace` 承载；
+> 计划清单（PlannedFiles）权威在 main（ADR-005）。目标态部分：服务实例（start/check/stop-server）
+> 的端口分配与清理已有实现，但预览/端口冲突的 UI 反馈较弱——不是能力缺口。
 
 ---
 

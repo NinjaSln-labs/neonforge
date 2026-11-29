@@ -3,6 +3,10 @@
 > Bounded Context：BC-05 模型接入
 > 聚合：A9 ProviderProfile（配置侧）、A10 ChatStream（运行时）
 > 本 Spec 只描述业务规则与不变量；SSE/HTTP 细节见 `../../design.md`。
+> 现状（2026-11-30 审计）：主体已在生产——接入方/模型解析、流式增量、可重试错误分类与退避
+> （含 429 长退避 #199）、`/models` 失败显式暴露（#200）。目标态部分：「未知接入方」回退已实现
+> （`configStore.getProviderId` 对非法 id 回退 `DEFAULT_PROVIDER_ID`），**但「记录降级说明」未实现**——
+> 回退是静默的，用户在模型名上看到的接入方不是配置里写的那个，却没有任何提示。
 
 ---
 
