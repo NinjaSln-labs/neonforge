@@ -517,6 +517,16 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     plugins: { list: async () => [], toggle: async () => true },
     preheat: { status: async () => ({ plan: { shouldPreheat: false, why: '', actions: [] }, cache: null }) },
     compaction: { compact: async () => ({ ok: false, error: '未达阈值' }) },
+    // BC-12 预算：默认「未达阈值」；测试可用 extra.budget 整体替换（P1-3-7 用例）
+    budget: {
+      get: async () => ({
+        settings: { limitUsd: null, pauseOnReach: false },
+        summary: { entries: 0, promptTokens: 0, completionTokens: 0, reasoningTokens: 0,
+          totalTokens: 0, cost: 0, unknownCostEntries: 0, usageUnknownEntries: 0, cacheHitRate: null },
+        state: { limit: null, spent: 0, reached: false },
+      }),
+      set: async () => ({ ok: true }),
+    },
     // D-1 留 3：usage:export 入口（导出 CSV 台账）
     // 2026-11-29（P1-3-19）：summary 每次调用自增——用于断言「一轮结束后确实重新取数」
     // （原桩恒返回 0，刷新与否在 DOM 上看不出差别）。

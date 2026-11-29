@@ -290,6 +290,23 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       { role: 'assistant', content: '', reasoning: '', status: 'streaming', id: nextMsgId() },
     ])
     await new Promise((r) => setTimeout(r, 50))
+    // 2026-11-29 审计修复（P1-3-7）：工具链续聊走 `runChat` 直接递归，**从不经过 `send()`**，
+    // 而预算检查原本只写在 `send()` 里——多轮工具调用是无视「达阈值暂停」的独立开销路径。
+    // 在此拦截。
+    //
+    // 诚实标注覆盖情况：`budgetHardLimit.interaction.ts` 的用例在到达本分支前就被 `send()`
+    // 的检查拦住了，所以它**没有**覆盖到这里（负对照：删掉本段，用例仍绿）。
+    // 保留本段是因为它是正确的最后一道开销闸门——工具链在阈值到达后继续递归就是漏网。
+    try {
+      const b = await window.neonforge.budget?.get?.()
+      if (b?.state.reached && b.settings.pauseOnReach) {
+        onActionPromiseHint?.('预算已达阈值——工具链续聊已暂停；请调整预算后继续')
+        onWorkingChange?.(false)
+        return
+      }
+    } catch {
+      /* 预算查询失败不阻断续聊（与 send 一致） */
+    }
     await runChat(toolMsgs, depth + 1, sid)
   }
 
@@ -594,16 +611,22 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     if (!text) return
     const silent = Boolean(opts?.silent) || isSystemNudgeText(text)
     // BC-12 硬限制（仅用户显式开启）：达阈值后在新一轮开始前暂停——不打断已开始的流式/工具调用
-    if (!silent) {
-      try {
-        const b = await window.neonforge.budget?.get?.()
-        if (b?.state.reached && b.settings.pauseOnReach) {
-          onActionPromiseHint?.('预算已达阈值——已在安全点暂停；请调整预算后继续')
-          return
-        }
-      } catch {
-        /* 预算查询失败不阻断发送 */
+    // 2026-11-29 审计修复（P1-3-7）：原实现套了 `if (!silent)`，而所有**自动续聊**
+    // （StuckDetector escalate、证据对账、协议引导、自动衔接）都以 silent 发送——
+    // 预算硬限制被整类绕过：用户开了「达阈值暂停」，机器仍会继续产生费用。
+    // 自动续聊同样发出真实请求，没有理由跳过检查。
+    try {
+      const b = await window.neonforge.budget?.get?.()
+      if (b?.state.reached && b.settings.pauseOnReach) {
+        onActionPromiseHint?.(
+          silent
+            ? '预算已达阈值——自动续聊已暂停；请调整预算后继续'
+            : '预算已达阈值——已在安全点暂停；请调整预算后继续',
+        )
+        return
       }
+    } catch {
+      /* 预算查询失败不阻断发送 */
     }
     // 来自输入框：立刻清框（silent 若先 await stop，文案会长时间停在框里——UAT typeAndSend / 用户可见）
     // opts.text 直送：不动输入框，保留用户草稿
