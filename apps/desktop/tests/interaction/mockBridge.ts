@@ -131,6 +131,8 @@ export interface MockBridgeOptions {
   }
   /** D-1 留 3：usage:export 返回值（默认成功路径） */
   usageExport?: { ok: boolean; path?: string; error?: string }
+  /** 2026-11-29：usage:summary 的 entries 随调用次数递增（断言「一轮结束重取」用） */
+  usageEntriesFromPoll?: boolean
   /** D-1 留 3：acceptance 记录（默认 null = 无记录）——豁免/通过按钮按记录渲染 */
   acceptanceRecord?: unknown
   /** D-1 留 3：acceptance:waive 被调用时的入参记录（handle.waiveCalls 读取） */
@@ -213,6 +215,7 @@ interface Spec {
     rotateRecommended: boolean
   }
   usageExport: { ok: boolean; path?: string; error?: string }
+  usageEntriesFromPoll: boolean
   acceptanceRecord: unknown
   captureAcceptanceWaive: boolean
   changeSet: unknown
@@ -254,6 +257,7 @@ export async function installMockBridge(
       rotateRecommended: false,
     },
     usageExport: opts.usageExport ?? { ok: true, path: '/tmp/nf-usage.csv' },
+    usageEntriesFromPoll: opts.usageEntriesFromPoll ?? false,
     acceptanceRecord: opts.acceptanceRecord ?? null,
     captureAcceptanceWaive: opts.captureAcceptanceWaive ?? false,
     changeSet: opts.changeSet ?? null,
@@ -514,18 +518,24 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     preheat: { status: async () => ({ plan: { shouldPreheat: false, why: '', actions: [] }, cache: null }) },
     compaction: { compact: async () => ({ ok: false, error: '未达阈值' }) },
     // D-1 留 3：usage:export 入口（导出 CSV 台账）
+    // 2026-11-29（P1-3-19）：summary 每次调用自增——用于断言「一轮结束后确实重新取数」
+    // （原桩恒返回 0，刷新与否在 DOM 上看不出差别）。
     usage: {
-      summary: async () => ({
-        entries: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        reasoningTokens: 0,
-        totalTokens: 0,
-        cost: 0,
-        unknownCostEntries: 0,
-        usageUnknownEntries: 0,
-        cacheHitRate: null,
-      }),
+      summary: async () => {
+        window.__nfUsageCalls = (window.__nfUsageCalls || 0) + 1;
+        const entries = ${spec.usageEntriesFromPoll ? 'window.__nfUsageCalls - 1' : '0'};
+        return {
+          entries,
+          promptTokens: 0,
+          completionTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cost: 0,
+          unknownCostEntries: 0,
+          usageUnknownEntries: 0,
+          cacheHitRate: null,
+        };
+      },
       export: async () => (${json(spec.usageExport)}),
     },
     chatLog: { log: async () => {}, export: async () => ({ ok: true, path: '/tmp/nf-test-export.md' }) },

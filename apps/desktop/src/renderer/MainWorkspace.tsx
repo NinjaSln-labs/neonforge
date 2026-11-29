@@ -352,7 +352,9 @@ function TaskPanel({
           而不是显示一个恒为「无」的假状态。改指向真实位置。 */}
       <p className="nf-placeholder">变更审核在「产物」区</p>
       <details open>
-        <summary>本轮用量</summary>
+        {/* 2026-11-29 审计修复（P1-3-19）：原标签写「本轮用量」，数据其实是 usage:summary(sessionId)
+            ——整个会话的累计。改标签为实情。 */}
+        <summary>本会话用量</summary>
         {usage ? (
           <>
             <p className="nf-meta">

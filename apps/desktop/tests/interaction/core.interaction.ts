@@ -2395,7 +2395,7 @@ test('用量：导出 CSV（usage:export——导出区显示产物路径）', a
   await enterWorkspace(page)
   // 用量区在「任务」Tab（默认停在「对话」）
   await page.getByRole('button', { name: '任务', exact: true }).click()
-  const usageBlock = page.locator('details').filter({ hasText: '本轮用量' })
+  const usageBlock = page.locator('details').filter({ hasText: '本会话用量' })
   await expect(usageBlock).toContainText('导出用量台账')
   await usageBlock.getByRole('button', { name: '导出用量台账 CSV' }).click()
   await expect(usageBlock.locator('.nf-settings__export-msg')).toContainText(
@@ -2504,4 +2504,36 @@ test('变更集：逐项拒绝需原因，审核调用带 decision 与 reason', 
       decision: 'rejected',
       reason: '这处改动不该由本任务引入',
     })
+})
+
+// 2026-11-29 审计复核（P1-3-19）：审计原文说「用量只在切会话时取一次」。实测**不成立**——
+// TaskPanel 只在「任务」tab 挂载，切走再回来就会重新挂载并重取 usage:summary。
+// 真正的问题是标签：标题写「本轮用量」，数据其实是整个会话的累计（usage:summary(sessionId)）。
+// 这条钉住实际行为 + 诚实标签，防止将来有人「优化」成把 TaskPanel 提到常驻时退化。
+test('用量：标签为会话级，且切 tab 往返后重新取数', async ({ page }) => {
+  await installMockBridge(page, { project: 'open', usageEntriesFromPoll: true })
+  await enterWorkspace(page)
+  await page.getByRole('button', { name: '任务', exact: true }).click()
+  // 诚实标签：数据是会话累计，不是「本轮」
+  const usageBlock = page.locator('details').filter({ hasText: '本会话用量' })
+  await expect(usageBlock).toBeVisible()
+  await expect(page.locator('details').filter({ hasText: '本轮用量' })).toHaveCount(0)
+
+  await page.waitForTimeout(400)
+  const callsBefore = await page.evaluate(
+    () => (window as unknown as { __nfUsageCalls?: number }).__nfUsageCalls ?? 0,
+  )
+  expect(callsBefore).toBeGreaterThan(0) // 面板挂载即取数
+
+  // 切走再回来 → 重新挂载 → 重新取数
+  await page.getByRole('button', { name: '对话' }).first().click()
+  await page.waitForTimeout(300)
+  await page.getByRole('button', { name: '任务', exact: true }).click()
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => (window as unknown as { __nfUsageCalls?: number }).__nfUsageCalls ?? 0),
+      { timeout: 10000 },
+    )
+    .toBeGreaterThan(callsBefore)
 })
