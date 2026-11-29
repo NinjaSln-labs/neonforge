@@ -400,8 +400,21 @@ const BASH_DANGEROUS_READONLY_SHAPE =
   /^(?:sudo\s+)?(node|npm|pnpm|yarn|python|python3)\s+(-v|--version|-V|-h|--help)\b|^which\s+[a-zA-Z0-9._-]+$/
 
 // 段首命令词是否为危险命令（链递归用——**段首**匹配，非任意子串：`echo ---npm---` 的 npm 是参数不判危险）
-const BASH_SEGMENT_DANGEROUS_HEAD =
-  /^(?:sudo\s+)?(rm|mv|cp|mkdir|touch|npm|pnpm|yarn|git|curl|wget|python|python3|node|install|unlink|ln|chmod|chown)\b/
+// 2026-11-29 P0 修复：原 `BASH_SEGMENT_DANGEROUS_HEAD` 黑名单不再参与判定——黑名单漏了
+// sh/bash/make/docker/perl/xargs/tee 等，导致 `cd x && ./gradlew build` / `ls | sh` 被判只读并免授权执行。
+// 改为白名单（`isReadonlySegmentHead`）：段首**不在**只读白名单即视为非只读——不依赖清单是否完整。
+//
+// 管道右端的过滤类消费者（输出通到它们不产生副作用；通到 sh/xargs/tee 则会产生）：
+const BASH_PIPE_FILTER_HEADS: ReadonlySet<string> = new Set([
+  'grep',
+  'head',
+  'tail',
+  'wc',
+  'sort',
+  'uniq',
+  'less',
+  'more',
+])
 
 // git 只读子命令（Codex is_safe_git_command 方向）
 const GIT_READONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
@@ -514,6 +527,26 @@ function hasDangerousArgumentShape(seg: string): boolean {
   }
 }
 
+/** 段首是否为只读命令（2026-11-29 P0 修复：白名单语义，替代原危险词黑名单）。
+ * 只读头在 `BASH_READONLY_HEADS` 内，或命中只读参数形态（`node -v` / `which x`）。
+ * `git` 单独放行到这里——其子命令（含链段里的 `git push`）由下方 `gitSubcommandIsReadonly` 递归校验，
+ * 否则 `cat a; git push` 会因段首 `git` 不在 `BASH_READONLY_HEADS` 而不被检查（漏判）。 */
+function isReadonlySegmentHead(seg: string): boolean {
+  const { head } = segmentTokens(seg)
+  if (!head) return false
+  if (head === 'git') return true
+  if (BASH_READONLY_HEADS.has(head)) return true
+  return BASH_DANGEROUS_READONLY_SHAPE.test(seg)
+}
+
+/** git 子命令只读判定（与 `hasDangerousArgumentShape` 的 git 分支同源：
+ * `git remote` 裸调用 = 列出（只读）；`git remote show/get-url/-h/--help` 只读；其余 remote 子命令写。 */
+function gitSubcommandIsReadonly(rest: string[]): boolean {
+  const sub = rest[0] ?? ''
+  if (!GIT_READONLY_SUBCOMMANDS.has(sub)) return false
+  return !hasDangerousArgumentShape(`git ${rest.join(' ')}`)
+}
+
 /** 动作只读判定（升级版——设计 §3.3）：readonly / network-read / hazardous（fail-closed） */
 export function classifyReadonly(name: string, command?: string): ActionKind {
   if (name === 'write' || name === 'edit') return 'hazardous'
@@ -558,29 +591,48 @@ export function classifyReadonly(name: string, command?: string): ActionKind {
   // 2026-08-22 问题 4：段级只读形态排除（node -v / npm --version / which node 查询 → 非危险）；
   // 段首匹配（echo ---npm--- 的 npm 是参数——不误伤）；
   // 链分隔：`2>&1` 中的 `&` 是 stderr 重定向不是链分隔——先保护再分割（原 `[;&|]` 把 2>&1 误拆成 2> 和 1）
+  // 2026-11-29 P0 修复：**同时**记录每段的链操作符（前一段到本段的分隔符），管道段要单独判下游消费者。
   const protectedCmd = c.replace(/2>&1|2>>1|2>>?\/dev\/null/g, '§§§') // 保护 stderr 重定向（§ 非链分隔符）
-  const segments = protectedCmd.split(/[;&|]/).map((seg) => seg.trim().replace(/§§§/g, '2>&1'))
+  const segmentItems: Array<{ seg: string; link: string }> = []
+  {
+    const re = /([;&|]+)/g
+    let last = 0
+    let link = ''
+    let m: RegExpExecArray | null
+    while ((m = re.exec(protectedCmd)) !== null) {
+      // 连续分隔符（如 `&&`）整体作为本段的 link
+      const text = protectedCmd.slice(last, m.index)
+      segmentItems.push({ seg: text, link })
+      link = m[1]!
+      last = m.index + m[0].length
+    }
+    segmentItems.push({ seg: protectedCmd.slice(last), link })
+  }
+  const segments = segmentItems.map((it) => it.seg.trim().replace(/§§§/g, '2>&1'))
   // P0-02：参数级危险形态——链中任一段命中即 hazardous（如 `ls && sed -i ...`）。
   // awk 引号内的 `print | "cmd"` 会被链分割误拆，先对整条命令做一次保守判定。
   if (/\bawk\b.*(?:system\s*\(|\bprint(?:f)?\s*\|)/.test(c)) return 'hazardous'
   if (segments.some((seg) => hasDangerousArgumentShape(seg))) return 'hazardous'
-  if (
-    segments.length > 1 &&
-    segments.some(
-      (seg) => BASH_SEGMENT_DANGEROUS_HEAD.test(seg) && !BASH_DANGEROUS_READONLY_SHAPE.test(seg),
-    )
-  )
-    return 'hazardous'
-  const head = segments[0].split(/\s+/)[0]?.replace(/^sudo\s+/, '') ?? ''
-  // git 子命令级判定（git status/log/diff 只读；git push/commit 写）
-  if (head === 'git') {
-    const sub = segments[0].split(/\s+/)[1] ?? ''
-    return GIT_READONLY_SUBCOMMANDS.has(sub) ? 'readonly' : 'hazardous'
+  // 2026-11-29 P0 修复（fail-closed）：**每一段**的段首都必须在只读白名单内才算只读。
+  // 原实现只查首段头（`BASH_READONLY_HEADS.has(segments[0] 的头)`）+ 有限危险词黑名单，
+  // 导致 `cd x && ./gradlew build`、`ls; make evil`、`ls; ./evil.sh` 被整体判只读并免授权执行。
+  // git 段递归校验子命令（`cat a; git push` 不能因段首 git 被跳过）。
+  for (const seg of segments) {
+    if (!seg) continue // 空段（如末尾分隔符）
+    if (!isReadonlySegmentHead(seg)) return 'hazardous'
+    const { head, args } = segmentTokens(seg)
+    if (head === 'git' && !gitSubcommandIsReadonly(args)) return 'hazardous'
   }
-  // 2026-08-22 问题 4：危险命令的只读形态（node -v / npm --version / which node）→ readonly
-  // （单段/链段均适用——head 匹配 + 只读参数形态）
-  if (BASH_DANGEROUS_READONLY_SHAPE.test(segments[0])) return 'readonly'
-  return BASH_READONLY_HEADS.has(head) ? 'readonly' : 'hazardous'
+  // 管道下游：`ls | sh` / `cat x | xargs rm` / `echo y | tee f` 会产生副作用——右端只允许过滤类消费者。
+  // 本段 `link` 是它**前面**的分隔符；`||` 链不在此列（两端都已被上面的段首白名单校验）。
+  for (let i = 0; i < segmentItems.length; i += 1) {
+    const item = segmentItems[i]!
+    if (item.link === '|' && item.seg.trim()) {
+      const { head } = segmentTokens(item.seg)
+      if (!BASH_PIPE_FILTER_HEADS.has(head)) return 'hazardous'
+    }
+  }
+  return 'readonly'
 }
 
 // S6（§8.1 A + 拍板 3）：classifyAction 兼容壳移除——由 classifyReadonly + isSideEffectAction 直连取代。
