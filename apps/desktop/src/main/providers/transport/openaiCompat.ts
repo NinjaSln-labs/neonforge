@@ -8,7 +8,15 @@ export async function postChatCompletions(
   apiKey: string,
   body: Record<string, unknown>,
   timeoutMs: number,
+  /**
+   * 2026-11-30 审计修复（P1-3-6）：调用方取消信号。
+   * 此前整条链只有 `AbortSignal.timeout`——用户点停止只是让 renderer 忽略后续 chunk，
+   * HTTP 请求照跑、token 照计费。两个信号必须**合并**：`AbortSignal.any` 取先到者，
+   * 超时语义（45s/180s）不变。
+   */
+  cancel?: AbortSignal,
 ): Promise<Response> {
+  const timeout = AbortSignal.timeout(timeoutMs)
   return fetch(`${baseURL}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -16,7 +24,7 @@ export async function postChatCompletions(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
   })
 }
 

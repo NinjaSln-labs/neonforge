@@ -127,6 +127,8 @@ contextBridge.exposeInMainWorld('neonforge', {
       ipcRenderer.on('gateway:stream-chunk', listener)
       return () => ipcRenderer.removeListener('gateway:stream-chunk', listener)
     },
+    /** 2026-11-30（P1-3-6）：中止在途流式请求——停止按钮必须真的让 main 停（不再计费） */
+    cancelStream: () => ipcRenderer.invoke('gateway:cancel-stream'),
   },
   usage: {
     summary: (sessionId?: string) => ipcRenderer.invoke('usage:summary', sessionId),

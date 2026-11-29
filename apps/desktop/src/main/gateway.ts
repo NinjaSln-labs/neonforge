@@ -34,7 +34,8 @@ export { toDeepSeekParams, extractReasoningText, REASONING_FIELDS }
 // `gateway: http-${status}` → ipc 文本 → renderer 正则抠状态码（文本重建=打地鼠）；
 // 改为 GatewayHttpError 携带 status 结构化透传 + classifyGatewayError 在 ipc 层分类
 // （分类结果 errorType 字段给 renderer——同 validateKey 'key-invalid'/'service-error' 结构化先例）
-export type GatewayErrorType = 'key-invalid' | 'service' | 'unknown'
+// 2026-11-30（P1-3-6）：'cancelled' = 用户主动停止（不是故障，renderer 不弹错误提示）
+export type GatewayErrorType = 'key-invalid' | 'service' | 'unknown' | 'cancelled'
 
 /** BC-12：Provider 真实流式 usage。
  * 2026-11-29 审计修复（I19「不用估算伪装精确」）：数值字段为 **null = Provider 未给出**，
@@ -130,6 +131,8 @@ export const classifyGatewayError = (e: unknown): GatewayErrorType => {
   const msg = e instanceof Error ? e.message : ''
   if (msg.startsWith('gateway')) return 'service' // gateway: no-body 等我方网关层错误
   if (e instanceof DOMException && e.name === 'TimeoutError') return 'service' // AbortSignal.timeout(stream)
+  // 2026-11-30（P1-3-6）：用户取消（AbortSignal.any 里取消信号先到）——不是故障
+  if (e instanceof DOMException && e.name === 'AbortError') return 'cancelled'
   if (e instanceof TypeError) return 'service' // fetch 网络错误（'fetch failed' 等）
   return 'unknown'
 }
@@ -699,6 +702,9 @@ export class DeepSeekGateway {
           },
         })
       } catch (e) {
+        // 2026-11-30 审计修复（P1-3-6）：用户取消不是「暂时性失败」——不得重试。
+        // 否则点停止后会自动再发一次请求（用户以为停了，实际在烧 token）。
+        if (opts.cancel?.aborted) throw e
         const is400 = e instanceof GatewayHttpError && e.status === 400
         const transient = isTransientStreamError(e)
         const canRetry = is400 ? attempt === 1 : transient && attempt < maxAttempts
@@ -746,6 +752,8 @@ export class DeepSeekGateway {
       /** BC-12：流结束时回调真实 usage。2026-11-29 审计修复：**总会调用**——
        * Provider 未返回 usage 时传 null，调用方据此落「计量未知」条目（spec：缺少 usage 标记 unknown）。 */
       onUsage?: (usage: GatewayUsage | null) => void
+      /** 2026-11-30（P1-3-6）：用户取消信号——中止在途 HTTP 请求（不再计费） */
+      cancel?: AbortSignal
     },
   ): Promise<void> {
     const tier = this.router.route({ thinking: opts.level ?? 'basic' })
@@ -782,6 +790,8 @@ export class DeepSeekGateway {
       },
       // 流式整段共用 AbortSignal——含读 body；批准后写产物常 >45s，过短会误报「服务暂时不可用」
       180000,
+      // 2026-11-30（P1-3-6）：用户取消 → 中止请求；正常结束不停（调用方在 finally 里 abort 收尾）
+      opts.cancel,
     )
     console.log('[gateway] http', res.status)
     if (!res.ok) {

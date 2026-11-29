@@ -539,6 +539,12 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         ],
       })
       if (!res.ok) {
+        // 2026-11-30（P1-3-6）：用户主动停止导致的失败不是错误——不弹「刚才出错了，点重试」。
+        // 该回合已被 stopGeneration 收尾（sid 已失效）；这里只记一条诊断事件。
+        if (res.errorType === 'cancelled') {
+          tlog('conversation.stream_cancelled', { reason: 'user-stop' }, 'system')
+          return
+        }
         finishError(res.error ?? 'gateway-error', res.errorType, sid)
         return
       }
@@ -574,6 +580,13 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // ConversationPanel 的 `streamingSidRef !== sessionRef` 守卫丢弃（原赋值让旧流的 done/tool-call
     // 继续落地，停止后仍可能执行工具）。下一次 runChat 会在流开始时设置新的 streamingSid。
     onActionPromiseHint?.(null)
+    // 2026-11-30 审计修复（P1-3-6）：真正中止 main 侧在途 HTTP。
+    // 原实现只让 renderer 丢弃后续 chunk——请求照跑、token 照计费，用户以为停了。
+    try {
+      await window.neonforge.gateway.cancelStream?.()
+    } catch {
+      /* 无在途流 */
+    }
     try {
       await window.neonforge.tools.cancel?.()
     } catch {

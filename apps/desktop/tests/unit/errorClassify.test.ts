@@ -60,3 +60,17 @@ describe("classifyChatError T1 误伤回归（原 includes('5') 过宽）", () =
     expect(classifyChatError('')).toBe('unknown')
   })
 })
+
+// 2026-11-30（P1-3-6）：用户取消 ≠ 故障。两个 AbortSignal 的文本只差 "due to timeout" 一个词，
+// 归错会让「点停止」显示成「服务暂时不可用」。
+describe('classifyChatError（用户取消——P1-3-6）', () => {
+  it('取消信号 → cancelled（不带 timeout 的 aborted / AbortError / 结构化 cancelled）', () => {
+    expect(classifyChatError('cancelled')).toBe('cancelled')
+    expect(classifyChatError('This operation was aborted')).toBe('cancelled')
+    expect(classifyChatError('DOMException: AbortError')).toBe('cancelled')
+  })
+
+  it('超时仍是 service——"aborted due to timeout" 不得被误判为取消', () => {
+    expect(classifyChatError('The operation was aborted due to timeout')).toBe('service')
+  })
+})
