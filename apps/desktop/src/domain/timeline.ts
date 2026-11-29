@@ -345,7 +345,8 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   'decision.requested': {
     domain: 'decision',
     role: 'system',
-    detailKeys: ['kind', 'since', 'content'],
+    // 2026-11-30（P1-3-12）：?superseded = 重提议/强制澄清包装前的 pending kind（首次请求没有该字段）
+    detailKeys: ['kind', 'since', 'content', '?superseded'],
   },
   'decision.resolved': {
     domain: 'decision',
@@ -540,6 +541,29 @@ export function deriveStateEvents(
         ...(next.decisionContent ? { content: next.decisionContent } : {}),
       },
     })
+  } else if (prev.pending !== 'none' && next.pending !== 'none') {
+    // 2026-11-30 审计修复（P1-3-12）：决策点 some→some 原先不派生任何事件——重提议/强制澄清
+    // 会**替换**用户面前的卡内容（decisionContent 换新），而审计链上看起来像「什么都没发生」：
+    // 同 kind 新内容 = 模型重提议（同一决策点延续），不同 kind = 强制澄清包装（system_clarify）。
+    // 没有这条，回放会认为用户一直盯着第一版方案/目标——「为什么又弹一张卡」无法回答。
+    const before = prev.decisionContent
+    const after = next.decisionContent
+    const changed =
+      prev.pending !== next.pending ||
+      (before?.since ?? '') !== (after?.since ?? '') ||
+      JSON.stringify(before ?? null) !== JSON.stringify(after ?? null)
+    if (changed) {
+      events.push({
+        type: 'decision.requested',
+        detail: {
+          kind: next.pending,
+          since: after?.since ?? '',
+          // 重提议标记让回放区分「首次请求」与「第 N 次请求」（没有它两者载荷同形）
+          superseded: prev.pending,
+          ...(after ? { content: after } : {}),
+        },
+      })
+    }
   }
   if (prev.pending !== 'none' && next.pending === 'none') {
     events.push({ type: 'session.pending_cleared', detail: { kind: prev.pending } })

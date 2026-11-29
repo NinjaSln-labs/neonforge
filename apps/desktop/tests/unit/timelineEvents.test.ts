@@ -557,6 +557,55 @@ describe('deriveStateEvents（载荷语义——point/kind/reason/content）', (
     const evt = deriveStateEvents(goal, pending).find((e) => e.type === 'decision.requested')
     expect(evt?.detail).toEqual({ kind: 'plan', since: 't2', content: pending.decisionContent })
   })
+
+  // 2026-11-30 审计修复（P1-3-12）：决策点 some→some 原先静默——重提议/强制澄清替换卡内容，
+  // 审计链却像什么都没发生（回放会以为用户一直看到第一版）。
+  it('同 kind 重提议（pending 不变、内容换新）→ 补发 decision.requested + superseded', () => {
+    const goal = userConfirmed(initialState(), 'goal')
+    const first = setPending(goal, 'plan', {
+      proposal: { summary: 'v1', files: [], assumptions: [], verificationPlan: [] },
+      since: 't1',
+    })
+    const second = setPending(first, 'plan', {
+      proposal: { summary: 'v2', files: [], assumptions: [], verificationPlan: [] },
+      since: 't2',
+    })
+    const events = deriveStateEvents(first, second)
+    const evt = events.find((e) => e.type === 'decision.requested')
+    expect(evt?.detail).toMatchObject({ kind: 'plan', since: 't2', superseded: 'plan' })
+    expect((evt?.detail.content as { proposal: { summary: string } }).proposal.summary).toBe('v2')
+    // 首次请求不带 superseded（回放区分「第一次」与「第 N 次」）
+    expect(
+      deriveStateEvents(goal, first).find((e) => e.type === 'decision.requested')?.detail,
+    ).not.toHaveProperty('superseded')
+  })
+
+  it('强制澄清包装（goal → system_clarify）→ 补发 decision.requested（kind 为新的包装点）', () => {
+    const goal = userConfirmed(initialState(), 'goal')
+    const pending = setPending(goal, 'plan', {
+      proposal: { summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+      since: 't1',
+    })
+    const clarify = setPending(pending, 'system_clarify', {
+      proposal: { underlying: 'plan', statement: '方案等待选择' },
+      since: 't2',
+    })
+    const evt = deriveStateEvents(pending, clarify).find((e) => e.type === 'decision.requested')
+    expect(evt?.detail).toMatchObject({ kind: 'system_clarify', superseded: 'plan' })
+  })
+
+  it('同一决策点重复置位且内容相同 → 不补发（无变化不写事件）', () => {
+    const goal = userConfirmed(initialState(), 'goal')
+    const pending = setPending(goal, 'plan', {
+      proposal: { summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+      since: 't1',
+    })
+    const again = setPending(pending, 'plan', {
+      proposal: { summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+      since: 't1',
+    })
+    expect(deriveStateEvents(pending, again)).toHaveLength(0)
+  })
 })
 
 // detectProposed 载荷语义（计划/完成提议全文 + 目标文本提取）
