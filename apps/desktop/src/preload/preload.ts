@@ -144,6 +144,7 @@ contextBridge.exposeInMainWorld('neonforge', {
           totalTokens: number
           cost: number
           unknownCostEntries: number
+          usageUnknownEntries: number
           cacheHitRate: number | null
         }
         state: { limit: number | null; spent: number; reached: boolean }

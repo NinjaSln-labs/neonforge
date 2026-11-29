@@ -38,6 +38,9 @@ vi.mock('electron', () => ({
 }))
 
 // —— 回环 mock provider：GET /models → 500（gateway 走 fallback 上游名）；POST /chat/completions → SSE ——
+// noUsageSse：模拟**默认接入方**（commandcode 未声明 streamUsage）——上游不回 usage 字段
+const noUsageSse = () => ['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]', '']
+let sseForNext: string[] | null = null
 const CHAT_SSE = [
   'data: {"choices":[{"delta":{"content":"ok"}}]}',
   'data: {"usage":{"prompt_tokens":100,"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":100},"choices":[]}',
@@ -57,8 +60,10 @@ beforeAll(async () => {
       received.push({ method: req.method ?? '', url: req.url ?? '', body })
       // provider baseURL 带前缀（…/provider/v1）——按后缀匹配
       if ((req.url ?? '').endsWith('/chat/completions')) {
+        const chunks = sseForNext ?? CHAT_SSE
+        sseForNext = null
         res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(CHAT_SSE.join('\n'))
+        res.write(chunks.join('\n'))
         res.end()
       } else {
         res.writeHead(500, { 'content-type': 'application/json' })
@@ -160,6 +165,53 @@ describe('主进程发点事件（headless IPC harness——真实 registerIpc h
     const events2 = readEvents('sess-usage-1')
     expect(events2.filter((e) => e.type === 'usage.recorded')).toHaveLength(2)
     expect(events2.filter((e) => e.type === 'usage.budget_threshold_reached')).toHaveLength(1)
+  })
+
+  // 2026-11-29 审计修复（P0）：默认接入方（commandcode）不声明 streamUsage → 上游不回 usage。
+  // 原实现在此直接跳过 onUsage，台账恒空。修复后必须落一条「计量未知」条目，且不计入 token 汇总。
+  it('无 usage 的流 → 仍落 usage.recorded（usageUnknown），token 为 null 且不伪造 0', async () => {
+    const { initTools } = await import('../../src/main/tools.js')
+    const { registerIpc } = await import('../../src/main/ipc.js')
+    const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+      await import('../../src/main/timelineLogger.js')
+    const { getUsageStore } = await import('../../src/main/usageStore.instance.js')
+
+    rmSync(UD, { recursive: true, force: true })
+    mkdirSync(path.join(UD, 'config'), { recursive: true })
+    mkdirSync(path.join(UD, 'logs'), { recursive: true })
+    setTimelineUserData(UD)
+    resetTimelineRuntimeState()
+    initTools()
+    registerIpc()
+    const handler = handlers.get('gateway:stream-chat')!
+    const event = { sender: { send: () => {} } }
+
+    sseForNext = noUsageSse()
+    const r = (await handler(event, {
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionId: 'sess-usage-unknown',
+    })) as { ok: boolean }
+    expect(r.ok).toBe(true)
+
+    const events = readFileSync(timelineFile('sess-usage-unknown'), 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+    const recorded = events.filter((e) => e.type === 'usage.recorded')
+    expect(recorded).toHaveLength(1)
+    // tokens 为 null（不是 0）——「未知」不得伪装成精确计量
+    expect(recorded[0]?.detail).toMatchObject({ usageUnknown: true, tokens: null })
+    expect(recorded[0]?.detail?.provider).toBe('commandcode')
+
+    // 台账里有一条 usageUnknown 条目；汇总时不计入 token（entries 计 1）
+    const store = getUsageStore()
+    const entries = store.load().filter((e) => e.sessionId === 'sess-usage-unknown')
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.usageUnknown).toBe(true)
+    const summary = store.summary('sess-usage-unknown')
+    expect(summary.entries).toBe(1)
+    expect(summary.usageUnknownEntries).toBe(1)
+    expect(summary.totalTokens).toBe(0)
   })
 
   it('tools:execute bash 失败 → capability.ledger_updated（首个归因 id）与 tool.failed（exit/stderr/命令）', async () => {

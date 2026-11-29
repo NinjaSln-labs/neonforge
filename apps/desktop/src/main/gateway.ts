@@ -36,25 +36,30 @@ export { toDeepSeekParams, extractReasoningText, REASONING_FIELDS }
 // （分类结果 errorType 字段给 renderer——同 validateKey 'key-invalid'/'service-error' 结构化先例）
 export type GatewayErrorType = 'key-invalid' | 'service' | 'unknown'
 
-/** BC-12：Provider 真实流式 usage（仅 Provider 返回时产生） */
+/** BC-12：Provider 真实流式 usage。
+ * 2026-11-29 审计修复（I19「不用估算伪装精确」）：数值字段为 **null = Provider 未给出**，
+ * 不再用 0 兜底——`{usage:{}}` 与「真 0 token」必须可区分。 */
 export interface GatewayUsage {
   providerId: ProviderId
   model: string
-  promptTokens: number
-  completionTokens: number
-  reasoningTokens: number
+  promptTokens: number | null
+  completionTokens: number | null
+  reasoningTokens: number | null
   cacheHitTokens: number | null
   cacheMissTokens: number | null
 }
 
-/** BC-12：把 Provider usage 载荷归一为计量字段；缺失/畸形返回 null（调用方不记录）。 */
+/** BC-12：把 Provider usage 载荷归一为计量字段；缺失/畸形返回 null（调用方不记录）。
+ * 载荷存在但**单个字段**缺失 → 该字段 null（未知），不是 0。 */
 export function normalizeGatewayUsage(
   raw: Record<string, unknown> | null,
   providerId: ProviderId,
   model: string,
 ): GatewayUsage | null {
   if (!raw || typeof raw !== 'object') return null
-  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  // null = 字段缺失/畸形（未知）；真实 0 仍返回 0——两者语义不同，不得合并
+  const num = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null
   const promptDetails = (raw.prompt_tokens_details ?? {}) as Record<string, unknown>
   const completionDetails = (raw.completion_tokens_details ?? {}) as Record<string, unknown>
   const cacheHit =
@@ -719,8 +724,9 @@ export class DeepSeekGateway {
         text?: string
         toolCall?: { name: string; args: Record<string, unknown> }
       }) => void
-      /** BC-12：流结束时的真实 usage（仅 Provider 返回时触发；不返回则调用方记 unknown） */
-      onUsage?: (usage: GatewayUsage) => void
+      /** BC-12：流结束时回调真实 usage。2026-11-29 审计修复：**总会调用**——
+       * Provider 未返回 usage 时传 null，调用方据此落「计量未知」条目（spec：缺少 usage 标记 unknown）。 */
+      onUsage?: (usage: GatewayUsage | null) => void
     },
   ): Promise<void> {
     const tier = this.router.route({ thinking: opts.level ?? 'basic' })
@@ -858,8 +864,11 @@ export class DeepSeekGateway {
       emitToolCall(acc.name, repaired, false)
     }
     console.log('[gateway] stream done')
+    // 2026-11-29 审计修复：Provider 未返回 usage 时也回调（usage 字段为 null），让上层落一条
+    // 「计量未知」条目——spec 要求「缺少 usage → 标记 unknown」，原实现在此处直接跳过，
+    // 导致默认接入方（未声明 streamUsage）的台账恒空、成本恒未知、预算永不触发。
     const usage = normalizeGatewayUsage(usageRaw, opts.providerId, upstream)
-    if (usage) opts.onUsage?.(usage)
+    opts.onUsage?.(usage)
     opts.onDelta({ type: 'done' })
   }
 

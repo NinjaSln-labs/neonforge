@@ -145,6 +145,7 @@ export interface NeonForgeBridge {
       totalTokens: number
       cost: number
       unknownCostEntries: number
+      usageUnknownEntries: number
       cacheHitRate: number | null
     }>
     export: () => Promise<{ ok: boolean; path?: string; error?: string }>
@@ -160,6 +161,7 @@ export interface NeonForgeBridge {
         totalTokens: number
         cost: number
         unknownCostEntries: number
+        usageUnknownEntries: number
         cacheHitRate: number | null
       }
       state: { limit: number | null; spent: number; reached: boolean }

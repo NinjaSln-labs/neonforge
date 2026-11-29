@@ -324,20 +324,30 @@ export function registerIpc(): void {
           onDelta: (chunk) =>
             send(chunk.type, chunk.text, 'toolCall' in chunk ? chunk.toolCall : undefined),
           // BC-12：Provider 真实 usage → 本机用量台账（不含内容；sessionId 由 renderer 传入）
+          // 2026-11-29 审计修复：Provider 未返回 usage（默认接入方不声明 streamUsage）时仍落一条
+          // 「计量未知」条目——spec 要求「缺少 usage → 标记 unknown」，原实现整条不记，
+          // 导致用量面板恒空、成本恒未知、预算永不触发。未知条目不计入 token 汇总。
           onUsage: (u) => {
             const at = new Date().toISOString()
+            // u 为 null = Provider 未给 usage；字段为 null = 该字段缺失（同样视为未知维度）
+            const usageUnknown =
+              u === null ||
+              u.promptTokens === null ||
+              u.completionTokens === null ||
+              u.reasoningTokens === null
             const entry = createUsageEntry(
               {
                 id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 at,
-                provider: u.providerId,
-                model: u.model,
-                promptTokens: u.promptTokens,
-                completionTokens: u.completionTokens,
-                reasoningTokens: u.reasoningTokens,
-                cacheHitTokens: u.cacheHitTokens,
-                cacheMissTokens: u.cacheMissTokens,
+                provider: u?.providerId ?? configStore.getProviderId(),
+                model: u?.model ?? configStore.getModelId() ?? '',
+                promptTokens: u?.promptTokens ?? 0,
+                completionTokens: u?.completionTokens ?? 0,
+                reasoningTokens: u?.reasoningTokens ?? 0,
+                cacheHitTokens: u?.cacheHitTokens ?? null,
+                cacheMissTokens: u?.cacheMissTokens ?? null,
                 sessionId: opts.sessionId,
+                ...(usageUnknown ? { usageUnknown: true } : {}),
               },
               getPriceStore().load(),
             )
@@ -349,8 +359,11 @@ export function registerIpc(): void {
               detail: {
                 provider: entry.provider,
                 model: entry.model,
-                tokens: entry.promptTokens + entry.completionTokens + entry.reasoningTokens,
+                tokens: entry.usageUnknown
+                  ? null
+                  : entry.promptTokens + entry.completionTokens + entry.reasoningTokens,
                 cost: entry.cost,
+                ...(entry.usageUnknown ? { usageUnknown: true } : {}),
               },
             })
             // 预算提醒：达到阈值 → 事件一次；默认不硬中断（pauseOnReach 由 renderer 在安全点检查）

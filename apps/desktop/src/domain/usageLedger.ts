@@ -34,6 +34,9 @@ export interface UsageInput {
   cacheMissTokens: number | null
   sessionId?: string
   taskId?: string
+  /** 2026-11-29 审计修复（I19）：Provider 未返回可用 usage 时置 true。
+   * 此时 token 数字段是 0 占位、**不参与汇总**——「未知」不得伪装成「真实 0」。 */
+  usageUnknown?: boolean
 }
 
 export interface UsageEntry extends UsageInput {
@@ -52,6 +55,8 @@ export interface UsageSummary {
   /** 已知成本之和；未知成本条目不计入 */
   cost: number
   unknownCostEntries: number
+  /** 2026-11-29 审计修复：计量未知（Provider 未返回 usage）的条目数——与未知**成本**分开计 */
+  usageUnknownEntries: number
   /** 0-1；无缓存信息时为 null */
   cacheHitRate: number | null
 }
@@ -109,12 +114,18 @@ export function summarizeUsage(entries: readonly UsageEntry[]): UsageSummary {
   let reasoningTokens = 0
   let cost = 0
   let unknownCostEntries = 0
+  let usageUnknownEntries = 0
   let cacheKnown = 0
   let cacheHits = 0
   for (const e of entries) {
-    promptTokens += e.promptTokens
-    completionTokens += e.completionTokens
-    reasoningTokens += e.reasoningTokens
+    // 计量未知的条目不计入 token 汇总（否则「未知」会被当成真实 0 稀释统计）
+    if (e.usageUnknown) {
+      usageUnknownEntries++
+    } else {
+      promptTokens += e.promptTokens
+      completionTokens += e.completionTokens
+      reasoningTokens += e.reasoningTokens
+    }
     if (e.cost === null) unknownCostEntries++
     else cost += e.cost
     if (e.cache !== 'unknown') {
@@ -130,6 +141,7 @@ export function summarizeUsage(entries: readonly UsageEntry[]): UsageSummary {
     totalTokens: promptTokens + completionTokens + reasoningTokens,
     cost,
     unknownCostEntries,
+    usageUnknownEntries,
     cacheHitRate: cacheKnown === 0 ? null : cacheHits / cacheKnown,
   }
 }
