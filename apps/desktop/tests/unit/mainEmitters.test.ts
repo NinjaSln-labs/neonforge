@@ -41,6 +41,9 @@ vi.mock('electron', () => ({
 // noUsageSse：模拟**默认接入方**（commandcode 未声明 streamUsage）——上游不回 usage 字段
 const noUsageSse = () => ['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]', '']
 let sseForNext: string[] | null = null
+// 2026-11-30（P1-3-6）：下一请求挂住不回（模拟长流），用于断言取消真的中止 HTTP
+let holdNext = false
+let heldClosed = 0
 // 2026-11-29（P1-3-15）：下一个 /chat/completions 请求的 HTTP 状态（null = 200 + SSE）
 let statusForNext: number | null = null
 const CHAT_SSE = [
@@ -67,6 +70,20 @@ beforeAll(async () => {
           statusForNext = null
           res.writeHead(code, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ error: 'rate limited' }))
+          return
+        }
+        if (holdNext) {
+          // 挂住：只写一个增量后不结束——直到客户端 abort（连接关闭）或兜底定时器
+          holdNext = false
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n')
+          const t = setTimeout(() => {
+            res.end()
+          }, 10_000)
+          res.on('close', () => {
+            heldClosed++
+            clearTimeout(t)
+          })
           return
         }
         const chunks = sseForNext ?? CHAT_SSE
@@ -331,6 +348,64 @@ describe(
       expect(events2.filter((e) => e.type === 'capability.ledger_updated')).toHaveLength(1)
       expect(events2.filter((e) => e.type === 'tool.failed')).toHaveLength(2)
       rmSync(projectRoot, { recursive: true, force: true })
+    })
+
+    // 2026-11-30 审计修复（P1-3-6）：停止按钮必须真的让 main 中止在途 HTTP。
+    // 原链路只有 AbortSignal.timeout——用户点停止后请求继续跑、token 继续计费，
+    // renderer 只是把后续 chunk 丢掉了。
+    it('gateway:cancel-stream → 在途流式请求被中止（连接关闭），不再自动重试', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState } =
+        await import('../../src/main/timelineLogger.js')
+
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
+
+      const streamHandler = handlers.get('gateway:stream-chat')
+      const cancelHandler = handlers.get('gateway:cancel-stream')
+      expect(streamHandler).toBeTypeOf('function')
+      expect(cancelHandler).toBeTypeOf('function')
+
+      const sent: Array<Record<string, unknown>> = []
+      const streamEvent = {
+        sender: { send: (_ch: string, payload: Record<string, unknown>) => sent.push(payload) },
+      }
+      holdNext = true
+      heldClosed = 0
+      const chatCallsBefore = received.filter((r) => r.url.endsWith('/chat/completions')).length
+
+      // 不 await：流挂住，等取消
+      const pending = streamHandler!(streamEvent, {
+        messages: [{ role: 'user', content: 'hi' }],
+        sessionId: 'sess-cancel-1',
+      }) as Promise<{ ok: boolean; errorType?: string }>
+
+      // 等到第一个增量落地（证明请求确实在路上），再取消
+      await vi.waitFor(() => expect(sent.some((p) => p.type === 'content')).toBe(true), {
+        timeout: 10_000,
+      })
+      const r = (await cancelHandler!(streamEvent)) as { ok: boolean; cancelled: boolean }
+      expect(r).toEqual({ ok: true, cancelled: true })
+
+      const res = await pending
+      // 用户取消不是故障：ok:false + errorType 'cancelled'（renderer 不弹「出错了」）
+      expect(res.ok).toBe(false)
+      expect(res.errorType).toBe('cancelled')
+      // 时间线只记一行诊断（不是错误）
+      expect(sent.at(-1)?.type).not.toBe('done')
+      // 服务端看到连接断开（真正的 abort，而不是继续读完）
+      await vi.waitFor(() => expect(heldClosed).toBeGreaterThan(0), { timeout: 10_000 })
+      // 不重试：整次调用只有一个 /chat/completions 请求
+      const chatCallsAfter = received.filter((r) => r.url.endsWith('/chat/completions')).length
+      expect(chatCallsAfter - chatCallsBefore).toBe(1)
+      // 无在途流时再来一次：明确返回「没取消任何东西」，不假装成功
+      expect(await cancelHandler!(streamEvent)).toEqual({ ok: true, cancelled: false })
     })
   },
 )

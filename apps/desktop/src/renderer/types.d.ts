@@ -128,7 +128,7 @@ export interface NeonForgeBridge {
     }) => Promise<{
       ok: boolean
       error?: string
-      errorType?: 'key-invalid' | 'service' | 'unknown'
+      errorType?: 'key-invalid' | 'service' | 'unknown' | 'cancelled'
     }>
     onStreamChunk: (
       cb: (chunk: {
@@ -137,6 +137,8 @@ export interface NeonForgeBridge {
         toolCall?: { name: string; args: Record<string, unknown> }
       }) => void,
     ) => () => void
+    /** 2026-11-30（P1-3-6）：中止在途流式请求 */
+    cancelStream?: () => Promise<{ ok: boolean; cancelled: boolean }>
   }
   usage: {
     summary: (sessionId?: string) => Promise<{

@@ -1,5 +1,12 @@
 // IPC handlers：renderer 经 preload → 主进程 gateway/configStore/workspace
-import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  type OpenDialogOptions,
+  type WebContents,
+} from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import {
   parseUnifiedDiff,
@@ -52,6 +59,9 @@ import { getTaskQueueStore } from './taskQueueStore.instance.js'
 import { getMcpManager } from './mcpManager.instance.js'
 import { gitRead } from './gitBridge.js'
 import { IPC_SCHEMAS, validateIpc } from './ipcSchema.js'
+
+/** 2026-11-30（P1-3-6）：每个 renderer 窗口至多一个在途流——停止按钮据此真正中止 HTTP。 */
+const activeStreams = new WeakMap<WebContents, AbortController>()
 
 export function registerIpc(): void {
   initTools()
@@ -359,6 +369,19 @@ export function registerIpc(): void {
         if (toolCall) payload.toolCall = toolCall
         event.sender.send('gateway:stream-chunk', payload)
       }
+      // 2026-11-30 审计修复（P1-3-6）：用户可取消在途请求。
+      // 原实现点停止只让 renderer 丢掉后续 chunk——HTTP 请求继续跑、token 继续计费。
+      // 控制器与 renderer（event.sender）绑定：同一窗口的新回合覆盖旧控制器（旧回合已被
+      // renderer 的 sessionRef 失效），窗口销毁时中止。新回合开始时先 abort 掉上一个遗留的。
+      const sender = event.sender
+      activeStreams.get(sender)?.abort()
+      const controller = new AbortController()
+      activeStreams.set(sender, controller)
+      // 窗口销毁 → 中止在途请求（headless harness 的 sender 无 once——可缺省，不能因此崩）
+      sender.once?.('destroyed', () => {
+        activeStreams.get(sender)?.abort()
+        activeStreams.delete(sender)
+      })
       try {
         // 2026-11-24 审计：Key 只在 main 内读取（env/凭据文件/加密存储）——renderer 载荷中的 Key 不采信
         const apiKey = configStore.getApiKey()
@@ -371,6 +394,7 @@ export function registerIpc(): void {
           level: opts.level ?? 'basic',
           tools: opts.tools ?? false,
           messages: opts.messages,
+          cancel: controller.signal,
           onDelta: (chunk) =>
             send(chunk.type, chunk.text, 'toolCall' in chunk ? chunk.toolCall : undefined),
           // BC-12：Provider 真实 usage → 本机用量台账（不含内容；sessionId 由 renderer 传入）
@@ -442,9 +466,20 @@ export function registerIpc(): void {
           error: e instanceof Error ? e.message : 'gateway-error',
           errorType: classifyGatewayError(e),
         }
+      } finally {
+        // 正常结束也要清理：否则遗留的控制器会让下一次 abort 打在已完成的对象上（无害但误导）
+        if (activeStreams.get(sender) === controller) activeStreams.delete(sender)
       }
     },
   )
+  // 2026-11-30（P1-3-6）：取消在途流式请求（停止按钮 → main 真正 abort HTTP）。
+  ipcMain.handle('gateway:cancel-stream', (event) => {
+    const controller = activeStreams.get(event.sender)
+    if (!controller) return { ok: true, cancelled: false }
+    controller.abort()
+    activeStreams.delete(event.sender)
+    return { ok: true, cancelled: true }
+  })
 
   // BC-12 用量与成本：查询汇总 / 脱敏导出 / 预算
   ipcMain.handle('usage:summary', (_e, sessionId?: string) => {

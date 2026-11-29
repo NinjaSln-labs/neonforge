@@ -30,6 +30,7 @@ export type TimelineEventType =
   | 'conversation.assistant_start' // 模型轮开始（载荷：forceTool 判定）
   | 'conversation.assistant_done' // 模型轮完成（载荷：content/error）
   | 'conversation.interrupted' // 打断（停止按钮/silent）
+  | 'conversation.stream_cancelled' // 2026-11-30（P1-3-6）：用户停止 → main 中止在途 HTTP
   // —— Task 聚合：确认点（06 §1.1）——
   | 'task.goal_proposed' // 模型提议目标（【目标确认】标记）
   | 'task.goal_confirmed' // 用户确认目标
@@ -186,6 +187,11 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     detailKeys: ['content'],
   },
   'conversation.interrupted': { domain: 'conversation', role: 'system', detailKeys: ['source'] },
+  'conversation.stream_cancelled': {
+    domain: 'conversation',
+    role: 'system',
+    detailKeys: ['reason'],
+  },
   'task.goal_proposed': { domain: 'task', role: 'assistant', detailKeys: ['goalText'] },
   'task.goal_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.goal_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
