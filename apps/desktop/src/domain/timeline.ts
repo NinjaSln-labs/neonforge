@@ -591,6 +591,13 @@ export function deriveStateEvents(
 
 // === Domain Service 接口：TimelineLogger（append + query——基础设施实现） ===
 // 对齐 04 §3.5（append 便捷方法）+ 通用接入（A3 查询层——本规划 §二-A）
+/** 事件类型是否已登记（2026-11-29 审计修复 P1-3-10）。
+ *  时间线是审计链——未登记的类型意味着「没人定义过它的语义」，写进去只会污染回放。
+ *  原先写侧只用 `spec?.` 可选读取，从未拒绝：任意字符串都能落盘。 */
+export function isTimelineEventType(type: string): type is TimelineEventType {
+  return Object.prototype.hasOwnProperty.call(TIMELINE_EVENT_SPECS, type)
+}
+
 export interface TimelineLogger {
   append(event: Omit<TimelineEvent, 'ts' | 'seq'>): void
   query(filter: {
