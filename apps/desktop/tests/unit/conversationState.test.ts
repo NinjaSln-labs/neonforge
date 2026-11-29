@@ -1349,6 +1349,64 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
     s = userConfirmed(s, 'goal') // 新目标 = 新任务
     expect(s.deniedApprovals).toHaveLength(0)
   })
+
+  // 2026-11-29 审计修复（P1-3-3）：拒绝记忆对 write/edit 原本**完全失效**。
+  // 根因：subject 推导用 `command ?? path`，而 renderer 对文件类动作恒传 `command: ''`
+  // （非 nullish）→ 空串压过 path。规格要求「记住该工具与动作对象」，与调用形态无关。
+  describe('write/edit 动作对象匹配（回归：command 缺省/空串不得短路）', () => {
+    const rejectWrite = (name: 'write' | 'edit', file: string) => {
+      let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+      s = approvalGranted(s, [file])
+      return approvalDecided(
+        s,
+        { toolName: name, subject: file, reason: '严格档要求确认', risk: 'medium' },
+        { confirm: false, reason: { kind: 'direction' } },
+      )
+    }
+
+    it('重试同一文件（renderer 形态 command:""）→ denial 命中', () => {
+      const s = rejectWrite('write', '/proj/a.ts')
+      const r = canExecute(s, { name: 'write', command: '', path: '/proj/a.ts' }, true)
+      expect(r.ok).toBe(false)
+      expect(r.deniedBy).toBe('rejection-memory')
+    })
+
+    it('edit 同样命中（两种调用形态都成立）', () => {
+      const s = rejectWrite('edit', '/proj/a.ts')
+      expect(canExecute(s, { name: 'edit', command: '', path: '/proj/a.ts' }, true).deniedBy).toBe(
+        'rejection-memory',
+      )
+      expect(canExecute(s, { name: 'edit', path: '/proj/a.ts' }, true).deniedBy).toBe(
+        'rejection-memory',
+      )
+    })
+
+    it('路径归一化后仍命中（./ 与尾斜杠差异不逃逸）', () => {
+      const s = rejectWrite('write', '/proj/a.ts')
+      expect(
+        canExecute(s, { name: 'write', command: '', path: '/proj/./a.ts' }, true).deniedBy,
+      ).toBe('rejection-memory')
+    })
+
+    it('不同文件不被误封（短封只封动作对象）', () => {
+      const s = rejectWrite('write', '/proj/a.ts')
+      expect(
+        canExecute(s, { name: 'write', command: '', path: '/proj/b.ts' }, true).deniedBy,
+      ).not.toBe('rejection-memory')
+    })
+
+    it('bash 命令头短封不受影响（rm 类仍生效）', () => {
+      let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+      s = approvalDecided(
+        s,
+        { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
+        { confirm: false, reason: { kind: 'direction' } },
+      )
+      expect(canExecute(s, { name: 'bash', command: 'rm -f /tmp/other' }, false).deniedBy).toBe(
+        'rejection-memory',
+      )
+    })
+  })
 })
 
 // ============================================================================

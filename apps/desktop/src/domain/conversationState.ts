@@ -828,6 +828,40 @@ export interface ExecuteGateResult {
   risk?: 'low' | 'medium' | 'high'
 }
 
+// ── 拒绝记忆匹配（2026-11-29 审计修复 P1-3-3）──
+//
+// 缺陷：subject 用 `command ?? path` 推导。renderer 恒传 `command: ''`（文件类动作没有命令，
+// 但字段总在），空串不是 nullish → 永远压过 path → 拒绝记忆对 write/edit **完全失效**：
+// 用户拒绝了某个文件，模型重试同一文件仍会重新弹卡。规格（execution-trust §授权与信任阶梯）
+// 要求「记住该工具与动作对象」，即按**动作对象**匹配，与调用方怎么拼参数无关。
+
+/** 一次动作可能被指向的全部对象（命令 / 路径），按调用形态归一化。
+ *  write/edit 取 path；bash 取 command。两者都给时都算——
+ *  宁可多匹配（短封偏严）也不要漏匹配（用户明确的拒绝被绕过）。 */
+export function actionSubjects(action: ExecAction): string[] {
+  const out: string[] = []
+  const cmd = typeof action.command === 'string' ? action.command.trim() : ''
+  if (cmd) out.push(cmd)
+  const rawPath = action.path ?? (action as { filePath?: unknown }).filePath
+  if (typeof rawPath === 'string' && rawPath.trim()) {
+    const p = normalizeComparePath(rawPath)
+    if (p) out.push(p)
+  }
+  return out
+}
+
+/** 一条拒绝记录是否命中某个动作对象。
+ *  bash：同命令，或同命令头（「rm 类」短封——拒绝 `rm -rf x` 后 `rm -f y` 也封）。
+ *  文件：归一化后全等（path 已被 normalizeComparePath 处理，忽略 ./ 与尾斜杠差异）。 */
+function matchesDenied(deniedSubject: string, subject: string): boolean {
+  if (deniedSubject === subject) return true
+  const deniedNorm = normalizeComparePath(deniedSubject)
+  if (deniedNorm && deniedNorm === subject) return true
+  // 命令头匹配：仅当被拒对象形似命令（有空白分隔），且本对象以同一命令头起首
+  const head = deniedSubject.split(/\s+/)[0] ?? ''
+  return deniedSubject.includes(' ') && head.length > 0 && subject.startsWith(head + ' ')
+}
+
 export function canExecute(
   s: ConversationState,
   action: ExecAction,
@@ -843,15 +877,11 @@ export function canExecute(
   const verdict = actionGate(action, effectiveInPlanned, policy)
   // S7（A0 审校 P1-2 接线——§3.4 C6 短封）：拒绝记忆——同任务内被拒绝的同类动作直接 deny
   // （「不要绕过」机制层落地——拒绝的 toolName+命令类匹配；任务边界重置（goal 确认清 deniedApprovals））
+  const subjects = actionSubjects(action)
   const denied = s.deniedApprovals.some(
     (d) =>
       d.toolName === action.name &&
-      (!d.subject ||
-        d.subject === String(action.command ?? action.path ?? '') ||
-        // bash 命令匹配命令头（同命令类拒绝——rm 类的另一条 rm 也短封）
-        (action.command !== undefined &&
-          d.subject.length > 0 &&
-          String(action.command).startsWith(d.subject.split(/\s+/)[0] ?? ''))),
+      (!d.subject || subjects.some((x) => matchesDenied(d.subject, x))),
   )
   if (denied)
     return {

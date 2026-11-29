@@ -194,7 +194,16 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
     // canExecute 消费 deniedApprovals；pending 清除 + decisionContent 清理由转换承担）
     // 2026-11-24 审计：拒绝原因可为选择器结果（默认 direction；调用方未传时保持旧语义）
     if (tc) {
-      const subject = String(tc.args?.command ?? tc.args?.path ?? tc.args?.filePath ?? '')
+      // 2026-11-29 审计修复（P1-3-3）：按工具类型显式取动作对象。
+      // 原先写 `command ?? path ?? filePath`——这里本来是安全的（write/edit 的 args.command
+      // 是 undefined，会正确落到 path），但语义上依赖「file 类工具从不带 command 字段」这一
+      // 隐含假设，和消费侧 didExecute 的推导方式不一致。显式分开，两处同源可读。
+      // 真正的缺陷在消费侧（useChatStream 恒传 command:''）——见 actionSubjects 的说明。
+      const fileArg = tc.args?.path ?? tc.args?.filePath
+      const subject =
+        tc.name === 'write' || tc.name === 'edit'
+          ? String(fileArg ?? '')
+          : String(tc.args?.command ?? fileArg ?? '')
       rejectApproval(
         {
           toolName: tc.name,
