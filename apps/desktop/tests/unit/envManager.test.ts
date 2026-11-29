@@ -79,57 +79,64 @@ describe('buildSpawnEnv（环境单源——项目 node_modules/.bin 入 PATH，
 })
 
 // 2026-08-06 能力模型（坑 83——用户「能力才是要检测的东西」+ reasonix Capability 验证）
-describe('CapabilityRegistry（能力模型——平台原生 + 外部扩展 Status/Requires）', () => {
-  it('平台原生能力按 OS（mac grep / windows Select-String——同一「文本搜索」能力不同实现）', () => {
-    const mac = detectCapabilities('/proj', 'darwin').find((c) => c.id === 'text-search')
-    expect(mac?.status).toBe('ready')
-    expect(mac?.implementations).toContain('grep')
-    const win = detectCapabilities('/proj', 'win32').find((c) => c.id === 'text-search')
-    expect(win?.implementations).toContain('Select-String')
-    expect(win?.implementations).not.toContain('grep') // Windows 无 grep——能力抽象层
-  })
+// 2026-11-29（Mac 高负载 flaky）：detectCapabilities → detectEnvironment 会对 node/npm/python 逐个
+// spawnSync 探版本（tryExec 每命令 3s 上限）。整组用例在 5s 默认超时下不成立——机器负载高时
+// 单是探测就要数秒。给这两组「会 spawn 真实进程」的用例显式放宽超时，而不是放宽断言。
+describe(
+  'CapabilityRegistry（能力模型——平台原生 + 外部扩展 Status/Requires）',
+  { timeout: 30_000 },
+  () => {
+    it('平台原生能力按 OS（mac grep / windows Select-String——同一「文本搜索」能力不同实现）', () => {
+      const mac = detectCapabilities('/proj', 'darwin').find((c) => c.id === 'text-search')
+      expect(mac?.status).toBe('ready')
+      expect(mac?.implementations).toContain('grep')
+      const win = detectCapabilities('/proj', 'win32').find((c) => c.id === 'text-search')
+      expect(win?.implementations).toContain('Select-String')
+      expect(win?.implementations).not.toContain('grep') // Windows 无 grep——能力抽象层
+    })
 
-  it('外部扩展能力带 Status 和 Requires（电子表格依赖 python runtime——reasonix Requires）', () => {
-    const spread = detectCapabilities('/proj', 'darwin').find((c) => c.id === 'spreadsheet')
-    expect(spread?.category).toBe('external')
-    expect(spread?.requires).toContain('python-runtime')
-    expect(['ready', 'missing', 'failed']).toContain(spread?.status ?? '')
-  })
+    it('外部扩展能力带 Status 和 Requires（电子表格依赖 python runtime——reasonix Requires）', () => {
+      const spread = detectCapabilities('/proj', 'darwin').find((c) => c.id === 'spreadsheet')
+      expect(spread?.category).toBe('external')
+      expect(spread?.requires).toContain('python-runtime')
+      expect(['ready', 'missing', 'failed']).toContain(spread?.status ?? '')
+    })
 
-  it('能力视图包含系统原生 + 外部扩展（filesystem 原生 / node-runtime 外部）', () => {
-    const caps = detectCapabilities('/proj', 'darwin')
-    expect(caps.find((c) => c.id === 'filesystem')?.category).toBe('system')
-    expect(caps.find((c) => c.id === 'node-runtime')?.category).toBe('external')
-  })
+    it('能力视图包含系统原生 + 外部扩展（filesystem 原生 / node-runtime 外部）', () => {
+      const caps = detectCapabilities('/proj', 'darwin')
+      expect(caps.find((c) => c.id === 'filesystem')?.category).toBe('system')
+      expect(caps.find((c) => c.id === 'node-runtime')?.category).toBe('external')
+    })
 
-  it('单源：detectCapabilities 复用传入 env（能力 status 从 env.systemRuntime 推导——不重复检测）', () => {
-    // 2026-08-08 环境/能力双源修复：check-capability 已调 checkEnvironment（检测一次）→ detectCapabilities 传 env 复用——
-    // node-runtime status 应来自传入 env（而非重新 detectEnvironment 的真实系统状态）
-    const fakeEnv = {
-      rootPath: '/proj/env-reuse',
-      runtime: 'node' as const,
-      runtimeVersion: 'v99.0.0',
-      hasPackageJson: true,
-      hasNodeModules: true,
-      packageManager: 'npm',
-      toolchain: ['vite'],
-      servicePort: 0,
-      signature: 'x',
-      systemRuntime: {
-        node: { version: 'v99.0.0', status: 'failed' as const },
-        python: { version: '', status: 'missing' as const },
-      },
-    }
-    const caps = detectCapabilities('/proj/env-reuse', 'darwin', fakeEnv)
-    // node-runtime 用传入 env 的 failed（若重新检测会是本机真实 node 状态——多为 ready）
-    expect(caps.find((c) => c.id === 'node-runtime')?.status).toBe('failed')
-    expect(caps.find((c) => c.id === 'node-runtime')?.detail).toContain('不可用')
-    expect(caps.find((c) => c.id === 'python-runtime')?.status).toBe('missing')
-  })
-})
+    it('单源：detectCapabilities 复用传入 env（能力 status 从 env.systemRuntime 推导——不重复检测）', () => {
+      // 2026-08-08 环境/能力双源修复：check-capability 已调 checkEnvironment（检测一次）→ detectCapabilities 传 env 复用——
+      // node-runtime status 应来自传入 env（而非重新 detectEnvironment 的真实系统状态）
+      const fakeEnv = {
+        rootPath: '/proj/env-reuse',
+        runtime: 'node' as const,
+        runtimeVersion: 'v99.0.0',
+        hasPackageJson: true,
+        hasNodeModules: true,
+        packageManager: 'npm',
+        toolchain: ['vite'],
+        servicePort: 0,
+        signature: 'x',
+        systemRuntime: {
+          node: { version: 'v99.0.0', status: 'failed' as const },
+          python: { version: '', status: 'missing' as const },
+        },
+      }
+      const caps = detectCapabilities('/proj/env-reuse', 'darwin', fakeEnv)
+      // node-runtime 用传入 env 的 failed（若重新检测会是本机真实 node 状态——多为 ready）
+      expect(caps.find((c) => c.id === 'node-runtime')?.status).toBe('failed')
+      expect(caps.find((c) => c.id === 'node-runtime')?.detail).toContain('不可用')
+      expect(caps.find((c) => c.id === 'python-runtime')?.status).toBe('missing')
+    })
+  },
+)
 
 // 2026-08-07 Ledger 结果回填（坑 83 ⑥——能力真实可用性从执行结果学习，自进化闭环）
-describe('CapabilityLedger（执行结果回填——失败降级/成功恢复）', () => {
+describe('CapabilityLedger（执行结果回填——失败降级/成功恢复）', { timeout: 30_000 }, () => {
   it('执行失败记录 → detectCapabilities 该能力 status 降级 failed（自学习——真实可用性从结果学习）', () => {
     recordCapabilityResult('/proj/ledger1', 'node-runtime', false)
     const caps = detectCapabilities('/proj/ledger1', 'darwin')
