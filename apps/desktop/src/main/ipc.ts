@@ -72,8 +72,10 @@ export function registerIpc(): void {
         .filter((e) => e.at.startsWith(prefix)),
     )
   }
-  // BC-12：预算阈值提醒去重（每进程周期；budget:set 重置）
-  const budgetNotified = new Set<string>()
+  // BC-12：预算阈值提醒去重
+  // 2026-11-29 审计修复（P1-3-8）：原为进程内 Set（`global:<limit>`）——重启后同月重复提醒、
+  // 跨月永不提醒（key 里没有周期维度）。改为**持久化的周期键**：`YYYY-MM:<limit>`。
+  const currentPeriodKey = () => new Date().toISOString().slice(0, 7) // YYYY-MM
   // D3（ADR-005）：启动恢复——write 门控布尔镜像从 store 同步（批准事实跨重启；renderer 挂载时另经 planned-files:load 恢复清单）
   syncPlanApprovedFromStore()
   // 2026-11-15 审查修复：env/凭据文件来源的 Web Key 不回传 renderer——
@@ -412,9 +414,9 @@ export function registerIpc(): void {
             const settings = getBudgetStore().load()
             if (settings.limitUsd !== null) {
               const state = evaluateBudget(currentPeriodSummary(), settings.limitUsd)
-              const key = `global:${settings.limitUsd}`
-              if (state.reached && !budgetNotified.has(key)) {
-                budgetNotified.add(key)
+              const key = `${currentPeriodKey()}:${settings.limitUsd}`
+              if (state.reached && getBudgetStore().notifiedPeriod() !== key) {
+                getBudgetStore().markNotified(key)
                 logTimeline({
                   session: opts.sessionId,
                   type: 'usage.budget_threshold_reached',
@@ -464,7 +466,6 @@ export function registerIpc(): void {
   ipcMain.handle('budget:set', (_e, input: unknown) => {
     try {
       const settings = getBudgetStore().save(input)
-      budgetNotified.clear()
       return { ok: true, ...budgetSnapshot(), settings }
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) }

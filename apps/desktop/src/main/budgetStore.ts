@@ -38,12 +38,48 @@ export class BudgetStore {
     }
   }
 
+  /** 2026-11-29 审计修复（P1-3-8）：阈值提醒去重的**周期键**（YYYY-MM + 限值）。
+   *  原实现只在进程内 Set 里记 `global:<limit>`——重启后同月重复提醒，跨月永不提醒。
+   *  持久化「已提醒周期」到同一文件（随设置一起写，0600），即可跨重启/跨月都正确。 */
+  notifiedPeriod(): string | null {
+    try {
+      if (!existsSync(this.filePath)) return null
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf-8')) as { notifiedPeriod?: unknown }
+      return typeof raw.notifiedPeriod === 'string' ? raw.notifiedPeriod : null
+    } catch {
+      return null
+    }
+  }
+
+  markNotified(period: string): void {
+    try {
+      const existing = existsSync(this.filePath)
+        ? (JSON.parse(readFileSync(this.filePath, 'utf-8')) as Record<string, unknown>)
+        : {}
+      const dir = path.dirname(this.filePath)
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      const tmp = `${this.filePath}.tmp`
+      writeFileSync(tmp, JSON.stringify({ ...existing, notifiedPeriod: period }, null, 2), {
+        mode: 0o600,
+      })
+      renameSync(tmp, this.filePath)
+    } catch {
+      /* 提醒去重失效不应阻断用量入账 */
+    }
+  }
+
   save(input: unknown): BudgetSettings {
     const settings = validateBudgetSettings(input)
     const dir = path.dirname(this.filePath)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     const tmp = `${this.filePath}.tmp`
-    writeFileSync(tmp, JSON.stringify(settings, null, 2), { mode: 0o600 })
+    // 保留 notifiedPeriod（改预算不应清掉「本月已提醒」——否则同月再提醒一次）
+    const prior = this.notifiedPeriod()
+    writeFileSync(
+      tmp,
+      JSON.stringify(prior ? { ...settings, notifiedPeriod: prior } : settings, null, 2),
+      { mode: 0o600 },
+    )
     renameSync(tmp, this.filePath)
     return settings
   }
