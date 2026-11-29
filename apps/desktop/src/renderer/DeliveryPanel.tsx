@@ -139,12 +139,20 @@ export default function DeliveryPanel({
       }
     }
   }
-  const markAcceptance = async (itemId: string) => {
+  // 2026-11-29 审计修复（P1-3-16）：原函数固定 mark 'passed'——UI 只有「通过」「豁免」，
+  // `failed` 在生产不可达。但门禁会读它（failed → verdict=failed），markFailed 领域函数
+  // 与 acceptance:mark IPC 都早就支持。补上失败按钮，把这条路走通。
+  const markAcceptance = async (itemId: string, status: 'passed' | 'failed' = 'passed') => {
     if (!sessionId) return
     try {
-      const r = await window.neonforge.acceptance?.mark(sessionId, itemId, 'passed', {
-        manualReason: '用户在交付面板手工确认',
-      })
+      const r = await window.neonforge.acceptance?.mark(
+        sessionId,
+        itemId,
+        status,
+        status === 'failed'
+          ? { reason: '用户在交付面板标记未通过' }
+          : { manualReason: '用户在交付面板手工确认' },
+      )
       if (sessionIdRef.current !== sessionId) return
       if (r) {
         setRecord(r)
@@ -425,17 +433,27 @@ export default function DeliveryPanel({
                     {it.evidenceRef ? ` · ${it.evidenceRef}` : ''}
                   </span>
                   {it.status !== 'passed' && it.status !== 'waived' && (
-                    <button
-                      type="button"
-                      className="nf-settings__export"
-                      onClick={() => {
-                        setWaiveFor(waiveFor === it.id ? null : it.id)
-                        setWaiveReason('')
-                      }}
-                      aria-label={`豁免：${it.label}`}
-                    >
-                      豁免
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="nf-settings__export"
+                        onClick={() => void markAcceptance(it.id, 'failed')}
+                        aria-label={`标记未通过：${it.label}`}
+                      >
+                        未通过
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-settings__export"
+                        onClick={() => {
+                          setWaiveFor(waiveFor === it.id ? null : it.id)
+                          setWaiveReason('')
+                        }}
+                        aria-label={`豁免：${it.label}`}
+                      >
+                        豁免
+                      </button>
+                    </>
                   )}
                 </li>
               ))}
