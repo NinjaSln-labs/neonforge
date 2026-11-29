@@ -14,6 +14,7 @@ import {
   rmSync,
   writeSync,
 } from 'node:fs'
+import { syncDirBestEffort } from './fsDurability.js'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -50,23 +51,6 @@ export interface OutboxDrainResult {
 }
 
 /** 尽力 fsync 目录（rename/rm 后确保目录项落盘；Windows 不支持目录 fsync 时忽略）。 */
-function syncDirBestEffort(dir: string): void {
-  let fd: number | null = null
-  try {
-    fd = openSync(dir, 'r')
-    fsyncSync(fd)
-  } catch {
-    /* 平台不支持目录 fsync——忽略 */
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd)
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
-}
 
 /** 追加一行并 fsync（崩溃/断电时已入队事件不丢）。 */
 function appendLineDurable(filePath: string, line: string): void {

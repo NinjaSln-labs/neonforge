@@ -4,6 +4,7 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { safeFileName } from './fsDurability.js'
 
 export interface ChatLogEntry {
   ts: string // ISO 时间戳（排序键）
@@ -18,13 +19,9 @@ export function logDir(base: string): string {
   return path.join(base, 'logs')
 }
 
-function safeName(s: string): string {
-  return s.replace(/[^a-zA-Z0-9-_]/g, '_')
-}
-
 export function todayLogFile(base: string, session?: string): string {
   const name = session
-    ? `chat-${safeName(session)}.jsonl`
+    ? `chat-${safeFileName(session)}.jsonl`
     : `chat-${new Date().toISOString().slice(0, 10)}.jsonl`
   return path.join(logDir(base), name)
 }

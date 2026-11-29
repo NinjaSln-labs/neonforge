@@ -21,6 +21,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { safeFileName } from './fsDurability.js'
 import type { TimelineEvent, TimelineLogger, TimelineEventType } from '../domain/timeline.js'
 import { TIMELINE_EVENT_SPECS, dedupeKey } from '../domain/timeline.js'
 import { TimelineOutbox, newOutboxId, type OutboxEvent } from './timelineOutbox.js'
@@ -261,11 +262,6 @@ export function setTimelineUserData(userData: string): void {
   resetTimelineRuntimeState()
 }
 
-// 文件名安全（会话 ID 是 UUID，防御性清洗——防路径注入）
-function safeName(s: string): string {
-  return s.replace(/[^a-zA-Z0-9-_]/g, '_')
-}
-
 function timelineLogsDir(): string {
   if (userDataLogsDir) return userDataLogsDir
   try {
@@ -286,7 +282,7 @@ export function timelineFile(session?: string): string {
     /* 目录创建失败不影响 */
   }
   const name = session
-    ? `timeline-${safeName(session)}.jsonl`
+    ? `timeline-${safeFileName(session)}.jsonl`
     : `timeline-${new Date().toISOString().slice(0, 10)}.jsonl`
   return path.join(dir, name)
 }
