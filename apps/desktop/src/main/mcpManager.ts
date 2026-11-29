@@ -96,6 +96,9 @@ export class McpManager {
             name: tool.name,
             description: tool.description ?? '',
             risk: 'high' as const, // 外部进程能力：每次调用都过 BC-02 授权卡
+            // 2026-11-30 审计修复（D9）：inputSchema 必须随能力描述入库——
+            // 丢弃它等于让「能力描述不符」的校验没有可对的声明。
+            ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
           })),
         })
         this.clients.set(config.name, client)

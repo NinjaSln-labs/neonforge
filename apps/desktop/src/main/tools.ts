@@ -1187,17 +1187,18 @@ export function initTools(): void {
       const tool = String(args.tool ?? '').trim()
       if (!server || !tool) return { ok: false, error: 'mcp: 缺少 server/tool' }
       const extName = `mcp:${server}`
-      let decision = pluginRegistry.canInvoke(extName, tool)
+      const toolArgs =
+        args.args && typeof args.args === 'object' ? (args.args as Record<string, unknown>) : {}
+      // 2026-11-30 审计修复（D9）：把真实参数一并交给契约校验（原实现只判扩展/能力是否存在）
+      let decision = pluginRegistry.canInvoke(extName, tool, toolArgs)
       if (!decision.allowed) {
         // 用户在授权卡上批准（approved=true）= 首次调用授权——记录信任后重判
         if (decision.requiresApproval && ctx?.approved) {
           pluginRegistry.authorize(extName)
-          decision = pluginRegistry.canInvoke(extName, tool)
+          decision = pluginRegistry.canInvoke(extName, tool, toolArgs)
         }
         if (!decision.allowed) return { ok: false, error: decision.reason }
       }
-      const toolArgs =
-        args.args && typeof args.args === 'object' ? (args.args as Record<string, unknown>) : {}
       return getMcpManager().callTool(server, tool, toolArgs)
     },
   })

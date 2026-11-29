@@ -4,6 +4,7 @@
 // 外部能力不得绕过 BC-02 ToolRegistry 的授权/沙箱。
 import {
   activateExtension,
+  checkCapabilityArgs,
   computeCapabilityDigest,
   createExtension,
   decideInvocation,
@@ -296,8 +297,16 @@ export class PluginRegistry {
     return true
   }
 
-  /** 能力调用裁决（BC-02 授权前的领域裁决；未知扩展拒绝） */
-  canInvoke(name: string, capabilityId: string): InvocationDecision {
+  /**
+   * 能力调用裁决（BC-02 授权前的领域裁决；未知扩展拒绝）。
+   * 2026-11-30 审计修复（D9）：`args` 可选——给了且能力声明了 inputSchema 就做契约校验
+   * （spec extension-integration「能力描述不符」）；不给表示调用方没有参数可校验（如 git 子命令）。
+   */
+  canInvoke(
+    name: string,
+    capabilityId: string,
+    args?: Record<string, unknown>,
+  ): InvocationDecision {
     const entry = this.plugins.get(name)
     if (!entry) {
       eventSink({
@@ -307,7 +316,13 @@ export class PluginRegistry {
       })
       return { allowed: false, requiresApproval: false, reason: `未知扩展：${name}` }
     }
-    const decision = decideInvocation(entry.state, capabilityId)
+    let decision = decideInvocation(entry.state, capabilityId)
+    // 2026-11-30 审计修复（D9）：注册时保存了 inputSchema 就要用它——不校验等于白存。
+    if (decision.allowed && args) {
+      const capability = entry.state.capabilities.find((c) => c.id === capabilityId)
+      const rejection = capability ? checkCapabilityArgs(capability, args) : null
+      if (rejection) decision = { allowed: false, requiresApproval: false, reason: rejection }
+    }
     if (!decision.allowed) {
       eventSink({
         type: 'extension.invocation_denied',

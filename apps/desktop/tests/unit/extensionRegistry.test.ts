@@ -4,6 +4,7 @@ import {
   BUILTIN_EXTENSIONS,
   setPluginTimelineSink,
 } from '../../src/main/pluginSystem'
+import { computeCapabilityDigest } from '../../src/domain/extension'
 
 describe('PluginRegistry（BC-13 扩展注册/生命周期/信任）', () => {
   it('内置扩展：只读能力可直接调用，高风险能力需授权', () => {
@@ -144,5 +145,88 @@ describe('PluginRegistry（BC-13 扩展注册/生命周期/信任）', () => {
     } finally {
       setPluginTimelineSink(() => {})
     }
+  })
+})
+
+// 2026-11-30 审计修复（D9）：spec extension-integration「能力描述不符」——
+// MCP 读到的 inputSchema 原先在注册时被丢弃，参数契约校验永远无法成立。
+describe('能力参数契约（D9——inputSchema 落地）', () => {
+  const registerWithSchema = (r: PluginRegistry, inputSchema?: Record<string, unknown>): void => {
+    r.register({
+      name: 'mcp:fs',
+      version: '1.0',
+      kind: 'mcp',
+      trust: 'user-authorized',
+      capabilities: [
+        {
+          id: 'read_file',
+          name: 'read',
+          description: '',
+          risk: 'high',
+          ...(inputSchema ? { inputSchema } : {}),
+        },
+      ],
+    })
+  }
+
+  it('缺少必填参数 → 拒绝（带缺失参数名）', () => {
+    const r = new PluginRegistry()
+    registerWithSchema(r, { type: 'object', required: ['path'], properties: { path: {} } })
+    const d = r.canInvoke('mcp:fs', 'read_file', { other: 1 })
+    expect(d.allowed).toBe(false)
+    expect(d.reason).toContain('path')
+  })
+
+  it('additionalProperties: false 时未声明参数 → 拒绝', () => {
+    const r = new PluginRegistry()
+    registerWithSchema(r, {
+      type: 'object',
+      properties: { path: {} },
+      additionalProperties: false,
+    })
+    const d = r.canInvoke('mcp:fs', 'read_file', { path: 'a', sneaky: true })
+    expect(d.allowed).toBe(false)
+    expect(d.reason).toContain('sneaky')
+  })
+
+  it('参数符合声明 → 照常按风险裁决（不是一票放行）', () => {
+    const r = new PluginRegistry()
+    registerWithSchema(r, { type: 'object', required: ['path'], properties: { path: {} } })
+    expect(r.canInvoke('mcp:fs', 'read_file', { path: 'a' })).toEqual({
+      allowed: true,
+      requiresApproval: true,
+    })
+  })
+
+  it('未声明 inputSchema → 不做校验（不假装校验过）', () => {
+    const r = new PluginRegistry()
+    registerWithSchema(r)
+    expect(r.canInvoke('mcp:fs', 'read_file', { anything: 1 }).allowed).toBe(true)
+  })
+
+  it('调用方不传 args → 只判扩展/能力（git 等无参场景不受影响）', () => {
+    const r = new PluginRegistry()
+    registerWithSchema(r, { type: 'object', required: ['path'] })
+    expect(r.canInvoke('mcp:fs', 'read_file')).toEqual({ allowed: true, requiresApproval: true })
+  })
+})
+
+describe('能力指纹含参数契约（D9——放宽声明必须触发重新授权）', () => {
+  it('inputSchema 不同 → digest 不同；未声明则保持原形态', () => {
+    const mk = (schema?: Record<string, unknown>): string =>
+      computeCapabilityDigest([
+        {
+          id: 'read_file',
+          name: 'r',
+          description: '',
+          risk: 'high',
+          ...(schema ? { inputSchema: schema } : {}),
+        },
+      ])
+    expect(mk()).toBe('read_file:high')
+    expect(mk({ type: 'object' })).not.toBe(mk())
+    expect(mk({ type: 'object', required: ['a'] })).not.toBe(
+      mk({ type: 'object', required: ['b'] }),
+    )
   })
 })
