@@ -172,8 +172,12 @@ state transition (useConversationState.transition)
   → timelineLogger.logTimeline
     → seqBySession[key]++
     → appendFileSync(timeline-<session>.jsonl)
-  → timeline:query 读取/过滤
 ```
+
+> **只写审计存储（ADR-019，2026-11-28）**：`timeline:query` 通道已删除——时间线没有
+> renderer 读侧，"可回放"通过直接读 JSONL 文件实现（运维/排障），不经过 IPC。
+> `TimelineLogger.query` 保留为域服务接口，供未来的调试工具使用，当前无生产调用方。
+> 原文此处写「timeline:query 读取/过滤」，与 ADR-019 冲突，已按裁定修正。
 
 ---
 

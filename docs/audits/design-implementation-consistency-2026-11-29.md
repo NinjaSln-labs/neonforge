@@ -102,7 +102,7 @@ spec 与实现的裂口不是零散的 bug，而是**三类系统性模式**：
 
 1. **8/14 个 spec 完全没有「目标态/延后」标注**（configuration-secrets、context-retrieval、conversation-task、delivery-ledger、execution-trust、platform-runtime、provider-gateway、session-timeline、workspace-environment），读起来像 V1 已承诺能力。
 2. **头注「现状」过期且方向相反的失真都有**：`acceptance-quality`/`usage-cost` 低估实现（说没有其实有）；`task-orchestration` 说「仅有占位文案」，实则面板完整。
-3. `design.md:170-175` 仍把**已删除**的 `timeline:query` 写成主链。
+3. ~~`design.md:170-175` 仍把**已删除**的 `timeline:query` 写成主链。~~ ✅ #190 已修（同时清理 05-context-map / 10-code-evidence 的同类过期引用）
 
 ## 6. 已裁定延后（不计新缺陷）
 
