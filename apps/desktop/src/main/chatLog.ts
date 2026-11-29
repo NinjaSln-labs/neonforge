@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } f
 import path from 'node:path'
 import os from 'node:os'
 import { safeFileName } from './fsDurability.js'
+import { redactText } from '../domain/redaction.js'
 
 export interface ChatLogEntry {
   ts: string // ISO 时间戳（排序键）
@@ -30,7 +31,14 @@ export function todayLogFile(base: string, session?: string): string {
 export function appendChatLog(base: string, entry: ChatLogEntry): void {
   try {
     mkdirSync(logDir(base), { recursive: true })
-    appendFileSync(todayLogFile(base, entry.session), JSON.stringify(entry) + '\n', 'utf-8')
+    // 2026-11-29 审计修复（P1-3-5）：对话内容落盘前脱敏——用户可能把密钥直接贴进对话
+    // （实测：`appendChatLog` 原样保存）。逐字段脱敏后仍保持 JSONL 形状。
+    const safe: ChatLogEntry = {
+      ...entry,
+      ...(entry.content !== undefined ? { content: redactText(entry.content) } : {}),
+      ...(entry.error !== undefined ? { error: redactText(entry.error) } : {}),
+    }
+    appendFileSync(todayLogFile(base, entry.session), JSON.stringify(safe) + '\n', 'utf-8')
   } catch {
     /* 日志失败不影响对话 */
   }
@@ -60,7 +68,9 @@ export function exportChatLog(base: string): { ok: boolean; path?: string; error
     const md = entries
       .map(
         (e) =>
-          `${e.role === 'user' ? '我' : '搭档'}（${e.ts.slice(11, 19)}）：\`${e.content ?? ''}\`${e.error ? ` [${e.error}]` : ''}${e.toolCalls && e.toolCalls.length > 0 ? `\n\n工具调用：${e.toolCalls.map((t) => `${t.name}${t.status ? `（${t.status}）` : ''}`).join('、')}` : ''}`,
+          // 2026-11-29 审计修复（P1-3-5）：导出是发给第三方的出口，这里再脱一次——
+          // 写侧已脱敏，但修复前落盘的历史文件仍是明文，导出不能把它们带出去。
+          `${e.role === 'user' ? '我' : '搭档'}（${e.ts.slice(11, 19)}）：\`${redactText(e.content ?? '')}\`${e.error ? ` [${redactText(e.error)}]` : ''}${e.toolCalls && e.toolCalls.length > 0 ? `\n\n工具调用：${e.toolCalls.map((t) => `${redactText(t.name)}${t.status ? `（${t.status}）` : ''}`).join('、')}` : ''}`,
       )
       .join('\n\n')
     // 2026-08-04 体验修复：固定文件名每次覆盖（用户「不用保留之前的内容」——原来带日期跨天堆积多个文件）
