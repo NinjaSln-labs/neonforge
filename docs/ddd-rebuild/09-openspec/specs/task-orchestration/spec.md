@@ -1,6 +1,6 @@
 # Spec · 任务编排（task-orchestration）
 
-> Bounded Context：BC-11 任务编排（目标态）
+> Bounded Context：BC-11 任务编排（部分目标态——见现状注）
 > 聚合：A14 TaskQueueEntry
 > 本 Spec 只描述业务规则与不变量；调度器/存储细节见 `../../design.md`。
 > 现状：仅有“任务队列”占位文案；无队列聚合与调度。
