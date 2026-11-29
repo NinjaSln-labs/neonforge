@@ -1040,14 +1040,19 @@ export function initTools(): void {
   // Layer2 CodeRAG：关键词检索兜底（Claude Code grep 模式——2026-08-02 调研：agentic 工具检索为行业共识，见 .scratch/neonforge-v1/layer2-retrieval-research.md）
   toolRegistry.register({
     name: 'search',
-    source: 'core',
+    source: 'extension',
     requiresApproval: false,
     risk: 'none',
-    execute: (args, ctx) =>
-      codeRag.search(
+    execute: (args, ctx) => {
+      // 2026-11-29 审计修复（P1-3-9 / 不变式 I20）：search 是 code-rag 扩展的能力，
+      // 但原先直接注册、调用时不查注册表——用户在设置页停用 code-rag 后仍可检索。
+      const decision = pluginRegistry.canInvoke('code-rag', 'search')
+      if (!decision.allowed) return Promise.resolve({ ok: false, error: decision.reason })
+      return codeRag.search(
         ctx?.rootPath ?? null,
         String(args.query ?? ''),
-      ) as unknown as Promise<unknown>,
+      ) as unknown as Promise<unknown>
+    },
   })
   toolRegistry.register({
     name: 'web_search',

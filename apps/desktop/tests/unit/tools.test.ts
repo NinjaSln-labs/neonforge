@@ -16,6 +16,7 @@ import {
   delegationBoundaryViolation,
 } from '../../src/main/tools'
 import { isKillablePid, killProcessGroupBestEffort } from '../../src/main/processGuard'
+import { initPlugins } from '../../src/main/pluginSystem'
 import { getPlannedFilesStore } from '../../src/main/plannedFilesStore.instance'
 import { getTrustPolicyStore } from '../../src/main/trustPolicyStore.instance'
 
@@ -45,6 +46,9 @@ describe('ToolRegistry 真实执行安全闭环（L3 授权 + 先备份后写 + 
   beforeEach(() => {
     markPlanApproved() // 2026-08-04 规划强制适配：write/edit 测试默认已规划（规划机制本身有独立行为）
     if (!existsSync(TMP)) mkdirSync(TMP, { recursive: true })
+    // 2026-11-29（P1-3-9）：search 现在经扩展注册表门禁（I20）——须先注册内置扩展，
+    // 与 main 启动顺序一致（registerIpc: initPlugins → initTools → registerLspTools）
+    initPlugins()
     initTools()
     toolRegistry.setRules([]) // BC-02：规则测试不得泄漏到其它用例
   })
