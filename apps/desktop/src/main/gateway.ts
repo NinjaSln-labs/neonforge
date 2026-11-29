@@ -532,15 +532,21 @@ export class DeepSeekGateway {
     resolved: Record<ModelTier, string>
     source: 'list' | 'manual' | 'fallback'
     available: string[]
+    /** 2026-11-29 审计修复（P1-3-20）：/models 拉取失败的原因。有值 = available 为空是
+     *  **因为拉取失败**，不是「服务端确实没模型」。原实现只打一行日志，调用方无从区分——
+     *  UI 于是把用户往「手动填模型 ID」引，而真正该做的是检查网络。 */
+    listError?: string
   }> {
     const { baseURL } = getProvider(providerId)
     let ids: string[] = []
     let listed = false
+    let listError: string | undefined
     try {
       ids = await listModels(baseURL, apiKey)
       listed = true
     } catch (e) {
-      console.log('[gateway] /models failed:', e instanceof Error ? e.message : e)
+      listError = e instanceof Error ? e.message : String(e)
+      console.log('[gateway] /models failed:', listError)
     }
     const deepseek = filterDeepSeekModels(ids)
     const manual = normalizeModelId(manualModelId)
@@ -573,7 +579,12 @@ export class DeepSeekGateway {
         ' pro=' +
         resolved.pro,
     )
-    return { resolved, source, available: [...new Set(ids)] }
+    return {
+      resolved,
+      source,
+      available: [...new Set(ids)],
+      ...(listError ? { listError } : {}),
+    }
   }
 
   private upstream(providerId: ProviderId, tier: ModelTier): string {

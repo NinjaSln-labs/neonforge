@@ -93,6 +93,8 @@ export interface NeonForgeBridge {
       models?: string[]
       resolved?: { flash: string; pro: string }
       source?: 'list' | 'manual' | 'fallback'
+      /** 2026-11-29（P1-3-20）：/models 拉取失败原因——空 models 不等于「没有模型」 */
+      listError?: string
       error?: string
     }>
     setModel?: (

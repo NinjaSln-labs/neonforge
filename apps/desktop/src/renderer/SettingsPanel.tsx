@@ -323,7 +323,9 @@ export default function SettingsPanel({
       .then((r) => {
         if (r?.ok) {
           setModelOptions(r.models ?? [])
-          setModelMsg(null)
+          // 2026-11-29 审计修复（P1-3-20）：`ok:true` + 空列表**不等于**「服务端没有模型」。
+          // 拉取失败时给出明确原因，而不是让用户以为要手填模型 ID。
+          setModelMsg(r.listError ? `模型列表获取失败（${r.listError}）——请检查网络后重试` : null)
         } else {
           setModelMsg(r?.error === 'no-key' ? '未配置 Key，无法拉取模型列表' : '模型列表获取失败')
         }
