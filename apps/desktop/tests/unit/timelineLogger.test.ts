@@ -39,10 +39,15 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
 
   it('logTimeline：会话 ID → 写入该会话文件 + seq 会话内自增（从 1 开始）', () => {
     const sid = 'aaa11111-0000-4000-8000-000000000001'
-    logTimeline({ session: sid, type: 'user-message', role: 'user', detail: { content: '你好' } })
     logTimeline({
       session: sid,
-      type: 'assistant-start',
+      type: 'conversation.message_sent',
+      role: 'user',
+      detail: { content: '你好' },
+    })
+    logTimeline({
+      session: sid,
+      type: 'conversation.assistant_start',
       role: 'assistant',
       detail: { forceTool: true },
     })
@@ -50,16 +55,31 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
     expect(lines).toHaveLength(2)
     const e1 = JSON.parse(lines[0])
     const e2 = JSON.parse(lines[1])
-    expect(e1).toMatchObject({ session: sid, type: 'user-message', seq: 1 })
-    expect(e2).toMatchObject({ session: sid, type: 'assistant-start', seq: 2 })
+    expect(e1).toMatchObject({ session: sid, type: 'conversation.message_sent', seq: 1 })
+    expect(e2).toMatchObject({ session: sid, type: 'conversation.assistant_start', seq: 2 })
   })
 
   it('logTimeline：不同会话 seq 各自独立（原进程级计数器——多次启动 seq 冲突修复）', () => {
     const a = 'aaaaaaaa-0000-4000-8000-00000000000a'
     const b = 'bbbbbbbb-0000-4000-8000-00000000000b'
-    logTimeline({ session: a, type: 'user-message', role: 'user', detail: { content: 'a1' } })
-    logTimeline({ session: a, type: 'user-message', role: 'user', detail: { content: 'a2' } })
-    logTimeline({ session: b, type: 'user-message', role: 'user', detail: { content: 'b1' } })
+    logTimeline({
+      session: a,
+      type: 'conversation.message_sent',
+      role: 'user',
+      detail: { content: 'a1' },
+    })
+    logTimeline({
+      session: a,
+      type: 'conversation.message_sent',
+      role: 'user',
+      detail: { content: 'a2' },
+    })
+    logTimeline({
+      session: b,
+      type: 'conversation.message_sent',
+      role: 'user',
+      detail: { content: 'b1' },
+    })
     // 会话 a：seq 1、2；会话 b：seq 从 1 开始（互不干扰）
     const linesA = readFileSync(timelineFile(a), 'utf-8').trim().split('\n')
     const linesB = readFileSync(timelineFile(b), 'utf-8').trim().split('\n')
@@ -70,7 +90,7 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
   })
 
   it('logTimeline：无会话 ID → 写日期文件（fallback——不崩）', () => {
-    logTimeline({ type: 'tool-exec', role: 'tool', detail: { name: 'read' } })
+    logTimeline({ type: 'tool.executing', role: 'tool', detail: { name: 'read' } })
     const f = timelineFile()
     expect(existsSync(f)).toBe(true)
   })
@@ -124,11 +144,26 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
 
   it('P1-02：重启后 seq 从已落盘文件续接（不再从 1 覆盖 eventId）', () => {
     const sid = 'restart-0000-4000-8000-000000000001'
-    logTimeline({ session: sid, type: 'user-message', role: 'user', detail: { content: 'a' } })
-    logTimeline({ session: sid, type: 'assistant-start', role: 'assistant', detail: {} })
+    logTimeline({
+      session: sid,
+      type: 'conversation.message_sent',
+      role: 'user',
+      detail: { content: 'a' },
+    })
+    logTimeline({
+      session: sid,
+      type: 'conversation.assistant_start',
+      role: 'assistant',
+      detail: {},
+    })
     // 模拟进程重启：清空进程内 seq/索引/outbox 句柄，但保留时间线文件
     resetTimelineRuntimeState()
-    logTimeline({ session: sid, type: 'assistant-start', role: 'assistant', detail: {} })
+    logTimeline({
+      session: sid,
+      type: 'conversation.assistant_start',
+      role: 'assistant',
+      detail: {},
+    })
     const events = readFileSync(timelineFile(sid), 'utf-8')
       .trim()
       .split('\n')
@@ -174,7 +209,7 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
       vi.setSystemTime(new Date('2026-11-15T23:59:00Z'))
       const day1 = timelineFile()
       mkdirSync(day1) // 同名目录让投递失败（EISDIR）——事件留在 Outbox
-      logTimeline({ type: 'tool-exec', role: 'tool', detail: { name: 'read' } })
+      logTimeline({ type: 'tool.executing', role: 'tool', detail: { name: 'read' } })
       vi.setSystemTime(new Date('2026-11-16T00:01:00Z'))
       const day2 = timelineFile()
       expect(day2).not.toBe(day1)
@@ -211,7 +246,12 @@ describe('timelineLogger（会话时间线——2026-08-08 会话级文件）', 
         detail: { content: 'seed' },
       }) + '\n',
     )
-    logTimeline({ session: sid, type: 'assistant-start', role: 'assistant', detail: {} })
+    logTimeline({
+      session: sid,
+      type: 'conversation.assistant_start',
+      role: 'assistant',
+      detail: {},
+    })
     const events = readFileSync(f, 'utf-8')
       .trim()
       .split('\n')

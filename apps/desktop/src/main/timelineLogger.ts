@@ -24,6 +24,7 @@ import os from 'node:os'
 import { safeFileName } from './fsDurability.js'
 import type { TimelineEvent, TimelineLogger, TimelineEventType } from '../domain/timeline.js'
 import { redactDetail } from '../domain/redaction.js'
+import { isTimelineEventType } from '../domain/timeline.js'
 import { TIMELINE_EVENT_SPECS, dedupeKey } from '../domain/timeline.js'
 import { TimelineOutbox, newOutboxId, type OutboxEvent } from './timelineOutbox.js'
 
@@ -149,6 +150,11 @@ function appendTimelineEvent(
   // 2026-11-29 审计修复（P1-3-5）：时间线落盘前脱敏（spec「日志与导出脱敏」）。
   // 原实现把 bash 命令、工具 args、Provider 错误体原样写盘。在**唯一落盘口**做，
   // 而不是逐个调用方——调用方有几十处，漏一处就漏一个密钥。
+  // 2026-11-29 审计修复（P1-3-10）：未登记事件不得落盘——原先 `spec?.` 只是可选读取，
+  // 任意字符串都能写进审计链，回放时没有任何消费方可解释它。
+  if (!isTimelineEventType(evt.type)) {
+    throw new TypeError(`未登记的时间线事件类型：${evt.type}`)
+  }
   const detail = redactDetail(evt.detail)
   const file = targetFile ?? timelineFile(evt.session)
   const index = timelineFileIndex(file)
@@ -295,6 +301,13 @@ export function timelineFile(session?: string): string {
  * 返回 true = 已进入时间线（含幂等重复）；false = 仍待重放或已落 DLQ。
  * 跨存储事务传入固定 outboxId，重放时按同一 id 幂等。 */
 export function logTimeline(evt: OutboxEvent, opts: { outboxId?: string } = {}): boolean {
+  // 未登记类型在入口拒绝（返回 false + 不落盘/不进 DLQ）——否则每次都是「入队成功、
+  // 投递失败」，把一条编程错误变成持续的运行期噪音。
+  if (!isTimelineEventType(evt.type)) {
+    lastWriteError = `unregistered-event:${evt.type}`
+    console.error('[timeline] 拒绝未登记事件类型', evt.type)
+    return false
+  }
   const spec = TIMELINE_EVENT_SPECS[evt.type as TimelineEventType]
   if (spec?.dedupe) {
     const fullKey = `${evt.session ?? 'default'}:${dedupeKey(evt.type, evt.detail ?? {})}`
