@@ -40,7 +40,19 @@
 
 ## Requirement: 状态差异派生
 
-系统应只根据聚合状态的前后差异派生事件，保证同一次转换不重复产生同一事件。
+系统应根据聚合状态的前后差异派生事件，保证同一次转换不重复产生同一事件。
+
+> 2026-11-30（审计 D8）：**「只根据前后差异」这个前提是错的**，实现早已为正确性偏离纯 diff——
+> `deriveStateEvents(prev, next, cause?)` 的第三个参数 `cause` 是必需的：
+>
+> - **确认位没变也要发事件**：goal 重确认（ADR-006）时 `goalConfirmed` 已是 true，纯 diff 只看得到
+>   「没有上升」，事件会漏；同理「初始 false → 拒绝」也是 false→false，diff 不可见。
+> - **确认导致的重置 ≠ 用户拒绝**：goal 确认会重置 plan/resolution 确认位（任务边界），
+>   「true→false」若按 diff 解读会误报 `plan_rejected`——这正是 2026-11-24 修掉的缺陷。
+> - **决策点替换**（P1-3-12）：pending some→some 的卡内容变化没有任何确认位/哈希字段可 diff。
+>
+> 因此本 Requirement 的准确表述是「**状态差异 + 转换原因**派生」：纯 diff 负责「没变就不发」，
+> `cause` 负责「变了但要区分为什么变」。Scenario 描述的输出不变，只是不再声称输入只有 diff。
 
 ### Scenario: 目标确认
 
