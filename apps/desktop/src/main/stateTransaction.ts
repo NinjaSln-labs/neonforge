@@ -16,6 +16,7 @@ import {
   truncateSync,
   writeSync,
 } from 'node:fs'
+import { syncDirBestEffort } from './fsDurability.js'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { OutboxEvent } from './timelineOutbox.js'
@@ -73,24 +74,6 @@ function diskNewerThan(target: string, at: string): boolean {
     return info.isFile() && info.mtimeMs >= ts
   } catch {
     return false
-  }
-}
-
-function syncDirBestEffort(dir: string): void {
-  let fd: number | null = null
-  try {
-    fd = openSync(dir, 'r')
-    fsyncSync(fd)
-  } catch {
-    /* Windows 等平台不支持目录 fsync——忽略 */
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd)
-      } catch {
-        /* 忽略 */
-      }
-    }
   }
 }
 

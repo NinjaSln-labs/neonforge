@@ -12,6 +12,7 @@ import {
   renameSync,
   writeSync,
 } from 'node:fs'
+import { syncDirBestEffort } from './fsDurability.js'
 import path from 'node:path'
 import type { PermissionRule, RuleAction } from './tools.js'
 
@@ -103,20 +104,3 @@ export class PermissionRulesStore {
 }
 
 /** 目录 fsync 尽力而为（Windows 不支持目录 fsync 时忽略）。 */
-function syncDirBestEffort(dir: string): void {
-  let fd: number | null = null
-  try {
-    fd = openSync(dir, 'r')
-    fsyncSync(fd)
-  } catch {
-    /* 平台不支持——忽略 */
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd)
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
-}
