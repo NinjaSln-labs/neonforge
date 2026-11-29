@@ -782,225 +782,228 @@ export function registerIpc(): void {
   // 2026-11-28 审计（D-1）：删 timeline:query 通道——timeline 是只写审计存储，
   // 消费方是人/分析工具而非 renderer；领域 QueryEvents 命令不等于渲染层需求。
   // （TimelineLogger.query 保留供未来调试工具/CLI 复用。）
-}
-// ticket 10：ToolRegistry（工具清单 + 执行分发——write/edit/bash 需 approved）
-ipcMain.handle('tools:list', () => toolRegistry.list())
-// D3（ADR-005）：PlannedFiles 权威 = main plannedFilesStore（落盘 userData——批准事实跨重启）——
-// 三件套契约取代 tools:files-approved/-reset（renderer 写走这里；main write 门控布尔镜像随之同步）
-ipcMain.handle('planned-files:load', () => getPlannedFilesStore().load())
-ipcMain.handle('planned-files:add', (_e, files: string[]) => {
-  const valid = validateIpc(files, IPC_SCHEMAS.fileList)
-  if (!valid.ok) return getPlannedFilesStore().load()
-  const data = getPlannedFilesStore().add(files)
-  syncPlanApprovedFromStore()
-  return data
-})
-// ADR-015：方案确认同步清单——只记录 planConfirmed（委托边界依据），不置 approve-files 的 approved 镜像
-ipcMain.handle('planned-files:sync-plan', (_e, files: string[]) => {
-  const valid = validateIpc(files, IPC_SCHEMAS.fileList)
-  if (!valid.ok) return getPlannedFilesStore().loadPlan()
-  return getPlannedFilesStore().addPlan(files)
-})
-// 2026-08-15 D2：任务边界重置同步 main——新目标确认（clearTrust）时 main filesApprovedRef 必须复位
-// （原只重置 renderer 侧 → main write 规划门控跨任务恒放行——第二道防线失效）
-// #6 真机 2026-08-31（复验轮）：方案确认镜像——renderer confirm('plan') 同步（approve-files 硬序门）
-ipcMain.handle('session:plan-confirmed', (_e, v: boolean) => {
-  const valid = validateIpc(v, { type: 'boolean' })
-  if (!valid.ok) return
-  syncPlanConfirmed(v)
-})
-ipcMain.handle('planned-files:reset', () => {
-  const data = getPlannedFilesStore().reset()
-  syncPlanApprovedFromStore()
-  // UAT #6：任务边界清理写前快照（.nf-bak）——回滚语义随任务终结，备份不再残留工作区
-  try {
-    cleanupSnapshots()
-  } catch {
-    /* 清理失败不影响边界重置 */
-  }
-  return data
-})
-
-// BC-02 权限规则（userData/config/permission-rules.json）：规则引擎跨重启保留
-ipcMain.handle('permissions:list', () => {
-  // 以磁盘为源重新加载并同步 registry——返回的就是执行侧实际生效规则
-  const rules = getPermissionRulesStore().load()
-  toolRegistry.setRules(rules)
-  return rules
-})
-ipcMain.handle('permissions:set', (_e, input: unknown) => {
-  const valid = validateIpc(input, IPC_SCHEMAS.permissionsSet)
-  if (!valid.ok) {
-    return {
-      ok: false,
-      error: `参数校验失败（permissions:set）：${valid.error}`,
-      rules: getPermissionRulesStore().load(),
-    }
-  }
-  try {
-    const rules = getPermissionRulesStore().save((input as { rules: unknown }).rules)
-    toolRegistry.setRules(rules)
-    return { ok: true, rules }
-  } catch (e) {
-    return {
-      ok: false,
-      error: e instanceof Error ? e.message : String(e),
-      rules: getPermissionRulesStore().load(),
-    }
-  }
-})
-// BC-02 信任模式（ADR-015：三档预设——main 持久化；renderer 广播由 useTrustPolicy 承担）
-ipcMain.handle('trust:get', () => getTrustPolicyStore().load())
-ipcMain.handle('trust:set', (_e, input: unknown) => {
-  const valid = validateIpc(input, IPC_SCHEMAS.trustSet)
-  if (!valid.ok) {
-    return {
-      ok: false,
-      error: `参数校验失败（trust:set）：${valid.error}`,
-      mode: getTrustPolicyStore().load(),
-    }
-  }
-  try {
-    const mode = getTrustPolicyStore().save((input as { mode: unknown }).mode)
-    return { ok: true, mode }
-  } catch (e) {
-    return {
-      ok: false,
-      error: e instanceof Error ? e.message : String(e),
-      mode: getTrustPolicyStore().load(),
-    }
-  }
-})
-ipcMain.handle(
-  'tools:execute',
-  async (
-    _e,
-    opts: {
-      name: string
-      args: Record<string, unknown>
-      approved?: boolean
-      approvalSource?: 'user' | 'auto' | 'delegate'
-      rootPath?: string
-      sessionId?: string
-    },
-  ) => {
-    const valid = validateIpc(opts, IPC_SCHEMAS.toolsExecute)
-    if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
-    const res = await toolRegistry.execute(opts.name, opts.args ?? {}, {
-      approved: opts.approved ?? false,
-      approvalSource: opts.approvalSource,
-      rootPath: opts.rootPath ?? workspace.getCurrentRoot() ?? undefined,
-      sessionId: opts.sessionId,
-    })
-    // 2026-08-04 诊断日志（用户反馈「刚才出错了」无法追溯——工具执行结果落日志；定位后清理或降噪保留）
-    // 2026-08-06 补充：记录命令/参数摘要（用户反馈「读取文件弹授权卡/起服务没弹卡」——需定位具体命令判定授权）
-    const argSum =
-      opts.name === 'bash'
-        ? String(opts.args?.command ?? '').slice(0, 120)
-        : JSON.stringify(opts.args ?? {}).slice(0, 120)
-    console.log(
-      `[ipc:tools] ${opts.name} approved=${opts.approved ?? false} args=${argSum} →`,
-      JSON.stringify(res).slice(0, 300),
-    )
-    return res
-  },
-)
-// 工具写文件回滚（write/edit 写前已快照 .nf-bak——回滚恢复原样）
-ipcMain.handle('tools:revert', (_e, opts: { path: string; sessionId?: string }) => {
-  const valid = validateIpc(opts, IPC_SCHEMAS.toolsRevert)
-  if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
-  const r = revertToolFile(opts.path)
-  if (r.ok && opts.sessionId) getChangeSetService().recordRevert(opts.sessionId, opts.path)
-  return r
-})
-// ticket 14 可撤销：任何时刻停止当前操作（bash 高危——cancelActiveCommand kill；无活动命令返回错误）
-ipcMain.handle('tools:cancel', () => cancelActiveCommand())
-// ticket 12 ContextEngine：@引用文件 → 精准上下文片段（注入对话）
-ipcMain.handle('context:resolve', (_e, opts: { files: string[] }) => {
-  const valid = validateIpc(opts, IPC_SCHEMAS.contextResolve)
-  if (!valid.ok) return { fragments: [] }
-  return context.resolve(workspace.getCurrentRoot(), opts.files)
-})
-// ticket 12 Layer2：CodeRAG 关键词检索兜底（V1 降级——不建向量索引）
-// 2026-11-28 审计（D-1）：删 rag:search 通道——CodeRag 的真实消费者是主进程内部的 search 工具
-// （tools.ts），renderer 从不需要直接检索；该通道是把内部能力重复暴露为 IPC。
-// ticket 08：内置插件注册表（list/toggle——生命周期钩子）
-ipcMain.handle('plugins:list', () => pluginRegistry.list())
-ipcMain.handle('plugins:toggle', (_e, opts: { name: string; active: boolean }) => {
-  const valid = validateIpc(opts, IPC_SCHEMAS.pluginToggle)
-  return valid.ok ? pluginRegistry.setActive(opts.name, opts.active) : false
-})
-// BC-13 扩展与集成：扩展视图（kind/trust/capabilities）+ 第三方授权 + MCP 配置/刷新 + Git 只读
-ipcMain.handle('extensions:list', () => pluginRegistry.listExtensions())
-ipcMain.handle('extensions:toggle', (_e, opts: { name: string; active: boolean }) => {
-  const ok = pluginRegistry.setActive(opts.name, opts.active)
-  return { ok, extension: pluginRegistry.getExtension(opts.name) }
-})
-ipcMain.handle('extensions:authorize', (_e, name: string) => ({
-  ok: pluginRegistry.authorize(name),
-  extension: pluginRegistry.getExtension(name),
-}))
-ipcMain.handle('mcp:config', () => {
-  const manager = getMcpManager()
-  const loaded = manager.configPath()
-  return { path: loaded, servers: manager.listServers() }
-})
-ipcMain.handle('mcp:save', (_e, input: unknown) => getMcpManager().saveConfig(input))
-// 2026-11-28 审计（D-1）：删 mcp:status——SettingsPanel 用 mcp:refresh 的返回值填同一状态，
-// 该通道无任何消费方（纯冗余）。
-ipcMain.handle('mcp:refresh', () => getMcpManager().refresh())
-ipcMain.handle(
-  'git:read',
-  async (_e, opts: { action: string; rootPath?: string; path?: string; limit?: number }) => {
+  // 2026-11-29 修复：删除 timeline:query 时遗留的此处 `}` 提前闭合了 registerIpc——
+  // 其后 25 个 handler（tools:list / tools:execute / trust:* / planned-files:* …）注册在函数体外，
+  // 仅靠模块顶层执行一次。任何二次调用 registerIpc()（测试、或将来重载）只拿到前 59 个。
+  // ticket 10：ToolRegistry（工具清单 + 执行分发——write/edit/bash 需 approved）
+  ipcMain.handle('tools:list', () => toolRegistry.list())
+  // D3（ADR-005）：PlannedFiles 权威 = main plannedFilesStore（落盘 userData——批准事实跨重启）——
+  // 三件套契约取代 tools:files-approved/-reset（renderer 写走这里；main write 门控布尔镜像随之同步）
+  ipcMain.handle('planned-files:load', () => getPlannedFilesStore().load())
+  ipcMain.handle('planned-files:add', (_e, files: string[]) => {
+    const valid = validateIpc(files, IPC_SCHEMAS.fileList)
+    if (!valid.ok) return getPlannedFilesStore().load()
+    const data = getPlannedFilesStore().add(files)
+    syncPlanApprovedFromStore()
+    return data
+  })
+  // ADR-015：方案确认同步清单——只记录 planConfirmed（委托边界依据），不置 approve-files 的 approved 镜像
+  ipcMain.handle('planned-files:sync-plan', (_e, files: string[]) => {
+    const valid = validateIpc(files, IPC_SCHEMAS.fileList)
+    if (!valid.ok) return getPlannedFilesStore().loadPlan()
+    return getPlannedFilesStore().addPlan(files)
+  })
+  // 2026-08-15 D2：任务边界重置同步 main——新目标确认（clearTrust）时 main filesApprovedRef 必须复位
+  // （原只重置 renderer 侧 → main write 规划门控跨任务恒放行——第二道防线失效）
+  // #6 真机 2026-08-31（复验轮）：方案确认镜像——renderer confirm('plan') 同步（approve-files 硬序门）
+  ipcMain.handle('session:plan-confirmed', (_e, v: boolean) => {
+    const valid = validateIpc(v, { type: 'boolean' })
+    if (!valid.ok) return
+    syncPlanConfirmed(v)
+  })
+  ipcMain.handle('planned-files:reset', () => {
+    const data = getPlannedFilesStore().reset()
+    syncPlanApprovedFromStore()
+    // UAT #6：任务边界清理写前快照（.nf-bak）——回滚语义随任务终结，备份不再残留工作区
     try {
-      const root = opts?.rootPath || workspace.getCurrentRoot() || ''
+      cleanupSnapshots()
+    } catch {
+      /* 清理失败不影响边界重置 */
+    }
+    return data
+  })
+
+  // BC-02 权限规则（userData/config/permission-rules.json）：规则引擎跨重启保留
+  ipcMain.handle('permissions:list', () => {
+    // 以磁盘为源重新加载并同步 registry——返回的就是执行侧实际生效规则
+    const rules = getPermissionRulesStore().load()
+    toolRegistry.setRules(rules)
+    return rules
+  })
+  ipcMain.handle('permissions:set', (_e, input: unknown) => {
+    const valid = validateIpc(input, IPC_SCHEMAS.permissionsSet)
+    if (!valid.ok) {
       return {
-        ok: true,
-        data: await gitRead(opts?.action ?? 'status', root, {
-          path: opts?.path,
-          limit: opts?.limit,
-        }),
+        ok: false,
+        error: `参数校验失败（permissions:set）：${valid.error}`,
+        rules: getPermissionRulesStore().load(),
       }
+    }
+    try {
+      const rules = getPermissionRulesStore().save((input as { rules: unknown }).rules)
+      toolRegistry.setRules(rules)
+      return { ok: true, rules }
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) }
-    }
-  },
-)
-// ticket 11 Compaction：对话历史压缩（触发判定 + 真实摘要 compactor——Gateway.summarize）
-ipcMain.handle(
-  'compaction:compact',
-  async (_e, opts: { history: Array<{ role: string; content: string | null }> }) => {
-    const apiKey = configStore.getApiKey()
-    if (!apiKey) return { ok: false, error: '无 API Key——无法压缩' }
-    if (!compaction.shouldCompact(opts.history ?? []))
-      return { ok: false, error: '历史未达压缩阈值' }
-    const providerId = configStore.getProviderId()
-    return compaction.compact(
-      apiKey,
-      (k, h) => gateway.summarize(k, h, providerId, configStore.getModelId()),
-      opts.history ?? [],
-    )
-  },
-)
-// S4 完成对账 V1a：系统代跑只读验证命令（fail-closed——非只读不执行；超时/截断护栏见 verification.ts）
-// V1b+：顺带核对计划清单文件的存在性（bash 等非 write/edit 途径产出也认定已产出——
-// 2026-11-24 真机：bash 创建计划内文件后 diff 恒 planned-not-produced → 已解决卡不可达）
-ipcMain.handle(
-  'completion:verify',
-  async (_e, opts: { commands: string[]; rootPath?: string | null; files?: string[] }) => {
-    const valid = validateIpc(opts, IPC_SCHEMAS.completionVerify)
-    if (!valid.ok) return { results: {}, existing: [] }
-    const results = await runVerificationCommands(opts.commands, {
-      cwd: opts.rootPath ?? undefined,
-    })
-    const existing: string[] = []
-    for (const f of opts.files ?? []) {
-      try {
-        if (existsSync(f)) existing.push(f)
-      } catch {
-        /* 路径异常按不存在处理 */
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+        rules: getPermissionRulesStore().load(),
       }
     }
-    return { results, existing }
-  },
-)
+  })
+  // BC-02 信任模式（ADR-015：三档预设——main 持久化；renderer 广播由 useTrustPolicy 承担）
+  ipcMain.handle('trust:get', () => getTrustPolicyStore().load())
+  ipcMain.handle('trust:set', (_e, input: unknown) => {
+    const valid = validateIpc(input, IPC_SCHEMAS.trustSet)
+    if (!valid.ok) {
+      return {
+        ok: false,
+        error: `参数校验失败（trust:set）：${valid.error}`,
+        mode: getTrustPolicyStore().load(),
+      }
+    }
+    try {
+      const mode = getTrustPolicyStore().save((input as { mode: unknown }).mode)
+      return { ok: true, mode }
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+        mode: getTrustPolicyStore().load(),
+      }
+    }
+  })
+  ipcMain.handle(
+    'tools:execute',
+    async (
+      _e,
+      opts: {
+        name: string
+        args: Record<string, unknown>
+        approved?: boolean
+        approvalSource?: 'user' | 'auto' | 'delegate'
+        rootPath?: string
+        sessionId?: string
+      },
+    ) => {
+      const valid = validateIpc(opts, IPC_SCHEMAS.toolsExecute)
+      if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+      const res = await toolRegistry.execute(opts.name, opts.args ?? {}, {
+        approved: opts.approved ?? false,
+        approvalSource: opts.approvalSource,
+        rootPath: opts.rootPath ?? workspace.getCurrentRoot() ?? undefined,
+        sessionId: opts.sessionId,
+      })
+      // 2026-08-04 诊断日志（用户反馈「刚才出错了」无法追溯——工具执行结果落日志；定位后清理或降噪保留）
+      // 2026-08-06 补充：记录命令/参数摘要（用户反馈「读取文件弹授权卡/起服务没弹卡」——需定位具体命令判定授权）
+      const argSum =
+        opts.name === 'bash'
+          ? String(opts.args?.command ?? '').slice(0, 120)
+          : JSON.stringify(opts.args ?? {}).slice(0, 120)
+      console.log(
+        `[ipc:tools] ${opts.name} approved=${opts.approved ?? false} args=${argSum} →`,
+        JSON.stringify(res).slice(0, 300),
+      )
+      return res
+    },
+  )
+  // 工具写文件回滚（write/edit 写前已快照 .nf-bak——回滚恢复原样）
+  ipcMain.handle('tools:revert', (_e, opts: { path: string; sessionId?: string }) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.toolsRevert)
+    if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+    const r = revertToolFile(opts.path)
+    if (r.ok && opts.sessionId) getChangeSetService().recordRevert(opts.sessionId, opts.path)
+    return r
+  })
+  // ticket 14 可撤销：任何时刻停止当前操作（bash 高危——cancelActiveCommand kill；无活动命令返回错误）
+  ipcMain.handle('tools:cancel', () => cancelActiveCommand())
+  // ticket 12 ContextEngine：@引用文件 → 精准上下文片段（注入对话）
+  ipcMain.handle('context:resolve', (_e, opts: { files: string[] }) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.contextResolve)
+    if (!valid.ok) return { fragments: [] }
+    return context.resolve(workspace.getCurrentRoot(), opts.files)
+  })
+  // ticket 12 Layer2：CodeRAG 关键词检索兜底（V1 降级——不建向量索引）
+  // 2026-11-28 审计（D-1）：删 rag:search 通道——CodeRag 的真实消费者是主进程内部的 search 工具
+  // （tools.ts），renderer 从不需要直接检索；该通道是把内部能力重复暴露为 IPC。
+  // ticket 08：内置插件注册表（list/toggle——生命周期钩子）
+  ipcMain.handle('plugins:list', () => pluginRegistry.list())
+  ipcMain.handle('plugins:toggle', (_e, opts: { name: string; active: boolean }) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.pluginToggle)
+    return valid.ok ? pluginRegistry.setActive(opts.name, opts.active) : false
+  })
+  // BC-13 扩展与集成：扩展视图（kind/trust/capabilities）+ 第三方授权 + MCP 配置/刷新 + Git 只读
+  ipcMain.handle('extensions:list', () => pluginRegistry.listExtensions())
+  ipcMain.handle('extensions:toggle', (_e, opts: { name: string; active: boolean }) => {
+    const ok = pluginRegistry.setActive(opts.name, opts.active)
+    return { ok, extension: pluginRegistry.getExtension(opts.name) }
+  })
+  ipcMain.handle('extensions:authorize', (_e, name: string) => ({
+    ok: pluginRegistry.authorize(name),
+    extension: pluginRegistry.getExtension(name),
+  }))
+  ipcMain.handle('mcp:config', () => {
+    const manager = getMcpManager()
+    const loaded = manager.configPath()
+    return { path: loaded, servers: manager.listServers() }
+  })
+  ipcMain.handle('mcp:save', (_e, input: unknown) => getMcpManager().saveConfig(input))
+  // 2026-11-28 审计（D-1）：删 mcp:status——SettingsPanel 用 mcp:refresh 的返回值填同一状态，
+  // 该通道无任何消费方（纯冗余）。
+  ipcMain.handle('mcp:refresh', () => getMcpManager().refresh())
+  ipcMain.handle(
+    'git:read',
+    async (_e, opts: { action: string; rootPath?: string; path?: string; limit?: number }) => {
+      try {
+        const root = opts?.rootPath || workspace.getCurrentRoot() || ''
+        return {
+          ok: true,
+          data: await gitRead(opts?.action ?? 'status', root, {
+            path: opts?.path,
+            limit: opts?.limit,
+          }),
+        }
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    },
+  )
+  // ticket 11 Compaction：对话历史压缩（触发判定 + 真实摘要 compactor——Gateway.summarize）
+  ipcMain.handle(
+    'compaction:compact',
+    async (_e, opts: { history: Array<{ role: string; content: string | null }> }) => {
+      const apiKey = configStore.getApiKey()
+      if (!apiKey) return { ok: false, error: '无 API Key——无法压缩' }
+      if (!compaction.shouldCompact(opts.history ?? []))
+        return { ok: false, error: '历史未达压缩阈值' }
+      const providerId = configStore.getProviderId()
+      return compaction.compact(
+        apiKey,
+        (k, h) => gateway.summarize(k, h, providerId, configStore.getModelId()),
+        opts.history ?? [],
+      )
+    },
+  )
+  // S4 完成对账 V1a：系统代跑只读验证命令（fail-closed——非只读不执行；超时/截断护栏见 verification.ts）
+  // V1b+：顺带核对计划清单文件的存在性（bash 等非 write/edit 途径产出也认定已产出——
+  // 2026-11-24 真机：bash 创建计划内文件后 diff 恒 planned-not-produced → 已解决卡不可达）
+  ipcMain.handle(
+    'completion:verify',
+    async (_e, opts: { commands: string[]; rootPath?: string | null; files?: string[] }) => {
+      const valid = validateIpc(opts, IPC_SCHEMAS.completionVerify)
+      if (!valid.ok) return { results: {}, existing: [] }
+      const results = await runVerificationCommands(opts.commands, {
+        cwd: opts.rootPath ?? undefined,
+      })
+      const existing: string[] = []
+      for (const f of opts.files ?? []) {
+        try {
+          if (existsSync(f)) existing.push(f)
+        } catch {
+          /* 路径异常按不存在处理 */
+        }
+      }
+      return { results, existing }
+    },
+  )
+}

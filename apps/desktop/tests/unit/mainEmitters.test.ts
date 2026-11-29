@@ -87,6 +87,10 @@ afterAll(() => {
 
 beforeEach(() => {
   process.env.NEONFORGE_API_KEY = 'test-placeholder-key'
+  // 2026-11-29：负载高时整套跑 flaky——各用例都调 registerIpc() 注册同名 handler，
+  // handlers Map 不清空则上一用例的 handler 残留（异步流未结束时继续写已 rmSync 的 UD）。
+  // 依赖 registerIpc 的幂等性：修复 ipc.ts 遗留 `}`（提前闭合函数体）后，二次调用会完整注册。
+  handlers.clear()
 })
 
 describe('主进程发点事件（headless IPC harness——真实 registerIpc handler）', () => {
