@@ -934,6 +934,50 @@ describe('继承锁定——classifyReadonly/classifyAction（缝隙 4 单一权
     expect(classifyReadonly('bash', 'ls -la | grep x')).toBe('readonly')
   })
 
+  // ── 2026-11-29 P0 修复回归（审计 docs/audits/design-implementation-consistency-2026-11-29.md）──
+  // 原缺陷：链式判定只查段首（首段）头 + 有限危险词黑名单（不含 sh/bash/make/docker/perl/xargs/tee），
+  // 于是 `cd x && ./gradlew build`、`ls | sh`、`ls; ./evil.sh` 被判「只读、无副作用」→ 双端免授权执行。
+  // 修复：每段段首都必须在只读白名单内；管道右端只允许过滤类消费者；`./x.sh` 一律 hazardous。
+  // 这些用例锁死修复方向——任何一条回退回 fail-open 都会在这里失败。
+  describe('P0 回归：链式/管道 fail-closed', () => {
+    it('段首不在只读白名单的链段 → hazardous（黑名单遗漏的 sh/bash/make/docker/perl/xargs/tee）', () => {
+      expect(classifyReadonly('bash', 'cd x && ./gradlew build')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'ls; make evil')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'ls; ./evil.sh')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'ls; sh evil.sh')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'cd x && docker run evil')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'find . -name x; perl -e unlink')).toBe('hazardous')
+    })
+
+    it('管道右端非过滤消费者 → hazardous（ls | sh / cat x | xargs rm / echo y | tee f）', () => {
+      expect(classifyReadonly('bash', 'ls | sh')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'cat x | xargs rm -rf')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'echo x | tee /etc/y')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'ls | bash -c x')).toBe('hazardous')
+    })
+
+    it('正常只读链/管道仍放行（修复不能过度收紧——授权疲劳 P2-5 的真机诉求）', () => {
+      expect(classifyReadonly('bash', 'cd /test && cat package.json')).toBe('readonly')
+      expect(classifyReadonly('bash', 'ls -la && cat a.txt')).toBe('readonly')
+      expect(classifyReadonly('bash', 'ls -la | grep x')).toBe('readonly')
+      expect(classifyReadonly('bash', 'cat a | head -5 | wc -l')).toBe('readonly')
+      expect(classifyReadonly('bash', 'which node && node --version')).toBe('readonly')
+    })
+
+    it('多段 git 递归：任一 git 段非只读子命令 → hazardous（不因段首 git 被跳过）', () => {
+      expect(classifyReadonly('bash', 'ls && git status')).toBe('readonly')
+      expect(classifyReadonly('bash', 'ls && git push')).toBe('hazardous')
+      expect(classifyReadonly('bash', 'git log; git commit -m x')).toBe('hazardous')
+    })
+
+    it('isSideEffectAction 与 classifyReadonly 同源（renderer 门控与 main preApproval 一致）', () => {
+      // renderer 的拦截条件用的是 isSideEffectAction——修复必须同时覆盖它，否则单端仍 fail-open
+      expect(isSideEffectAction('bash', 'ls | sh')).toBe(true)
+      expect(isSideEffectAction('bash', 'cd x && ./gradlew build')).toBe(true)
+      expect(isSideEffectAction('bash', 'ls -la | grep x')).toBe(false)
+    })
+  })
+
   // 2026-08-22 #6 真机体验闭环（问题 4——P1 根因链）：只读验证命令误伤——
   // 真机取证：模型目标确认后调 `node -v 2>&1; echo ---npm---; npm -v 2>&1; ...` 验证环境，
   // `;` 链递归检查把含 `node` 字样的只读命令段判 hazardous → sessionGate 拦「方案未确认」
