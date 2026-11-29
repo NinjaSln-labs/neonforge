@@ -17,6 +17,14 @@ export interface CapabilityDescriptor {
   description: string
   /** BC-02 风险分级：none 只读；low 文件操作；high 命令/外部进程 */
   risk: CapabilityRisk
+  /**
+   * 2026-11-30 审计修复（D9）：参数契约（MCP `inputSchema` 原样保存）。
+   * 原实现从 MCP 读到 inputSchema 后在注册时丢弃——spec「能力描述不符」Scenario
+   * （调用参数超出已声明能力 → 拒绝）因此**永远无法成立**：没有声明可对。
+   * 只有 MCP 能力带它（内置扩展的契约写在各 tool 的 schema 里）；undefined = 未声明，
+   * 此时不做参数校验，但也不假装校验过。
+   */
+  inputSchema?: Record<string, unknown>
 }
 
 export interface ExtensionInput {
@@ -67,14 +75,23 @@ function normalizeCapabilities(input: CapabilityDescriptor[] = []): CapabilityDe
       name: requireText(cap.name, 'capability.name'),
       description: String(cap.description ?? ''),
       risk: cap.risk,
+      // 2026-11-30（D9）：参数契约随能力描述保留（原实现归一化时丢掉，校验无从谈起）
+      ...(cap.inputSchema ? { inputSchema: cap.inputSchema } : {}),
     }
   })
 }
 
-/** 能力集合指纹：同一 id/risk 集合稳定；名称/描述变化不影响授权范围。 */
+/** 能力集合指纹：同一 id/risk 集合稳定；名称/描述变化不影响授权范围。
+ *  2026-11-30（D9）：参数契约变化**属于**授权范围变化——扩展悄悄放宽声明参数
+ *  （或收窄）必须让用户重新看一眼，因此 inputSchema 参与指纹。
+ *  未声明 schema 时指纹保持原形态（`id:risk`）——不制造无意义的格式变更。 */
 export function computeCapabilityDigest(capabilities: readonly CapabilityDescriptor[]): string {
   return capabilities
-    .map((cap) => `${cap.id}:${cap.risk}`)
+    .map((cap) =>
+      cap.inputSchema
+        ? `${cap.id}:${cap.risk}:${JSON.stringify(cap.inputSchema)}`
+        : `${cap.id}:${cap.risk}`,
+    )
     .sort()
     .join('|')
 }
@@ -154,6 +171,41 @@ export function updateCapabilities(
 export function grantTrust(state: ExtensionState, at: string): ExtensionState {
   if (state.kind === 'builtin' || state.trust === 'builtin') return state
   return { ...state, trust: 'user-authorized', authorizedAt: at, updatedAt: at }
+}
+
+/**
+ * 2026-11-30 审计修复（D9）：能力描述 vs 实际调用参数的契约校验（spec「能力描述不符」）。
+ *
+ * 只校验 JSON Schema 里**能确定性判定**的部分：顶层 type / required / properties 白名单。
+ * 这不是通用 JSON Schema 校验器——深层嵌套、oneOf、格式约束都不看。返回 null 表示通过或
+ * 无法判定（未声明 schema = 不假装校验过）。
+ *
+ * 为什么要做：外部扩展的 inputSchema 之前根本没被保存，调用方可以随意塞参数，
+ * 「超出已声明能力就拒绝」这句话在生产里从未生效。
+ */
+export function checkCapabilityArgs(
+  capability: CapabilityDescriptor,
+  args: Record<string, unknown>,
+): string | null {
+  const schema = capability.inputSchema
+  if (!schema) return null
+  const type = schema.type
+  if (typeof type === 'string' && type !== 'object') {
+    return `能力 ${capability.id} 声明参数类型为 ${type}，实际传入对象`
+  }
+  const required = schema.required
+  if (Array.isArray(required)) {
+    const missing = required.filter((k) => typeof k === 'string' && !(k in args))
+    if (missing.length > 0) return `能力 ${capability.id} 缺少必填参数：${missing.join('、')}`
+  }
+  // additionalProperties 显式为 false 时才拒绝未声明字段（默认允许——JSON Schema 语义）
+  const props = schema.properties
+  if (schema.additionalProperties === false && props && typeof props === 'object') {
+    const declared = new Set(Object.keys(props as Record<string, unknown>))
+    const extra = Object.keys(args).filter((k) => !declared.has(k))
+    if (extra.length > 0) return `能力 ${capability.id} 不接受参数：${extra.join('、')}`
+  }
+  return null
 }
 
 /**
