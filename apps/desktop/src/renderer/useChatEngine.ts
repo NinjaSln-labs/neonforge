@@ -48,6 +48,9 @@ export interface ChatEngineDeps {
   onGoalConfirmed?: (title: string) => void
   /** P1-3-4：方案确认的渲染镜像（MainWorkspace.handlePlanConfirmed——卡路径同样只在组件层） */
   onPlanConfirmed?: () => void
+  /** 2026-11-30：本回合收口（失败/成功）——队列点「开始」跑的任务据此把队列条目收口。
+   *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
+  onTurnSettled?: (failed: boolean) => void
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
   pendingSendRef: RefObject<string[]>
   prevReadFilesRef: RefObject<Set<string>>
@@ -65,6 +68,9 @@ export interface ChatEngineDeps {
     }) => Promise<void>
   >
   sessionId: string
+  /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1）。
+   *  可选：运行中切换任务时由面板 ref 提供最新值。 */
+  taskIdRef?: RefObject<string | null>
   sessionRef: RefObject<number>
   setInput: (v: string) => void
   setMessages: Dispatch<SetStateAction<Msg[]>>
@@ -113,6 +119,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     onActionPromiseHint,
     onGoalConfirmed,
     onPlanConfirmed,
+    onTurnSettled,
     onUserMessage,
     onWorkingChange,
     pendingSendRef,
@@ -123,6 +130,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     rootPath,
     sendRef,
     sessionId,
+    taskIdRef,
     sessionRef,
     setInput,
     setMessages,
@@ -144,6 +152,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     sig: '',
     count: 0,
   })
+  // 2026-11-30 审计修复：本回合是否失败——队列点「开始」跑的任务要在收口时报给队列，
+  // 否则失败的任务永远停在 running（UI 的「失败」标签写不出来，还占着并发位）。
+  const turnFailedRef = useRef(false)
   // 2026-08-04 修复（用户「游戏成的3是D」错位）：流式链互斥——一次只跑一条链（send/advanceChat/授权续聊），其他链排队；
   // 原并发流（approveToolCall 续聊 + pendingAdvance 补发）chunk 交错写入同一消息 → 文本字符级错位
   const chainLockRef = useRef<Promise<void>>(Promise.resolve())
@@ -531,6 +542,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         forceTool,
         progressMode: decision.mode,
         sessionId,
+        ...(taskIdRef?.current ? { taskId: taskIdRef.current } : {}),
         messages: [
           ...(loopGuardSuffix
             ? [{ ...sysHint, content: sysHint.content + loopGuardSuffix }]
@@ -633,6 +645,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   }) => {
     const fromBox = opts?.text === undefined
     const fromQueue = Boolean(opts?.queued)
+    if (!opts?.queued) turnFailedRef.current = false // 新回合开始；排队消息的回合在 flush 里重置
     const text = (fromBox ? inputRef.current : opts.text!).trim()
     if (!text) return
     const silent = Boolean(opts?.silent) || isSystemNudgeText(text)
@@ -866,6 +879,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         workingRef.current = false
         setWorking(false)
         onWorkingChange?.(false)
+        onTurnSettled?.(turnFailedRef.current)
         // 2026-08-07 无阶段修复（输入≠打断）：当前轮（流式+工具链）完成 → 排队消息自动衔接发送
         flushPendingSend()
       }
@@ -884,6 +898,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // working 释放点已移到 maybeContinue（0e12ea6）→ finishError 不释放 → working 卡 true → 状态栏「搭档处理中」→ 卡住；此处统一释放
     // 2026-08-07 T1 根因补强：ipc 返回结构化 errorType 优先（gateway 源头分类）——classifyChatError 仅兜底（字面量/未知格式）
     const errorType = errorTypeHint ?? classifyChatError(err)
+    // P1：错误 → 本回合失败（用户主动取消不算；取消不是任务失败）
+    if (errorType !== 'cancelled') turnFailedRef.current = true
     tlog('conversation.error', { errorType, message: err }, 'system') // 2026-08-08 错误打点（错误链路可追溯）
     // 2026-11-29 审计修复（P1-3-14）：原实现无条件用错误文案**整体覆写** content——
     // 已经流式推送给用户的那半截回答被抹掉。用户看到的是「刚才出错了」，而不是

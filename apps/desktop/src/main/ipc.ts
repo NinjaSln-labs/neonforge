@@ -343,6 +343,8 @@ export function registerIpc(): void {
           reasoning_content?: string
         }>
         sessionId?: string
+        /** 2026-11-30 审计修复：任务标识——spec usage-cost R1「关联到任务」，此前从不传（taskId 恒空） */
+        taskId?: string
       },
     ) => {
       // P1-04：入口契约校验（renderer/preload/main 漂移或非法载荷 → 明确失败，不进入下游）
@@ -421,6 +423,7 @@ export function registerIpc(): void {
                 cacheHitTokens: u?.cacheHitTokens ?? null,
                 cacheMissTokens: u?.cacheMissTokens ?? null,
                 sessionId: opts.sessionId,
+                ...(opts.taskId ? { taskId: opts.taskId } : {}),
                 ...(usageUnknown ? { usageUnknown: true } : {}),
               },
               getPriceStore().load(),
@@ -482,12 +485,17 @@ export function registerIpc(): void {
   })
 
   // BC-12 用量与成本：查询汇总 / 脱敏导出 / 预算
-  ipcMain.handle('usage:summary', (_e, sessionId?: string) => {
+  ipcMain.handle('usage:summary', (_e, sessionId?: string, taskId?: string) => {
     if (sessionId !== undefined) {
       const valid = validateIpc(sessionId, IPC_SCHEMAS.sessionId)
       if (!valid.ok) throw new Error(`参数校验失败（usage:summary）：${valid.error}`)
     }
-    return getUsageStore().summary(sessionId)
+    if (taskId !== undefined) {
+      const valid = validateIpc(taskId, IPC_SCHEMAS.sessionId)
+      if (!valid.ok) throw new Error(`参数校验失败（usage:summary taskId）：${valid.error}`)
+    }
+    // 2026-11-30 审计修复：spec RT3「按会话/任务/项目/周期汇总」——此前只能按会话。
+    return getUsageStore().summary(sessionId, taskId)
   })
   ipcMain.handle('usage:export', () => getUsageStore().exportCsv())
   const budgetSnapshot = () => {
@@ -639,6 +647,33 @@ export function registerIpc(): void {
       ? queueSafe(() => getTaskQueueStore().complete(opts.sessionId, opts.entryId))
       : queueInvalid(valid.error)
   })
+  // 2026-11-30 审计修复：任务收口原来只有「完成」这一个方向——UI 有「失败」标签，
+  // 生产路径却永远写不出来（领域 failTask 闲置）。回合失败/取消时队列卡在 running 会一直
+  // 被当成「进行中」占用并发位。outcome 由 renderer 按回合结果决定。
+  ipcMain.handle(
+    'queue:finish',
+    (
+      _e,
+      opts: {
+        sessionId: string
+        entryId: string
+        outcome: 'completed' | 'failed'
+        reason?: string
+      },
+    ) => {
+      const valid = validateIpc(opts, IPC_SCHEMAS.queueFinish)
+      return valid.ok
+        ? queueSafe(() =>
+            getTaskQueueStore().finish(
+              opts.sessionId,
+              opts.entryId,
+              opts.outcome,
+              opts.reason ?? '',
+            ),
+          )
+        : queueInvalid(valid.error)
+    },
+  )
   ipcMain.handle('queue:cancel', (_e, opts: { sessionId: string; entryId: string }) => {
     const valid = validateIpc(opts, IPC_SCHEMAS.queueEntry)
     return valid.ok

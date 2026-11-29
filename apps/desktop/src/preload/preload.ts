@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('neonforge', {
       forceTool?: boolean
       progressMode?: 'auto' | 'require-action' | 'require-advance'
       sessionId?: string
+      taskId?: string
       messages: Array<{
         role: string
         content: string | null
@@ -131,7 +132,8 @@ contextBridge.exposeInMainWorld('neonforge', {
     cancelStream: () => ipcRenderer.invoke('gateway:cancel-stream'),
   },
   usage: {
-    summary: (sessionId?: string) => ipcRenderer.invoke('usage:summary', sessionId),
+    summary: (sessionId?: string, taskId?: string) =>
+      ipcRenderer.invoke('usage:summary', sessionId, taskId),
     export: () =>
       ipcRenderer.invoke('usage:export') as Promise<{
         ok: boolean
@@ -239,7 +241,15 @@ contextBridge.exposeInMainWorld('neonforge', {
       ipcRenderer.invoke('queue:pause', { sessionId, entryId }),
     complete: (sessionId: string, entryId: string) =>
       ipcRenderer.invoke('queue:complete', { sessionId, entryId }),
-    // 2026-11-28 审计（D-1）：删 queue.fail / queue.clear——无 UI 语义（cancel 已覆盖用户撤销）。
+    // 2026-11-30 审计修复：finish = 完成/失败二选一。原来只有 complete，回合失败时队列卡在
+    // running（UI 有「失败」标签却永远写不出来，且占用并发位）。
+    finish: (
+      sessionId: string,
+      entryId: string,
+      outcome: 'completed' | 'failed',
+      reason?: string,
+    ) => ipcRenderer.invoke('queue:finish', { sessionId, entryId, outcome, reason }),
+    // 2026-11-28 审计（D-1）：删 queue.clear——无 UI 语义（cancel 已覆盖用户撤销）。
     cancel: (sessionId: string, entryId: string) =>
       ipcRenderer.invoke('queue:cancel', { sessionId, entryId }),
     reorder: (sessionId: string, entryId: string, position: number) =>

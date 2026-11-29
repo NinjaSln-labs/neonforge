@@ -112,6 +112,8 @@ export default function ConversationPanel({
   onUserMessage,
   onGoalConfirmed,
   onPlanConfirmed,
+  onTurnSettled,
+  taskId,
   onGoalRejected,
   onPlanRejected,
   onTaskStateRestored,
@@ -141,6 +143,10 @@ export default function ConversationPanel({
   // 2026-08-04：目标确认回写——模型输出【目标确认：xxx】→ 上报 MainWorkspace（更新台账标题/快照 + 项目 README）
   // 2026-08-07 无阶段重构 S4：onRequirementConfirmed → onGoalConfirmed / requirementConfirmed → goalConfirmed + planConfirmed
   onGoalConfirmed?: (title: string) => void
+  /** 2026-11-30：本回合收口（成功/失败）——队列任务据此收口（见 MainWorkspace.handleTurnSettled） */
+  onTurnSettled?: (failed: boolean) => void
+  /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1 此前 taskId 恒空） */
+  taskId?: string | null
   onPlanConfirmed?: () => void // 2026-08-07 执行确认卡【确认执行】→ MainWorkspace setExecutionConfirmed（结构化确认——替代确认词）
   // 2026-08-15 D1：拒绝路径对称回调（MainWorkspace 渲染镜像回退——修复「拒绝被 effect 反转」双权威缺陷）
   onGoalRejected?: () => void
@@ -247,6 +253,8 @@ export default function ConversationPanel({
   const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
   // P1-3-4（2026-11-30）：文本确认 → 卡按钮同源回调（props 只能在 hook 之后读取——ref 迟绑定）
   const onGoalConfirmedRef = useRef<((title: string) => void) | undefined>(onGoalConfirmed)
+  const onTurnSettledRef = useRef<((failed: boolean) => void) | undefined>(onTurnSettled)
+  const taskIdRef = useRef<string | null>(taskId ?? null)
   const onPlanConfirmedRef = useRef<(() => void) | undefined>(onPlanConfirmed)
   // 2026-11-29（P1-3-2）：已处理的 stopRequest 计数（避免重复触发）
   const stopSeenRef = useRef(0)
@@ -553,6 +561,8 @@ export default function ConversationPanel({
       // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
       onGoalConfirmed: (title) => onGoalConfirmedRef.current?.(title),
       onPlanConfirmed: () => onPlanConfirmedRef.current?.(),
+      onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
+      taskIdRef,
       pendingSendRef,
       prevReadFilesRef,
       recentFilesExternal,
@@ -581,6 +591,8 @@ export default function ConversationPanel({
   // P1-3-4：文本确认路径要复用卡按钮的组件层回调（props 在 hook 调用之后才可用——ref 迟绑定）
   onGoalConfirmedRef.current = onGoalConfirmed
   onPlanConfirmedRef.current = onPlanConfirmed
+  onTurnSettledRef.current = onTurnSettled
+  taskIdRef.current = taskId ?? null
 
   const addTrust = (args: Record<string, unknown>): void => {
     // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点「允许并记住」→ trustPath('') fallback rootPath → 整个项目根被信任 → 后续所有 bash 绕过授权！

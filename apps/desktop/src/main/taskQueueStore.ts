@@ -14,6 +14,7 @@ import {
   resumeTask,
   pauseTask,
   completeTask,
+  failTask,
   cancelTask,
   reorderTask,
   recoverInterruptedTasks,
@@ -201,8 +202,35 @@ export class TaskQueueStore {
     )
   }
 
-  // 2026-11-28 审计（D-1）：删 fail / clear——对应 IPC 通道无 UI 消费方；
-  // 领域函数 failTask 保留（taskQueue 领域语义不变，供未来接线）。
+  // 2026-11-28 审计（D-1）：删 clear——对应 IPC 通道无 UI 消费方。
+  // 2026-11-30 审计修复：fail 回来接线（原「领域函数 failTask 保留，供未来接线」——
+  // 但 UI 的状态标签里就有「失败」，而生产路径永远写不出这个状态；
+  // 队列事件 queue.entry_completed 也带 outcome 字段，说明领域本就区分两种收口）。
+  fail(sessionId: string, entryId: string, reason: string): TaskQueueState {
+    return this.mutate(
+      sessionId,
+      (state, at) => failTask(state, entryId, reason, at),
+      () => [
+        {
+          session: sessionId,
+          type: 'queue.entry_completed',
+          detail: { entryId, outcome: 'failed', reason },
+        },
+      ],
+    )
+  }
+
+  /** 2026-11-30：任务收口——完成或失败二选一（UI 不再需要知道选哪个通道）。 */
+  finish(
+    sessionId: string,
+    entryId: string,
+    outcome: 'completed' | 'failed',
+    reason = '',
+  ): TaskQueueState {
+    return outcome === 'completed'
+      ? this.complete(sessionId, entryId)
+      : this.fail(sessionId, entryId, reason || '执行失败')
+  }
 
   cancel(sessionId: string, entryId: string): TaskQueueState {
     return this.mutate(

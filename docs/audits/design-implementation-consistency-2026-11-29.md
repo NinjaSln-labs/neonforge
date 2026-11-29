@@ -9,7 +9,12 @@
 
 spec 与实现的裂口不是零散的 bug，而是**三类系统性模式**：
 
-1. **「有领域实现、无生产消费方」**（最高频）——`TimelineLogger.query`、`InvocationDecision.requiresApproval`、`createChangeSet` 的 `pending` 分支、`reviewItem`、`failTask`、`applyChangeSet`、`summarizeUsage` 的 `taskId`。测试全绿，生产不可达。
+1. ~~**「有领域实现、无生产消费方」**（最高频）——`TimelineLogger.query`、`InvocationDecision.requiresApproval`、`createChangeSet` 的 `pending` 分支、`reviewItem`、`failTask`、`applyChangeSet`、`summarizeUsage` 的 `taskId`。测试全绿，生产不可达。~~
+   **2026-11-30 复核处置**：`TimelineLogger.query` → 刻意只写（D6，ADR-019）；`requiresApproval`
+   → 已接（#193 全工具过 `canInvoke`）；`pending`/`reviewItem` → V1.5 Flow 6 接入点（D10）；
+   **`failTask` → 已接线**（#224 `queue:finish`：失败任务不再卡在 running）；
+   `applyChangeSet` → 目标态（一体式语义，D10）；**`summarizeUsage` 的 `taskId` → 已接线**（#224
+   renderer 传 `activeProblem`，台账 `task_id` 不再恒空，可按任务汇总）。
 2. **「UI 显示了系统不知道的事」**——写死的「待审核变更：无」、与真实请求无关的「前缀缓存 87% 命中」、「本轮用量」（实为全会话累计且不刷新）、「已达阈值」（事件无人消费）。
 3. **「安全不变量写成了已完成」**——只读判定 fail-open（P0）、拒绝记忆对文件失效、日志无脱敏、验收门禁只在前端。
 

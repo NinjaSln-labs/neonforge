@@ -45,7 +45,7 @@ function TaskPanel({
 }: {
   sessionId?: string
   refreshKey?: number
-  onStartTask: (title: string) => void
+  onStartTask: (entry: QueueEntry) => void
   /** 2026-11-29（P1-3-2）：取消**运行中**任务时通知上层真正停止生成 */
   onCancelRunning: () => void
   rootPath?: string | null
@@ -157,7 +157,7 @@ function TaskPanel({
     if (!sessionId) return
     void window.neonforge.queue?.start(sessionId, entry.id).then((r) => {
       applyResult(r)
-      if (r?.ok) onStartTask(entry.title)
+      if (r?.ok) onStartTask(entry)
     })
   }
 
@@ -734,9 +734,25 @@ export default function MainWorkspace({
     if (p && p.status === 'closed') setRerunRequest(p.title)
   }
   // BC-11：用户从任务队列点「开始」→ 切回对话并发送该任务标题（走既有 externalRequest 通道）
-  const handleStartQueuedTask = (title: string) => {
+  // 2026-11-30 审计修复：记住是**哪一条**队列任务——本回合收口时要把它标完成/失败。
+  // 原来任务开跑后队列条目永远停在 running（UI 的「失败」标签写不出来，还占着并发位）。
+  const startedQueueEntryRef = useRef<{ sessionId: string; entryId: string } | null>(null)
+  const handleStartQueuedTask = (entry: QueueEntry) => {
+    if (sessionId) startedQueueEntryRef.current = { sessionId, entryId: entry.id }
     setChatTab('chat')
-    setRerunRequest(title)
+    setRerunRequest(entry.title)
+  }
+  const handleTurnSettled = (failed: boolean) => {
+    const started = startedQueueEntryRef.current
+    if (!started) return // 不是从队列开跑的回合（普通对话）——队列无关
+    startedQueueEntryRef.current = null
+    void window.neonforge.queue?.finish?.(
+      started.sessionId,
+      started.entryId,
+      failed ? 'failed' : 'completed',
+      failed ? '执行失败' : undefined,
+    )
+    setQueueRefreshKey((k) => k + 1)
   }
   // BC-11：授权结果 → 仅批准时恢复队列；拒绝保持 blocked（用户可取消/修改后恢复）
   const handleApprovalResolved = (result: 'approved' | 'rejected') => {
@@ -899,6 +915,8 @@ export default function MainWorkspace({
               onUserMessage={handleUserMessage}
               onGoalConfirmed={handleGoalConfirmed}
               onPlanConfirmed={handlePlanConfirmed}
+              onTurnSettled={handleTurnSettled}
+              taskId={activeProblem}
               onGoalRejected={handleGoalRejected}
               onPlanRejected={handleExecutionRejected}
               onTaskStateRestored={handleTaskStateRestored}

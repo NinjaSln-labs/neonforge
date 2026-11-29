@@ -120,8 +120,45 @@ describe('TaskQueueStore（BC-11 持久化）', () => {
       position: 3,
     })
     expect(detailOf('queue.entry_started', 2)).toMatchObject({ entryId: e4.id, taskRef: 'ref-4' })
-    // 2026-11-28 审计（D-1）：fail 已删（无 UI 消费方）——取消语义由 entry_cancelled 覆盖
     expect(detailOf('queue.entry_cancelled', 1)).toMatchObject({ entryId: e4.id })
     expect(detailOf('queue.entry_reordered')).toMatchObject({ entryId: e1.id, position: 2 })
+  })
+})
+
+// 2026-11-30 审计修复：任务收口原来只有「完成」——领域 failTask 闲置，
+// 生产路径永远写不出 UI 的「失败」状态（回合失败后队列条目一直停在 running）。
+describe('TaskQueueStore 收口（finish）', () => {
+  let store: TaskQueueStore
+  beforeEach(() => {
+    rmSync(TMP, { recursive: true, force: true })
+    mkdirSync(TMP, { recursive: true })
+    store = new TaskQueueStore(path.join(TMP, 'queue.json'))
+  })
+  afterEach(() => rmSync(TMP, { recursive: true, force: true }))
+
+  it('failed：状态/原因落盘，事件带 outcome + reason', () => {
+    const e = store.enqueue('s1', '会失败的任务').entries[0]!
+    store.start('s1', e.id)
+    store.finish('s1', e.id, 'failed', '命令退出码 1')
+    const entry = store.list('s1').entries.find((x) => x.id === e.id)
+    expect(entry?.status).toBe('failed')
+    expect(entry?.failReason).toBe('命令退出码 1')
+  })
+
+  it('completed：与既有 complete 同语义（事件 outcome=completed）', () => {
+    const e = store.enqueue('s1', '会成功的任务').entries[0]!
+    store.start('s1', e.id)
+    store.finish('s1', e.id, 'completed')
+    expect(store.list('s1').entries.find((x) => x.id === e.id)?.status).toBe('completed')
+  })
+
+  it('跨实例恢复：失败态持久（不是只在内存里）', () => {
+    const e = store.enqueue('s1', '失败并重启').entries[0]!
+    store.start('s1', e.id)
+    store.finish('s1', e.id, 'failed', 'boom')
+    const again = new TaskQueueStore(path.join(TMP, 'queue.json'))
+    const entry = again.list('s1').entries.find((x) => x.id === e.id)
+    expect(entry?.status).toBe('failed')
+    expect(entry?.failReason).toBe('boom')
   })
 })

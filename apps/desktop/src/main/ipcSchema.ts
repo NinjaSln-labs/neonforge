@@ -156,6 +156,7 @@ export const IPC_SCHEMAS = {
         enum: ['auto', 'require-action', 'require-advance'] as const,
       },
       sessionId: { type: 'string' },
+      taskId: { type: 'string', maxLength: 200 },
       messages: {
         type: 'array',
         maxItems: 500,
@@ -253,6 +254,17 @@ export const IPC_SCHEMAS = {
       entryId: { type: 'string', minLength: 1, maxLength: 200 },
     },
     required: ['sessionId', 'entryId'],
+  },
+  // 2026-11-30：任务收口（完成/失败）——reason 可选（失败时由 renderer 给一句原因）
+  queueFinish: {
+    type: 'object',
+    properties: {
+      sessionId: { type: 'string', minLength: 1, maxLength: 200 },
+      entryId: { type: 'string', minLength: 1, maxLength: 200 },
+      outcome: { type: 'string', enum: ['completed', 'failed'] },
+      reason: { type: 'string', maxLength: 2000 },
+    },
+    required: ['sessionId', 'entryId', 'outcome'],
   },
   queueEntryReason: {
     type: 'object',
