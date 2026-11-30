@@ -287,6 +287,8 @@ export default function ConversationPanel({
     setPending: setPendingState,
     clearPendingSilently,
     resetRejectStreak,
+    // 2026-11-30 P1-1：同一会话再次进入 resolution 前重新打开确认位
+    reopenResolution,
     setFilesApproved,
     restorePlanned,
     restoreTaskState,
@@ -478,6 +480,7 @@ export default function ConversationPanel({
     onActionPromiseHint,
     pendingSendRef,
     rootPath,
+    reopenResolution,
     sendRef,
     sessionId,
     sessionRef,
