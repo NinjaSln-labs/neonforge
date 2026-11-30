@@ -74,28 +74,44 @@ class LspConnection {
       console.log('[lsp] stderr:', String(d).slice(0, 300)),
     )
     this.proc.on('exit', () => {
+      // 2026-11-30 全量审计 P1-17：进程退出后**清掉引用**。
+      // 原实现只 rejectAll：isRunning() 永远返回 true（proc 仍非空），每次查询都等满
+      // 15s 超时才失败，且不会再重连——LSP 崩溃后整类工具静默失效。
+      this.proc = null
       this.rejectAll(new Error('LSP 进程退出'))
     })
 
-    await this.request('initialize', {
-      processId: process.pid,
-      rootUri: pathToUri(projectPath),
-      capabilities: {
-        textDocument: {
-          hover: { contentFormat: ['plaintext'] },
-          definition: {},
-          references: {},
-          documentSymbol: {},
-          diagnostic: {},
-        },
-      },
-    })
-    this.notify('initialized', {})
-    this.notify('workspace/didChangeConfiguration', {
-      settings: { typescript: {}, javascript: {} },
-    })
+    await this.initialize(projectPath)
   }
 
+  // 2026-11-30 全量审计 P1-17：初始化阶段失败（spawn 后请求超时/服务器报错/进程提前退出）
+  // 必须**杀掉并清空进程**。原实现让异常直接上抛，`this.proc` 仍指向一个活着的
+  // typescript-language-server —— connect() 失败后 conn 被丢弃，进程无人回收，
+  // 每打开一次项目就泄漏一个语言服务器（测量：失败一次泄漏 1 个 node 进程）。
+  private async initialize(projectPath: string): Promise<void> {
+    try {
+      await this.request('initialize', {
+        processId: process.pid,
+        rootUri: pathToUri(projectPath),
+        capabilities: {
+          textDocument: {
+            hover: { contentFormat: ['plaintext'] },
+            definition: {},
+            references: {},
+            documentSymbol: {},
+            diagnostic: {},
+          },
+        },
+      })
+      this.notify('initialized', {})
+      this.notify('workspace/didChangeConfiguration', {
+        settings: { typescript: {}, javascript: {} },
+      })
+    } catch (e) {
+      this.stop()
+      throw e
+    }
+  }
   async request(method: string, params: unknown, timeoutMs = 15000): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
