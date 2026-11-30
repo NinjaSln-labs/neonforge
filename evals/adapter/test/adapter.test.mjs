@@ -182,7 +182,7 @@ test('createServer 对首次连接重置重试一次', async () => {
     )
   })
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  const upstreamPort = (upstream.address()).port
+  const upstreamPort = upstream.address().port
 
   const adapter = createServer(
     resolveConfig({
@@ -192,7 +192,7 @@ test('createServer 对首次连接重置重试一次', async () => {
     }),
   )
   await new Promise((resolve) => adapter.listen(0, '127.0.0.1', resolve))
-  const adapterPort = (adapter.address()).port
+  const adapterPort = adapter.address().port
 
   try {
     const response = await fetch(`http://127.0.0.1:${adapterPort}/v1/chat/completions`, {
@@ -222,7 +222,7 @@ test('createServer 用 headersTimeout 覆盖 undici 默认 300 秒', { timeout: 
     req.resume()
   })
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  const upstreamPort = (upstream.address()).port
+  const upstreamPort = upstream.address().port
 
   const adapter = createServer(
     resolveConfig({
@@ -233,7 +233,7 @@ test('createServer 用 headersTimeout 覆盖 undici 默认 300 秒', { timeout: 
     }),
   )
   await new Promise((resolve) => adapter.listen(0, '127.0.0.1', resolve))
-  const adapterPort = (adapter.address()).port
+  const adapterPort = adapter.address().port
 
   try {
     const started = Date.now()
