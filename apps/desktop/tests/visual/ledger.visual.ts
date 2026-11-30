@@ -12,7 +12,7 @@ const problemsDemo = {
     {
       id: 'p2',
       title: '做一个能发给朋友的旅行手册网页',
-      status: 'awaiting-plan',
+      status: 'executing',
       updatedAt: '11:05',
     },
     {
@@ -24,7 +24,7 @@ const problemsDemo = {
     {
       id: 'p4',
       title: '网站打不开了，帮我看看',
-      status: 'failed-recoverable',
+      status: 'closed',
       updatedAt: '11:30',
     },
   ],
