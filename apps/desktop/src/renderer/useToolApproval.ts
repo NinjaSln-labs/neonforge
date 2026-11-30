@@ -230,14 +230,30 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
       'system',
     )
     onApprovalResolved?.('rejected')
-    setMessages((prev) => {
-      const last = prev[prev.length - 1]
-      if (!last || last.role !== 'assistant') return prev
-      const updated = (last.toolCalls ?? []).map((c, i) =>
-        i === idx ? { ...c, status: 'error' as const, result: '已拒绝授权——未执行' } : c,
+    if (tc) {
+      // 2026-11-30 全量审计 P1-22：拒绝必须走**与批准相同的定位逻辑**。
+      //
+      // 原实现只 patch「最后一条 assistant 消息」里的第 idx 个 toolCall。用户拒绝的是
+      // 历史消息上的一张旧卡时（新回合已追加了别的内容），最后一条消息里根本没有它——
+      // 卡永远停在 need-approval，而对账 effect 立刻把 pending 置回 → 模型所有工具被
+      // pendingBlocked 拦死，软死锁。批准路径早就改成按稳定 id 全局定位（patchToolCall），
+      // 拒绝路径没有。
+      patchToolCall(
+        idx,
+        (c) => ({ ...c, status: 'error' as const, result: '已拒绝授权——未执行' }),
+        tc,
       )
-      return [...prev.slice(0, -1), { ...last, toolCalls: updated }]
-    })
+    } else {
+      // 兜底：拿不到具体调用时保持旧行为（至少把最后一条上的卡关掉）
+      setMessages((prev) => {
+        const last = prev[prev.length - 1]
+        if (!last || last.role !== 'assistant') return prev
+        const updated = (last.toolCalls ?? []).map((c, i) =>
+          i === idx ? { ...c, status: 'error' as const, result: '已拒绝授权——未执行' } : c,
+        )
+        return [...prev.slice(0, -1), { ...last, toolCalls: updated }]
+      })
+    }
   }
 
   // 允许并记住（本次任务内此文件 write/edit 自动）——授权疲劳核心解法

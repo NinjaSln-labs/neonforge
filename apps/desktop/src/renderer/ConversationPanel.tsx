@@ -334,6 +334,9 @@ export default function ConversationPanel({
     // 等会话恢复完成：首渲染 messages 还是空数组，若此时按快照 pending 对账会先清掉 approval 再经
     // transition 重建（派生 pending_set/decision.requested 假事件）。恢复后 messages 与任务态一致再对账。
     if (!sessionReady) return
+    // 2026-11-30 全量审计 P1-21：扫全部消息（既有语义）——批准/授权卡无论挂在哪条历史消息上，
+    // 都是用户可处理的待决策事实。真正要防的是「pending 已被更新的决策点占用时旧卡仍可点」，
+    // 那由渲染条件负责（见下方 need-approval / file-approval 分支），不在这里丢弃。
     const hasApproval =
       messages.some((m) =>
         m.toolCalls?.some((c) => c.status === 'need-approval' || c.status === 'file-approval'),
@@ -1124,104 +1127,118 @@ export default function ConversationPanel({
                       )}
                       {/* 2026-08-04 规划级授权（用户「一次性要授权」）：计划文件清单卡——模型动手前列出全部文件 → 一次批准整批（后续 write/edit 自动放行） */}
                       {/* 2026-08-14 用户实测：授权卡与确认卡互斥——目标未确认时不渲染（副作用工具已被 canExecute 拦截不执行；渲染保险防残留） */}
-                      {goalConfirmed && tc.status === 'file-approval' && (
-                        <>
-                          <span className="nf-toolcall__approve-hint">
-                            本次任务计划修改 {((tc.args.files ?? []) as unknown[]).length}{' '}
-                            个文件——批准后自动放行，不再逐个问
-                          </span>
-                          {typeof tc.args.summary === 'string' && (
-                            <span className="nf-toolcall__note">{tc.args.summary}</span>
-                          )}
-                          <div className="nf-plan__files">
-                            {(
-                              (tc.args.files ?? []) as Array<{ path?: string; reason?: string }>
-                            ).map((f, fi) => (
-                              <div key={fi} className="nf-plan__file">
-                                <span className="nf-plan__path">{f.path ?? ''}</span>
-                                <span className="nf-plan__reason">{f.reason ?? ''}</span>
-                              </div>
-                            ))}
-                          </div>
-                          <div className="nf-toolcall__actions">
-                            <button
-                              type="button"
-                              className="nf-toolcall__approve"
-                              onClick={() => approvePlan(i, tc)}
-                            >
-                              批准这批文件
-                            </button>
-                            <button
-                              type="button"
-                              className="nf-toolcall__reject"
-                              onClick={() => rejectToolCall(m.toolCalls ?? [], i)}
-                            >
-                              拒绝
-                            </button>
-                          </div>
-                        </>
-                      )}
-                      {goalConfirmed && tc.status === 'need-approval' && (
-                        <>
-                          {/* 2026-08-04 体验修复：醒目标题——用户不知道「先写文件」后要批准（等授权无提示的根因） */}
-                          <span className="nf-toolcall__approve-hint">
-                            需要你批准——点「允许执行」继续
-                          </span>
-                          <span className="nf-toolcall__hint">{hint.level}</span>
-                          {hint.impact && (
-                            <span className="nf-toolcall__impact">→ {hint.impact}</span>
-                          )}
-                          {hint.note && <span className="nf-toolcall__note">{hint.note}</span>}
-                          {/* 2026-08-04 授权架构重构（用户授权疲劳→机械批准）：授权卡展示改动内容——用户看清再批（恢复授权意义） */}
-                          {tc.name === 'write' && typeof tc.args.content === 'string' && (
-                            <pre className="nf-toolcall__preview" dir="ltr">
-                              {'将写入：' + String(tc.args.path ?? '') + '\n'}
-                              {tc.args.content.slice(0, 300)}
-                              {tc.args.content.length > 300 ? '…' : ''}
-                            </pre>
-                          )}
-                          {/* #6 真机 2026-08-30（P2-7）：原读 filePath/oldText/newText——edit 实际参数是
-                              path/old/new → diff 渲染全空（用户闭眼批——审批卡意义失效） */}
-                          {tc.name === 'edit' && (
-                            <pre className="nf-toolcall__preview" dir="ltr">
-                              {'将修改 ' +
-                                String(tc.args.path ?? tc.args.filePath ?? '') +
-                                '\n- ' +
-                                String(tc.args.old ?? tc.args.oldText ?? '').slice(0, 200) +
-                                '\n+ ' +
-                                String(tc.args.new ?? tc.args.newText ?? '').slice(0, 200)}
-                            </pre>
-                          )}
-                          <div className="nf-toolcall__actions">
-                            <button
-                              type="button"
-                              className="nf-toolcall__approve"
-                              onClick={() => approveToolCall(i, tc)}
-                            >
-                              允许执行
-                            </button>
-                            {/* 2026-08-04 授权架构 v4：允许并记住（本次任务内此文件自动）——授权疲劳核心解法
-                              // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点允许并记住 → trustPath('')=rootPath → 后续所有 bash 绕过授权！
-                              // bash 高危永远单独确认（授权原则）——不显示「允许并记住」 */}
-                            {tc.name !== 'bash' && (
+                      {/* 2026-11-30 全量审计 P1-21：与下方授权卡同源——其它决策点待定时不渲染（见该处注释） */}
+                      {goalConfirmed &&
+                        tc.status === 'file-approval' &&
+                        (stateRef.current.pending === 'none' ||
+                          stateRef.current.pending === 'approval') && (
+                          <>
+                            <span className="nf-toolcall__approve-hint">
+                              本次任务计划修改 {((tc.args.files ?? []) as unknown[]).length}{' '}
+                              个文件——批准后自动放行，不再逐个问
+                            </span>
+                            {typeof tc.args.summary === 'string' && (
+                              <span className="nf-toolcall__note">{tc.args.summary}</span>
+                            )}
+                            <div className="nf-plan__files">
+                              {(
+                                (tc.args.files ?? []) as Array<{ path?: string; reason?: string }>
+                              ).map((f, fi) => (
+                                <div key={fi} className="nf-plan__file">
+                                  <span className="nf-plan__path">{f.path ?? ''}</span>
+                                  <span className="nf-plan__reason">{f.reason ?? ''}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="nf-toolcall__actions">
                               <button
                                 type="button"
-                                className="nf-toolcall__remember"
-                                onClick={() => rememberAndApprove(m.toolCalls ?? [], i, tc)}
+                                className="nf-toolcall__approve"
+                                onClick={() => approvePlan(i, tc)}
                               >
-                                允许并记住
+                                批准这批文件
                               </button>
+                              <button
+                                type="button"
+                                className="nf-toolcall__reject"
+                                onClick={() => rejectToolCall(m.toolCalls ?? [], i)}
+                              >
+                                拒绝
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      {/* 2026-11-30 全量审计 P1-21：**有其它决策点待定时不渲染授权卡**。
+                          原条件只看 goalConfirmed：方案卡 pending（planConfirmed=false）期间，
+                          历史消息上残留的 write 授权卡仍可点——approveToolCall 直接
+                          tools.execute(..., {approved:true})，而 main 的授权门只在 !approved 时生效，
+                          于是写入在「方案尚未确认」的状态下执行了（绕过 pending 门）。
+                          现在：pending 必须是 'none' 或 'approval'（后者=这张卡本身就是当前决策点）。
+                          决策点由领域层派生（deriveDecisionPoint），这里只做一致性过滤。 */}
+                      {goalConfirmed &&
+                        tc.status === 'need-approval' &&
+                        (stateRef.current.pending === 'none' ||
+                          stateRef.current.pending === 'approval') && (
+                          <>
+                            {/* 2026-08-04 体验修复：醒目标题——用户不知道「先写文件」后要批准（等授权无提示的根因） */}
+                            <span className="nf-toolcall__approve-hint">
+                              需要你批准——点「允许执行」继续
+                            </span>
+                            <span className="nf-toolcall__hint">{hint.level}</span>
+                            {hint.impact && (
+                              <span className="nf-toolcall__impact">→ {hint.impact}</span>
                             )}
-                            <button
-                              type="button"
-                              className="nf-toolcall__reject"
-                              onClick={() => rejectToolCall(m.toolCalls ?? [], i)}
-                            >
-                              拒绝
-                            </button>
-                          </div>
-                        </>
-                      )}
+                            {hint.note && <span className="nf-toolcall__note">{hint.note}</span>}
+                            {/* 2026-08-04 授权架构重构（用户授权疲劳→机械批准）：授权卡展示改动内容——用户看清再批（恢复授权意义） */}
+                            {tc.name === 'write' && typeof tc.args.content === 'string' && (
+                              <pre className="nf-toolcall__preview" dir="ltr">
+                                {'将写入：' + String(tc.args.path ?? '') + '\n'}
+                                {tc.args.content.slice(0, 300)}
+                                {tc.args.content.length > 300 ? '…' : ''}
+                              </pre>
+                            )}
+                            {/* #6 真机 2026-08-30（P2-7）：原读 filePath/oldText/newText——edit 实际参数是
+                              path/old/new → diff 渲染全空（用户闭眼批——审批卡意义失效） */}
+                            {tc.name === 'edit' && (
+                              <pre className="nf-toolcall__preview" dir="ltr">
+                                {'将修改 ' +
+                                  String(tc.args.path ?? tc.args.filePath ?? '') +
+                                  '\n- ' +
+                                  String(tc.args.old ?? tc.args.oldText ?? '').slice(0, 200) +
+                                  '\n+ ' +
+                                  String(tc.args.new ?? tc.args.newText ?? '').slice(0, 200)}
+                              </pre>
+                            )}
+                            <div className="nf-toolcall__actions">
+                              <button
+                                type="button"
+                                className="nf-toolcall__approve"
+                                onClick={() => approveToolCall(i, tc)}
+                              >
+                                允许执行
+                              </button>
+                              {/* 2026-08-04 授权架构 v4：允许并记住（本次任务内此文件自动）——授权疲劳核心解法
+                              // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点允许并记住 → trustPath('')=rootPath → 后续所有 bash 绕过授权！
+                              // bash 高危永远单独确认（授权原则）——不显示「允许并记住」 */}
+                              {tc.name !== 'bash' && (
+                                <button
+                                  type="button"
+                                  className="nf-toolcall__remember"
+                                  onClick={() => rememberAndApprove(m.toolCalls ?? [], i, tc)}
+                                >
+                                  允许并记住
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="nf-toolcall__reject"
+                                onClick={() => rejectToolCall(m.toolCalls ?? [], i)}
+                              >
+                                拒绝
+                              </button>
+                            </div>
+                          </>
+                        )}
                       {tc.status === 'pending' && (
                         <button
                           type="button"

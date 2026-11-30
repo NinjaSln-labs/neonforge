@@ -758,7 +758,14 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     if (!silent) {
       // ADR-014：结构化澄清回答不是「用文字确认/拒绝待决策点」——跳过 pending 文本分流，
       // 否则待决策点会被误判为 reject（用户只是在回答假设核对卡）
-      if (!opts?.clarification) {
+      //
+      // 2026-11-30 全量审计 P1-21：**卡按钮发出的固定文案同样跳过**（opts.fromCard）。
+      // 它是用户对**上一张**卡的回答，不是对「此刻」待决策点的新输入。
+      // 原实现按 pending 当前值分流：用户点「确认执行」→ send('确认，按方案执行') 在 50ms 后
+      // 到达，若这期间模型已推来新方案（pending=plan），isConfirmIntent 不匹配该文案的
+      // 目标决策点 → 走隐式拒绝 → 用户亲手点的「确认」把刚到的方案卡拒掉，
+      // 且 pending 落回 none，历史授权卡重新可点（正是 P1-21 要防的绕过路径）。
+      if (!opts?.clarification && !opts?.fromCard) {
         // S7（A0 审校 P1-5 + C2 完善——e2e-0to1 场景 B 暴露）：pending 期用户文本分流——
         // 确认语义（isConfirmIntent——「行/按这个方案」）→ 自动确认当前决策点（等价点按钮——确认卡时代
         // 遗漏文本确认——真实用户打字确认）；新意图文本 → 隐式拒绝（C2——reason.direction + text——
