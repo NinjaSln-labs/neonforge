@@ -24,12 +24,29 @@ const KEY_ROTATION_DAYS = 90
 
 export type ApiKeySource = 'env' | 'file' | 'encrypted' | 'plaintext' | 'none'
 
+/** 2026-12-01 全量审计 D-18：加密后端的质量分级。
+ *  Linux 上 Electron 的 safeStorage 在无密钥环的桌面会话里会回退到 `basic_text`——
+ *  用**硬编码密钥**加密，等同混淆而非保护；把它标成「系统安全存储」是对用户的安全承诺失实。
+ *  `os_keychain`（macOS Keychain / Windows DPAPI / Linux 真实密钥环）才是名副其实的安全存储。 */
+export type KeyStorageQuality = 'os_keychain' | 'obfuscated' | 'plaintext' | 'none'
+
+/** 后端质量——只在 source='encrypted' 时有意义；其他来源按语义直给。 */
+export function storageQuality(source: ApiKeySource, backend?: string): KeyStorageQuality {
+  if (source === 'encrypted') return backend === 'basic_text' ? 'obfuscated' : 'os_keychain'
+  if (source === 'plaintext') return 'plaintext'
+  return 'none'
+}
+
 export interface ApiKeyStatus {
   source: ApiKeySource
   storedAt: string | null
   /** 配置中仍存在明文副本（即使当前使用加密值/环境变量） */
   plaintextCopy: boolean
   rotateRecommended: boolean
+  /** 加密后端（Linux 才可能有值；其他平台 undefined 表示系统原生密钥环） */
+  storageBackend?: string
+  /** 后端质量分级（D-18——UI 据此决定是否敢写「系统安全存储」） */
+  quality: KeyStorageQuality
 }
 
 /** 环境变量/凭据文件优先（不落盘、不进日志）；文件内容 trim */
@@ -211,18 +228,34 @@ export class ConfigStore {
   getApiKeyStatus(): ApiKeyStatus {
     const plaintextCopy = Boolean(this.config.apiKeyPlain)
     const envValue = process.env[API_KEY_ENV]?.trim()
-    if (envValue) return { source: 'env', storedAt: null, plaintextCopy, rotateRecommended: false }
+    if (envValue)
+      return {
+        source: 'env',
+        storedAt: null,
+        plaintextCopy,
+        rotateRecommended: false,
+        quality: storageQuality('env'),
+      }
     const fileEnv = process.env[API_KEY_FILE_ENV]?.trim()
     if (fileEnv) {
       try {
         if (readFileSync(fileEnv, 'utf-8').trim()) {
-          return { source: 'file', storedAt: null, plaintextCopy, rotateRecommended: false }
+          return {
+            source: 'file',
+            storedAt: null,
+            plaintextCopy,
+            rotateRecommended: false,
+            quality: storageQuality('file'),
+          }
         }
       } catch {
         /* 文件不可读 → 继续检查本地配置 */
       }
     }
     let source: ApiKeySource = 'none'
+    // 2026-12-01 全量审计 D-18：记录加密后端——Linux 的 basic_text 是硬编码密钥，
+    // 与「系统安全存储」不是一回事，UI 必须据此降级文案（见 storageQuality）。
+    let storageBackend: string | undefined
     if (this.config.apiKey) {
       try {
         if (
@@ -230,6 +263,11 @@ export class ConfigStore {
           safeStorage.decryptString(Buffer.from(this.config.apiKey, 'base64'))
         ) {
           source = 'encrypted'
+          try {
+            storageBackend = safeStorage.getSelectedStorageBackend?.()
+          } catch {
+            /* 非 Linux 平台无此方法——undefined 视为系统原生密钥环 */
+          }
         }
       } catch {
         /* 解密失败 → 明文/无 */
@@ -243,6 +281,8 @@ export class ConfigStore {
       storedAt,
       plaintextCopy,
       rotateRecommended: Number.isFinite(age) && age > KEY_ROTATION_DAYS * 86_400_000,
+      ...(storageBackend ? { storageBackend } : {}),
+      quality: storageQuality(source, storageBackend),
     }
   }
 

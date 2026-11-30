@@ -32,6 +32,15 @@ const KEY_SOURCE_LABEL: Record<ApiKeyStatusView['source'], string> = {
   none: '未配置',
 }
 
+// 2026-12-01 全量审计 D-18：Linux 的 safeStorage 在无密钥环时回退到 basic_text
+// （硬编码密钥）——与「系统安全存储」不是一回事，按后端质量降级文案。
+function keySourceLabel(status: ApiKeyStatusView): string {
+  if (status.source === 'encrypted' && status.quality === 'obfuscated') {
+    return '本机混淆存储（无系统密钥环——等同无保护加密）'
+  }
+  return KEY_SOURCE_LABEL[status.source]
+}
+
 export default function SettingsPanel({
   onClose,
   onProblemsSynced,
@@ -547,7 +556,7 @@ export default function SettingsPanel({
         {keyStatus ? (
           <>
             <p className="nf-settings__key-status">
-              来源：{KEY_SOURCE_LABEL[keyStatus.source]}
+              来源：{keySourceLabel(keyStatus)}
               {keyStatus.storedAt
                 ? `；最近保存：${new Date(keyStatus.storedAt).toLocaleDateString()}`
                 : ''}

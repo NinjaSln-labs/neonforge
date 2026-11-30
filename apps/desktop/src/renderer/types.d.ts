@@ -10,6 +10,10 @@ export interface ApiKeyStatusView {
   storedAt: string | null
   plaintextCopy: boolean
   rotateRecommended: boolean
+  /** D-18：加密后端（Linux 值；其他平台缺省 = 系统原生密钥环） */
+  storageBackend?: string
+  /** D-18：后端质量——encrypted + basic_text 只能标「混淆存储」 */
+  quality?: 'os_keychain' | 'obfuscated' | 'plaintext' | 'none'
 }
 
 export interface NeonForgeBridge {
