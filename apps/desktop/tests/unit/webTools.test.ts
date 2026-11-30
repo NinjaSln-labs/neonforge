@@ -63,6 +63,39 @@ describe('webTools 门控', () => {
     }
   })
 
+  it('P2：超大响应体边读边封顶——不把整个 body 读进内存', async () => {
+    // 10 MB 的流式响应；readBodyCapped 上限 2 MB。负对照：换回 `res.text()` 时
+    // 拉取次数会是 160 次（全部 chunk），下面的 pulled 断言红。
+    let pulled = 0
+    const chunk = new Uint8Array(64 * 1024).fill(0x61) // 'a'
+    const totalChunks = 160
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (pulled >= totalChunks) return controller.close()
+              pulled++
+              controller.enqueue(chunk)
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/plain' } },
+        ),
+      ),
+    )
+    const r = await webFetch('https://example.com/huge', cfg({ enabled: true }))
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      const d = r.data as { text: string; truncated: boolean }
+      expect(d.truncated).toBe(true)
+      expect(d.text.length).toBe(50_000)
+    }
+    // 2MB / 64KB = 32 个整 chunk + 1 个越界 chunk（探测超限）+ 读循环收尾时的一拍
+    expect(pulled).toBeLessThan(totalChunks)
+    expect(pulled).toBeLessThanOrEqual(34)
+  })
+
   it('web_fetch 拒绝非 http(s)', async () => {
     const r = await webFetch('file:///etc/passwd', cfg({ enabled: true }))
     expect(r).toMatchObject({ ok: false })

@@ -120,7 +120,7 @@ async function searchViaOverride(
       body: JSON.stringify({ query }),
       signal: AbortSignal.timeout(20000),
     })
-    const text = await res.text()
+    const text = await readBodyCapped(res)
     if (!res.ok)
       return { ok: false, error: `web_search override http-${res.status}: ${text.slice(0, 200)}` }
     try {
@@ -225,7 +225,7 @@ async function searchKeenable(query: string, cfg: WebAccessConfig): Promise<WebT
       body: JSON.stringify({ query, mode: 'realtime', max_results: 8 }),
       signal: AbortSignal.timeout(20000),
     })
-    const text = await res.text()
+    const text = await readBodyCapped(res)
     if (!res.ok) {
       return { ok: false, error: `web_search keenable http-${res.status}: ${text.slice(0, 200)}` }
     }
@@ -336,6 +336,50 @@ export async function assertPublicHost(hostname: string, resolver?: HostResolver
 
 const MAX_REDIRECTS = 5
 
+/** 响应体流式读取上限（2026-12-01 审计 P2）：`res.text()` 会先把整个响应读进内存再截断，
+ * 一个几 GB 的响应就能打爆主进程。这里边读边计数，超过上限立即取消流并返回已读部分。 */
+const RESPONSE_MAX_BYTES = 2 * 1024 * 1024
+
+async function readBodyCapped(res: Response, maxBytes = RESPONSE_MAX_BYTES): Promise<string> {
+  const body = res.body
+  if (!body) return ''
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        chunks.push(value.subarray(0, value.byteLength - (total - maxBytes)))
+        total = maxBytes
+        try {
+          await reader.cancel()
+        } catch {
+          /* 取消失败不影响已读部分 */
+        }
+        break
+      }
+      chunks.push(value)
+    }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      /* ignore */
+    }
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(merged)
+}
+
 async function fetchWithRedirectGuard(initial: URL): Promise<Response> {
   let current = initial
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -380,8 +424,8 @@ export async function webFetch(url: string, cfg: WebAccessConfig): Promise<WebTo
   }
   try {
     const res = await fetchWithRedirectGuard(parsed)
-    const raw = await res.text()
-    const truncated = raw.length > FETCH_MAX
+    const raw = await readBodyCapped(res)
+    const truncated = raw.length > FETCH_MAX || raw.length >= RESPONSE_MAX_BYTES
     const body = raw.slice(0, FETCH_MAX)
     const ct = res.headers.get('content-type') ?? ''
     const text = /html/i.test(ct) ? stripNoise(body) : body

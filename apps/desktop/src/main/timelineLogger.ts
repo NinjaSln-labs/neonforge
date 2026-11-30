@@ -26,7 +26,12 @@ import type { TimelineEvent, TimelineLogger, TimelineEventType } from '../domain
 import { redactDetail } from '../domain/redaction.js'
 import { isTimelineEventType } from '../domain/timeline.js'
 import { TIMELINE_EVENT_SPECS, dedupeKey } from '../domain/timeline.js'
-import { TimelineOutbox, newOutboxId, type OutboxEvent } from './timelineOutbox.js'
+import {
+  TimelineOutbox,
+  ensureTrailingNewline,
+  newOutboxId,
+  type OutboxEvent,
+} from './timelineOutbox.js'
 
 // 会话内 seq（设计文档 §2.1：seq=会话内序号）——按会话隔离自增（原进程级计数器——多次启动 seq 冲突）
 const seqBySession = new Map<string, number>()
@@ -131,6 +136,9 @@ export function drainTimelineOutbox(): {
  * （否则断电时可能「outbox 已删、时间线未落盘」→ 事件丢失）。
  */
 function appendTimelineLine(file: string, line: string): void {
+  // 2026-12-01 审计 P2：上次崩溃可能留下未换行的半行，直接追加会让两条事件黏成
+  // 一行半（前一条 JSON 与后一条的头部拼在一起）——整行解析失败，两条一起丢。
+  ensureTrailingNewline(file)
   const fd = openSync(file, 'a', 0o600)
   try {
     writeSync(fd, line)
