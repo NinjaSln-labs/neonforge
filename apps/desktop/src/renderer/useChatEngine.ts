@@ -654,6 +654,21 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       50,
     )
   }
+  /** 2026-11-30 全量审计 P1-18：预算闸门拦下消息时**把消息还回去**。
+   *  原实现 flushPendingSend 已经 shift() 出队，send 里的预算检查再直接 return——
+   *  用户打的那句话既不进气泡也不回输入框，永久消失。
+   *  这里放回队首（保持原顺序），并把它写回输入框作为可见兜底：
+   *  闸门解除后用户看到原文仍在那里，可直接回车。卡文案（fromCard）不回填（不是用户草稿）。 */
+  const requeuePendingSend = (pending: { text: string; fromCard?: boolean }): void => {
+    pendingSendRef.current.unshift(pending)
+    if (pending.fromCard || isSystemNudgeText(pending.text)) return
+    const restored = [pending.text, inputRef.current]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join('\n\n')
+    inputRef.current = restored
+    setInput(restored)
+  }
 
   // 2026-08-06 只说不做第 5 次升级：send 支持 silent（自动续聊——不显示用户气泡）
   // 2026-09-28：系统提示/对账前缀强制 silent；opts.text 直送——不经输入框（防系统文案停在 textarea）
@@ -677,8 +692,17 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   }) => {
     const fromBox = opts?.text === undefined
     const fromQueue = Boolean(opts?.queued)
+    // 2026-11-30 全量审计 P1-19：**每个回合都重置失败标记**。
+    // 原实现只在 `!opts.queued` 时清零——排队回合（flushPendingSend 发出）会继承上一回合的
+    // turnFailedRef，本轮成功也可能被下游当成失败。
+    //
+    // 核实记录：当前唯一消费方是 onTurnSettled（MainWorkspace.handleTurnSettled →
+    // settleStartedQueueEntry），而它需要 startedQueueEntryRef——P1-8 的收口改造让该 ref
+    // 在首个回合结束就清空，排队回合无条目可结算，所以这条缺陷在当前实现下**不可达**。
+    // 仍按正确语义重置：失败标记的生命周期就是一个回合，不该跨回合残留；
+    // 将来新增消费方时不会踩到同一个坑。
+    turnFailedRef.current = false
     if (!opts?.queued) {
-      turnFailedRef.current = false // 新回合开始；排队消息的回合在 flush 里重置
       // 空响应自动重试按「用户回合」配额：每个新回合允许再兜底一次——
       // 否则同一会话里第二次空响应会直接放手（标志从不清零）。
       autoRetriedEmptyRef.current = false
@@ -694,6 +718,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     try {
       const b = await window.neonforge.budget?.get?.()
       if (b?.state.reached && b.settings.pauseOnReach) {
+        // 2026-11-30 全量审计 P1-18：排队消息被闸门拦下时必须还回去（原实现静默丢弃）
+        if (fromQueue) requeuePendingSend({ text, fromCard: opts?.fromCard })
         onActionPromiseHint?.(
           silent
             ? '预算已达阈值——自动续聊已暂停；请调整预算后继续'
