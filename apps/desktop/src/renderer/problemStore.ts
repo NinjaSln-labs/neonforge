@@ -38,6 +38,38 @@ export function updateProblemSnapshot(
   return { ...problem, snapshot: { ...base, ...patch } }
 }
 
+/**
+ * 2026-11-30 全量审计 P1-10：同标题复跑 → 复用的 Problem 实例必须改指向**当前会话**。
+ *
+ * 验收记录在 main 按 sessionId 存放，关闭门禁据 `problem.sessionId` 查记录。
+ * 原实现复跑时只更新 updatedAt/status，保留旧 sessionId：
+ *  - 旧会话验收通过 → 为这一轮的全新交付背书（门禁形同虚设）
+ *  - 旧会话验收失败 → 把这一轮拦住（假阳性）
+ *  - 一个会话里关闭多个 Problem 时，它们查到的是同一份记录
+ * 复跑是一次新的交付，必须绑定承载它的会话。
+ */
+export function reopenProblemForRerun(
+  existing: ProblemInstance,
+  next: { text: string; sessionId?: string; updatedAt: string; updatedAtIso: string },
+): ProblemInstance {
+  const snap = updateProblemSnapshot(existing, {
+    goal: next.text,
+    pending: [
+      ...(existing.snapshot?.pending ?? []).filter((x) => x !== next.text).slice(-4),
+      next.text,
+    ],
+  })
+  const { sessionId: _drop, ...rest } = snap
+  void _drop
+  return {
+    ...rest,
+    ...(next.sessionId ? { sessionId: next.sessionId } : {}),
+    updatedAt: next.updatedAt,
+    updatedAtIso: next.updatedAtIso,
+    status: 'executing',
+  }
+}
+
 // localStorage 加载（损坏数据忽略 → fallback；2026-08-15 Q9：旧版 authorized string[] 迁移为结构化 {tool, file}）
 export function loadProblems(fallback: ProblemInstance[] = []): ProblemInstance[] {
   try {

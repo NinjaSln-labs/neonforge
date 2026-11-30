@@ -243,8 +243,11 @@ export function newlyClosedProblems(
 }
 
 /** 判定一个「新关闭」是否被门禁放行。
- *  - 无 sessionId（旧数据）：无法查验收记录 → 放行（不因缺字段阻断历史台账）
- *  - 无验收记录：放行（spec「验收记录缺失」场景明确允许显式确认后关闭）
+ *  - 无 sessionId（旧数据，无法查任何验收记录）：放行——不因缺字段阻断历史台账迁移
+ *  - 有 sessionId 但无验收记录：**拒绝**（2026-11-30 全量审计 P1-10）。
+ *    原实现在这里放行，等于「没有验收记录」自动视作通过——用户勾选「无验收来源」的
+ *    显式确认路径（acceptance:accept-empty → 建立 waived 记录）就成了摆设；
+ *    且复跑沿用旧 sessionId 时，旧会话的记录会替新一次交付背书。
  *  - 有记录：verdict 必须 passed / passed-with-waivers
  *  返回 null = 放行；返回字符串 = 拒绝原因（调用方原样回给 renderer）。 */
 export function closeGateRejection(
@@ -253,7 +256,9 @@ export function closeGateRejection(
 ): string | null {
   if (!problem.sessionId) return null
   const verdict = verdictOf(problem.sessionId)
-  if (verdict === null) return null
+  if (verdict === null) {
+    return `验收记录缺失——请先在交付包里确认验收（或勾选「无验收来源」显式接受）后关闭问题「${problem.title}」`
+  }
   if (verdict === 'passed' || verdict === 'passed-with-waivers') return null
   return `验收未通过（${verdict}）——不能关闭问题「${problem.title}」`
 }

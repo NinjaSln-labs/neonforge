@@ -12,6 +12,7 @@ import {
   saveProblems,
   saveProblemsMain,
   updateProblemSnapshot,
+  reopenProblemForRerun,
 } from './problemStore'
 import { clearSession, loadWorkspaceSessionId, saveWorkspaceSessionId } from './sessionStore'
 import { IconSettings } from './icons'
@@ -704,12 +705,16 @@ export default function MainWorkspace({
     setProblems((prev) => {
       if (dup) {
         // 复跑/续做：保留快照（目标更新 + 记录待办）
-        const snap = updateProblemSnapshot(dup, {
-          goal: text,
-          pending: [...(dup.snapshot?.pending ?? []).filter((x) => x !== text).slice(-4), text],
-        })
+        // 2026-11-30 全量审计 P1-10：复跑必须把 sessionId 指向**当前**会话——
+        // 原实现保留旧 sessionId，关闭门禁查的是旧会话的验收记录（旧的一次通过会为
+        // 新交付背书，旧的一次失败也会把新交付拦住）。语义收在 problemStore 里可单测。
         return [
-          { ...snap, updatedAt: inst.updatedAt, status: 'executing' as const },
+          reopenProblemForRerun(dup, {
+            text,
+            sessionId,
+            updatedAt: inst.updatedAt,
+            updatedAtIso: inst.updatedAtIso ?? new Date().toISOString(),
+          }),
           ...prev.filter((x) => x.id !== dup.id),
         ]
       }

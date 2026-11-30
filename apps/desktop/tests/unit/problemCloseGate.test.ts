@@ -70,11 +70,16 @@ describe('newlyClosedProblems / closeGateRejection（领域）', () => {
     expect(closeGateRejection(p, () => 'passed-with-waivers')).toBeNull()
   })
 
-  it('无 sessionId（旧数据）/ 无验收记录 → 放行（不因缺数据阻断历史台账）', () => {
+  it('无 sessionId（旧数据）→ 放行（不因缺字段阻断历史台账）', () => {
     expect(closeGateRejection(prob({ id: 'a', status: 'closed' }), () => 'failed')).toBeNull()
-    expect(
-      closeGateRejection(prob({ id: 'a', status: 'closed', sessionId: 's1' }), () => null),
-    ).toBeNull()
+  })
+
+  // 2026-11-30 全量审计 P1-10：有 sessionId 但查不到记录不再默认放行。
+  // 原行为让「无验收记录」变成隐形通行证（用户勾选「无验收来源」的显式路径形同虚设）。
+  it('有 sessionId 但无验收记录 → 拒绝并指引显式确认', () => {
+    const rej = closeGateRejection(prob({ id: 'a', status: 'closed', sessionId: 's1' }), () => null)
+    expect(rej).toContain('验收记录缺失')
+    expect(rej).toContain('无验收来源')
   })
 })
 
