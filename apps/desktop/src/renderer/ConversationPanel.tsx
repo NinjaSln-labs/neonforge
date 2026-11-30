@@ -655,6 +655,7 @@ export default function ConversationPanel({
     fmtToolResult,
     trustPath,
     rootPath,
+    trustMode,
     sessionId,
     onToolResult,
     onApprovalResolved,

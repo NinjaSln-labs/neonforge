@@ -21,6 +21,8 @@ export interface UseToolApprovalDeps {
   fmtToolResult: (r: { ok: boolean; data?: unknown }) => string
   trustPath: (p: unknown) => string
   rootPath?: string | null
+  /** 2026-11-30 全量审计 P1-6：strict 档普通批准不绑定文件（逐次授权语义） */
+  trustMode?: 'strict' | 'standard' | 'delegated'
   sessionId: string
   onToolResult?: (r: { name: string; file?: string; ok: boolean }) => void
   // P1 修复：授权结果（approved/rejected）——队列恢复不能只看 pendingApproval 变 false
@@ -61,6 +63,7 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
     fmtToolResult,
     trustPath,
     rootPath,
+    trustMode,
     sessionId,
     onToolResult,
     onApprovalResolved,
@@ -128,7 +131,12 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
     // 原实现仅「允许并记住」按钮绑文件，普通批准只绑单次调用 → 同文件每次修改都弹卡（真机连弹 3 张）。
     // 沙箱内有界（addTrust 内建检查）+ 任务边界清空（clearTrust）——安全底线不变。
     // 附带修复 P2-9：获批调用失败（路径错）后修正重试不再重复弹卡
-    if (tc.name === 'write' || tc.name === 'edit') addTrust(tc.args)
+    //
+    // 2026-11-30 全量审计 P1-6：**strict 档例外**。ADR-015 定义 strict =「写入/编辑逐次授权」，
+    // 且文中「任务信任」专指「允许并记住」这类显式绑定。原实现让普通「允许执行」也 addTrust，
+    // 于是一张卡的批准就永久放行了这个文件——逐次授权档被自己的第一张卡绕过了。
+    // strict 下只有 rememberAndApprove（用户明确点了「允许并记住」）才绑定文件。
+    if ((tc.name === 'write' || tc.name === 'edit') && trustMode !== 'strict') addTrust(tc.args)
     patchToolCall(idx, (c) => ({ ...c, status: 'pending' as const }), tc)
     void window.neonforge.tools
       ?.execute?.(tc.name, tc.args, {
