@@ -565,7 +565,11 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       if (chunk.type === 'done') {
         next.status = 'done'
         if (!next.content && !(next.toolCalls && next.toolCalls.length > 0)) {
+          // 2026-11-30 长程任务缺陷：空响应此前只打 error 标记，status 仍是 'done'——
+          // 而重试按钮渲染条件与 retryFailedTurn 的守卫都要求 status==='error'，
+          // 于是 UI 让用户「请重试」却没有可点的入口，对话静默卡死。
           next.error = 'empty-response'
+          next.status = 'error'
         }
         // 2026-08-04 体验修复：流式完成 → 通知 runChat 尾部立即返回（working 及时释放——用户快速「确认推进」不被拦截）
         doneNotifierRef.current?.()

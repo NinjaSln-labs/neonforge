@@ -168,6 +168,10 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   }
   // 自动续跑引用（finishError 瞬态失败一次自动重试——等同点「重试」；每会话一次）
   const autoRetriedServiceRef = useRef(false)
+  // 2026-11-30 长程任务缺陷：模型偶发返回空内容（无 content、无 toolCalls）时，原实现直接
+  // releaseWorking() 静默停住——用户看到「请重试」却要自己去点，长任务就此卡死。
+  // 这里自动重试一次（每会话一次，防与空响应互相喂养的死循环）。
+  const autoRetriedEmptyRef = useRef(false)
   const retryFailedTurnRef = useRef<(() => Promise<void>) | null>(null)
   // 消息写入必须同步维护 messagesRef：finishError/maybeContinue/retry 在 React effect 之前读取 ref，
   // 仅 setMessages 会让 ref 慢一拍 → 失败路径用陈旧列表覆盖刚追加的用户/streaming 消息（计数丢失根因）
@@ -206,6 +210,16 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       const latest = messagesRef.current
       const lastMsg = latest[latest.length - 1]
       if (!lastMsg || !lastMsg.toolCalls || lastMsg.toolCalls.length === 0) {
+        // 2026-11-30 长程任务缺陷：模型返回空（无内容无工具）≠ 模型正常说完。
+        // 正常说完内容非空、交给用户；空响应则自动重试一次，否则对话静默死掉
+        // （用户看到「请重试」却得自己找按钮，长任务就此卡死）。
+        if (lastMsg?.error === 'empty-response' && !autoRetriedEmptyRef.current) {
+          autoRetriedEmptyRef.current = true
+          console.log('[conversation] 模型返回空内容——自动重试一次')
+          releaseWorking()
+          void retryFailedTurnRef.current?.()
+          return
+        }
         releaseWorking()
         return
       }
@@ -645,7 +659,12 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   }) => {
     const fromBox = opts?.text === undefined
     const fromQueue = Boolean(opts?.queued)
-    if (!opts?.queued) turnFailedRef.current = false // 新回合开始；排队消息的回合在 flush 里重置
+    if (!opts?.queued) {
+      turnFailedRef.current = false // 新回合开始；排队消息的回合在 flush 里重置
+      // 空响应自动重试按「用户回合」配额：每个新回合允许再兜底一次——
+      // 否则同一会话里第二次空响应会直接放手（标志从不清零）。
+      autoRetriedEmptyRef.current = false
+    }
     const text = (fromBox ? inputRef.current : opts.text!).trim()
     if (!text) return
     const silent = Boolean(opts?.silent) || isSystemNudgeText(text)

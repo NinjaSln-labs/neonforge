@@ -13,6 +13,7 @@ const fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { app } = require('electron')
 const { getTask } = require('./task-suite.cjs')
+const { TASKS_LONG } = require('./task-suite-long.cjs')
 
 const startedAt = Date.now()
 let finished = false
@@ -33,7 +34,7 @@ function fail(err, extra = {}) {
 }
 
 const TASK_ID = process.env.NF_TASK_SUCCESS_TASK || ''
-const task = getTask(TASK_ID)
+const task = getTask(TASK_ID) || TASKS_LONG.find((t) => t.id === TASK_ID) || null
 if (!TASK_ID || !task) {
   fail(new Error(`unknown NF_TASK_SUCCESS_TASK: ${TASK_ID}`))
 }
@@ -210,8 +211,7 @@ function startMockServer() {
           task.networkFailures &&
           networkFailuresInjected < task.networkFailures &&
           (afterWriteWindow ||
-            (!task.networkFailuresAfterWrite &&
-              chatRequestsSeen > (task.networkFailuresSkip ?? 0)))
+            (!task.networkFailuresAfterWrite && chatRequestsSeen > (task.networkFailuresSkip ?? 0)))
         ) {
           networkFailuresInjected++
           req.destroy()
@@ -714,8 +714,23 @@ async function driveToResolution(wc) {
   const deadline = t0 + TIMEOUT_MS
   let lastUi = null
   let idleMs = 0
+  // 2026-11-30 长程任务：预置文件。项目目录在 startTask 之后才创建，所以种子在驱动循环里
+  // 「首次看到项目目录」时落盘——此刻目标卡尚未点，模型不可能已经开始写文件。
+  let seeded = !task.seed
+  const seedOnce = () => {
+    if (seeded) return
+    const dir = findProjectDir()
+    if (!dir) return
+    for (const [rel, content] of Object.entries(task.seed)) {
+      const full = path.join(dir, rel)
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.writeFileSync(full, content, 'utf8')
+    }
+    seeded = true
+  }
 
   while (Date.now() < deadline) {
+    if (!seeded) seedOnce()
     const ui = await scanUi(wc)
     lastUi = ui
     const at = Date.now() - t0
@@ -904,6 +919,10 @@ async function driveToResolution(wc) {
     })
   }
   // 给已解决文本与最终 closing 流一点时间，避免验证时仍在写文件。
+  // 2026-11-30 更正：曾以为检查超时是「与模型并发的资源竞争」，把这里改成轮询 working 变 false——
+  // 实测证伪：根因是判定器用 process.execPath（Electron 二进制、无 DISPLAY）执行用户脚本，
+  // 打印完输出后无法初始化图形栈而挂死（task-suite-long.cjs 里已改用 ELECTRON_RUN_AS_NODE）。
+  // 这里恢复原始 800ms，「working 变 false」对收尾回合并不可靠（回合间有短暂空隙）。
   await new Promise((r) => setTimeout(r, 800))
   stages.goalClicks = goalClicks
   stages.planClicks = planClicks

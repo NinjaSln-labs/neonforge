@@ -17,6 +17,10 @@ const os = require('node:os')
 const path = require('node:path')
 const { resolveElectronBin, electronCommand, displayMode } = require('../perf/electron-bin.cjs')
 const { TASKS } = require('./task-suite.cjs')
+const { TASKS_LONG } = require('./task-suite-long.cjs')
+// 全量任务表（主套 + 长程套）：--tasks 校验与选择都基于它；
+// 长程任务标 longHorizon，mock 模式自动跳过（mock 需要固定剧本，长程由真实模型自主决定步骤）。
+const ALL_TASKS = [...TASKS, ...TASKS_LONG]
 
 const repoRoot = path.resolve(__dirname, '../..')
 const desktopDir = path.join(repoRoot, 'apps/desktop')
@@ -57,7 +61,7 @@ function parseArgs(argv) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-    const unknown = ids.filter((id) => !TASKS.some((t) => t.id === id))
+    const unknown = ids.filter((id) => !ALL_TASKS.some((t) => t.id === id))
     if (unknown.length > 0) throw new Error(`unknown tasks: ${unknown.join(',')}`)
     opts.tasks = ids
   }
@@ -141,10 +145,17 @@ async function runOneTask(task, opts, stamp, outPath) {
   mkdirSync(shortDir('nf-task-tmp', runDir), { recursive: true })
   const realKey = opts.mode === 'real' ? process.env.MAGPIE_GATEWAY_KEY : null
   if (opts.mode === 'real' && !realKey) throw new Error('MAGPIE_GATEWAY_KEY missing for real mode')
+  // 2026-11-30：长程任务需要多轮工具调用，180s 默认超时不够——任务可用 timeoutMs 覆盖，
+  // 且 real 模式下限抬到 10 分钟（这是模型自主回合的真实耗时，不是基础设施慢）。
+  const taskTimeout = Math.max(
+    opts.timeoutMs,
+    task.timeoutMs || 0,
+    opts.mode === 'real' && task.longHorizon ? 600000 : 0,
+  )
   const env = {
     ...sanitizedEnv(runDir),
     NF_TASK_SUCCESS_TASK: task.id,
-    NF_TASK_SUCCESS_TIMEOUT_MS: String(opts.timeoutMs),
+    NF_TASK_SUCCESS_TIMEOUT_MS: String(taskTimeout),
   }
   if (opts.trustMode) env.NF_TASK_SUCCESS_TRUST_MODE = opts.trustMode
   if (task.trustMode) env.NF_TASK_SUCCESS_TRUST_MODE = task.trustMode
@@ -177,7 +188,7 @@ async function runOneTask(task, opts, stamp, outPath) {
         child.kill('SIGKILL')
       } catch {}
     }, 3000).unref()
-  }, opts.timeoutMs + 30000)
+  }, taskTimeout + 30000)
 
   const handleLine = (line) => {
     if (!line.startsWith('NF_TASK_SUCCESS_RESULT ')) return
@@ -275,10 +286,14 @@ async function main() {
   const outPath = opts.out || path.join(scratchDir, `task-success-${stamp}.jsonl`)
   mkdirSync(path.dirname(outPath), { recursive: true })
   const g = gitInfo()
-  let selected = opts.tasks ? TASKS.filter((t) => opts.tasks.includes(t.id)) : TASKS
+  let selected = opts.tasks ? ALL_TASKS.filter((t) => opts.tasks.includes(t.id)) : ALL_TASKS
   const skipReason = (task) => {
     if (opts.mode === 'real' && task.mockOnly) {
       return 'mock-only 固定剧本任务（真实模型无法强制复现该路径），真实模式不运行'
+    }
+    // 2026-11-30 长程任务：步骤由真实模型自主决定，mock 固定剧本无法承载——mock 模式跳过。
+    if (opts.mode !== 'real' && task.longHorizon) {
+      return '长程任务（真实模型自主多步）——mock 固定剧本无法承载，仅 real 模式运行'
     }
     // 需要人工授权卡的任务在 delegated 模式语义不适用：计划内 write/edit 自动放行，卡不会出现。
     const effectiveMode = opts.trustOverride || task.trustMode || opts.trustMode
