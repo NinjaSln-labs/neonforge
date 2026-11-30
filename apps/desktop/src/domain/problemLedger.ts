@@ -151,11 +151,6 @@ function sameContent(a: LedgerProblem, b: LedgerProblem): boolean {
   )
 }
 
-/** 活动条目（UI 使用；tombstone 不显示）。 */
-export function activeProblems(problems: readonly LedgerProblem[]): LedgerProblem[] {
-  return sortProblems(problems.filter((p) => !p.deletedAt)).slice(0, PROBLEMS_MAX)
-}
-
 export function sortProblems(problems: readonly LedgerProblem[]): LedgerProblem[] {
   return [...problems].sort((a, b) => {
     const live = Number(Boolean(a.deletedAt)) - Number(Boolean(b.deletedAt))

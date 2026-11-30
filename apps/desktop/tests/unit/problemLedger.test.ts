@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import {
-  activeProblems,
   mergeProblemLedgers,
   normalizeProblemLedger,
   type LedgerProblem,
@@ -59,7 +58,7 @@ describe('problemLedger 合并（ADR-018）', () => {
       'device-b',
     )
     expect(r.problems[0]?.deletedAt).toBeTruthy()
-    expect(activeProblems(r.problems)).toHaveLength(0)
+    expect(r.problems.every((x) => x.deletedAt)).toBe(true)
   })
 
   it('一方独有保留；结果活动条目上限 20', () => {
@@ -72,7 +71,8 @@ describe('problemLedger 合并（ADR-018）', () => {
       'a',
       'b',
     )
-    expect(activeProblems(r.problems)).toHaveLength(20)
+    // 上限 20：活动条目（非 tombstone）计数
+    expect(r.problems.filter((x) => !x.deletedAt)).toHaveLength(20)
     expect(r.problems.some((x) => x.id === 'remote')).toBe(true)
   })
 })
