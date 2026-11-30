@@ -199,6 +199,16 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), {}, [], 'plan')).toBe('plan')
   })
 
+  // 2026-11-30 长程任务暴露：目标还没确认，write 被 gate 拦下 → useChatStream 把
+  // 「被拦的副作用工具」翻译成 userRequested='plan'；规则 5 的兜底没查 goalConfirmed，
+  // 于是弹出一张**内容为空**的方案确认卡（无 proposal），模型等一个不该存在的决策 →
+  // 探针的 nudge 撞上它被当成隐式拒绝 → 方案卡再没出现，任务卡死。
+  it('目标未确认时 userRequested=plan 不得弹方案卡（目标优先）', () => {
+    expect(deriveDecisionPoint(initialState(), {}, [], 'plan')).toBe('none')
+    // 目标未确认但已有目标提议共存时，仍然先走目标（规则 1 优先，语义不变）
+    expect(deriveDecisionPoint(initialState(), { goal: goal('x') }, [], 'plan')).toBe('goal')
+  })
+
   it('#7 换目标：goal 已确认 + 新目标提议 → goal；确认清任务边界/拒绝回澄清（ADR-006）', () => {
     const s = userConfirmed(initialState(), 'goal')
     // 模型输出新【目标确认】→ 触发 goal 决策点

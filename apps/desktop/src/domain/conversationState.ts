@@ -945,6 +945,11 @@ export function deriveDecisionPoint(
   // 事件层把信号翻译成 userRequested=plan → 本规则绕过规则 2 的 !planConfirmed 门，
   // 置 pending=plan 而方案卡渲染条件仍要求 !planConfirmed → 无卡可点、模型停等死锁）
   if (userRequested && userRequested !== 'approval') {
+    // 2026-11-30 长程任务修复：目标未确认时不得弹 plan/resolution——
+    // write 被 gate 拦下（「目标未确认」）会被翻译成 userRequested='plan'，
+    // 旧规则直接返回 'plan' → 弹出一张无 proposal 的方案卡，模型等一个不该存在的决策。
+    // （本分支已排除 approval；'goal' 走不到这里——规则 1 已处理，故只需拦 plan/resolution。）
+    if (!state.goalConfirmed) return 'none'
     if (userRequested === 'plan' && state.planConfirmed) return 'none'
     if (userRequested === 'resolution' && state.resolutionConfirmed) return 'none'
     return userRequested
