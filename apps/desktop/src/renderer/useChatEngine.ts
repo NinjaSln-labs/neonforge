@@ -625,6 +625,20 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setWorking(false)
     onWorkingChange?.(false)
     setWorkingStage('已停止')
+    // 2026-11-30 全量审计 P1-20：**主动结算被中断的队列任务**。
+    //
+    // 上面的 sessionRef++ 会让原回合的 finally 里 `sessionRef.current === sid` 失败，
+    // 从而整体跳过 onTurnSettled——队列条目永远停在 running，而它占着「每工作区单活跃」
+    // 这条不变量（I18）的唯一位置；之后任意一个无关回合收口时又可能把它错标成 completed。
+    // 中断就是这条任务的终态：这里替它收口（failed，带原因），finally 那边因 sid 不匹配
+    // 不会再动它（settleStartedQueueEntry 有 sid 校验）。
+    if (source === 'button') {
+      try {
+        onTurnSettled?.(true)
+      } catch {
+        /* 收口失败不阻断停止 */
+      }
+    }
     // 2026-11-15 代码审查修复：显式停止时，排队消息已提交但当前回合被放弃——退回输入框，
     // 不静默滞留（原最后回合 finally 因 sid 归属跳过 flush，消息会等到下一次发送后才乱序送出）。
     // silent 打断不走这里：系统消息马上开启新回合，其 finally 会按序 flush。
