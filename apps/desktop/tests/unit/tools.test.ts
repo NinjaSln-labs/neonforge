@@ -14,10 +14,13 @@ import {
   resolveDeliveryTarget,
   resolveOpenUrl,
   delegationBoundaryViolation,
+  applyEdit,
+  revertWithBaseline,
 } from '../../src/main/tools'
 import { isKillablePid, killProcessGroupBestEffort } from '../../src/main/processGuard'
 import { initPlugins } from '../../src/main/pluginSystem'
 import { getPlannedFilesStore } from '../../src/main/plannedFilesStore.instance'
+import { getChangeSetService } from '../../src/main/changeSetService.instance'
 import { getTrustPolicyStore } from '../../src/main/trustPolicyStore.instance'
 
 // 2026-08-06 open 工具（用户「帮我打开」）：mock electron shell——vitest node 环境无 electron
@@ -774,5 +777,100 @@ describe('ToolRegistry 委托边界（ADR-015）', () => {
     expect(r.ok).toBe(false)
     expect(r.needApproval).toBe(true)
     expect(r.error).toContain('路径无法校验')
+  })
+})
+
+// ============================================================================
+// 2026-11-30 全量审计 P1-14：edit 的替换语义与参数缺失
+//
+// 原实现用 `String.replace` + `String(args.x ?? '')`：
+//   - newText 的 `$$`/`$&`/`$1` 被当作替换模式解释（实测 `"abc".replace("b","$$")` → `"a$c"`）
+//   - 缺 new → 静默删除首次命中；缺 old（空串）→ 文件头插入
+// 模型写 shell 脚本（`PID=$$`）时会被静默改坏，用户文件无提示地变了样。
+// ============================================================================
+describe('applyEdit（P1-14——字面量替换 + 参数必须显式）', () => {
+  it('newText 含 $ 模式 → 原样保留（不解释 $$ / $& / $1）', () => {
+    // $$ 在 replace 里表示字面量 $，但 $& 表示「整个匹配」、$1 表示分组——都不是用户想要的
+    expect(applyEdit('PID=0\n', '0', '$$')).toBe('PID=$$\n')
+    expect(applyEdit('abc', 'b', '$$')).toBe('a$$c')
+    expect(applyEdit('abc', 'b', '$&$&')).toBe('a$&$&c')
+    expect(applyEdit('abc', 'b', '$1')).toBe('a$1c')
+    // shell 脚本真实形态
+    expect(applyEdit('echo start\n', 'start', 'PID=$$')).toBe('echo PID=$$\n')
+  })
+
+  it('缺 old / 空 old → 抛参数错误（不在文件头插入）', () => {
+    expect(() => applyEdit('abc', undefined, 'x')).toThrow(/old 必须是非空字符串/)
+    expect(() => applyEdit('abc', '', 'x')).toThrow(/old 必须是非空字符串/)
+  })
+
+  it('缺 new → 抛参数错误（不静默删除）', () => {
+    expect(() => applyEdit('abc', 'b', undefined)).toThrow(/new 必须是字符串/)
+    expect(() => applyEdit('abc', 'b', null)).toThrow(/new 必须是字符串/)
+  })
+
+  it('old 命中多处 → 抛参数错误（不改第一处了事）', () => {
+    expect(() => applyEdit('a b a b', 'a', 'X')).toThrow(/出现多次/)
+    // 唯一的仍正常替换
+    expect(applyEdit('a b c', 'b', 'X')).toBe('a X c')
+  })
+
+  it('找不到 old → 错误提示不变', () => {
+    expect(() => applyEdit('abc', 'zzz', 'x')).toThrow(/未找到待替换内容/)
+  })
+})
+
+// ============================================================================
+// 2026-11-30 全量审计 P1-12：单文件回滚基线校验不得再分叉
+//
+// tools:revert 在 P1-3-11 已加基线校验，但 delivery:revert-diff 仍是「直接覆盖」。
+// 两条路径现在共用 revertWithBaseline()——本测试锁定它的语义，防止再次分叉。
+// ============================================================================
+describe('revertWithBaseline（P1-12——两条回滚路径共用）', () => {
+  const TMP2 = path.join(TMP, 'revert-with-baseline')
+  beforeEach(() => {
+    rmSync(TMP2, { recursive: true, force: true })
+    mkdirSync(TMP2, { recursive: true })
+  })
+
+  it('无变更集记录 → 允许无基线回滚（旧兼容语义）', () => {
+    const f = path.join(TMP2, 'a.txt')
+    writeFileSync(f, 'original')
+    writeFileSync(f + '.nf-bak', 'original')
+    writeFileSync(f, 'changed')
+    const r = revertWithBaseline(f)
+    expect(r.ok).toBe(true)
+    expect(readFileSync(f, 'utf-8')).toBe('original')
+  })
+
+  it('有变更集记录且当前内容已被用户改过 → conflict，不覆盖', () => {
+    const sid = 'sess-conflict'
+    const f = path.join(TMP2, 'b.txt')
+    writeFileSync(f, 'v1')
+    writeFileSync(f + '.nf-bak', 'v1')
+    // 模拟变更集记录：写入后的内容是 'v2'
+    writeFileSync(f, 'v2')
+    getChangeSetService().recordMutation(sid, f, { content: 'v1' })
+    // 用户手工改成 v3（不是本变更集的产物）
+    writeFileSync(f, 'v3-user-edit')
+
+    const r = revertWithBaseline(f, sid)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.conflict).toBe(true)
+    // 用户的手工修改必须原样保留
+    expect(readFileSync(f, 'utf-8')).toBe('v3-user-edit')
+  })
+
+  it('有变更集记录且当前内容仍是本变更集产物 → 正常回滚', () => {
+    const sid = 'sess-clean'
+    const f = path.join(TMP2, 'c.txt')
+    writeFileSync(f, 'v1')
+    writeFileSync(f + '.nf-bak', 'v1')
+    writeFileSync(f, 'v2')
+    getChangeSetService().recordMutation(sid, f, { content: 'v1' })
+
+    const r = revertWithBaseline(f, sid)
+    expect(r.ok).toBe(true)
+    expect(readFileSync(f, 'utf-8')).toBe('v1')
   })
 })

@@ -621,6 +621,68 @@ function recordChange(
   }
 }
 
+/**
+ * 2026-11-30 全量审计 P1-12：单文件回滚的统一入口。
+ *
+ * 原实现有两条平行路径：`tools:revert` 走基线校验（P1-3-11 修的），
+ * `delivery:revert-diff` 直接 `revert()` 无条件覆盖——用户在那之后的手工修改被静默冲掉，
+ * 而变更集仍被标记为已回滚。两条路径现在共用本函数，避免再次分叉。
+ */
+export function revertWithBaseline(
+  filePath: string,
+  sessionId?: string,
+): { ok: true } | { ok: false; error: string; conflict?: true } {
+  const expectedHash = sessionId
+    ? getChangeSetService().expectedAfterHash(sessionId, filePath)
+    : undefined
+  const r = revertFile(
+    filePath,
+    expectedHash === undefined ? undefined : { afterHash: expectedHash },
+  )
+  if (sessionId) {
+    getChangeSetService().recordRevert(sessionId, filePath, r.ok ? false : !!r.conflict)
+  }
+  return r
+}
+
+/**
+ * 2026-11-30 全量审计 P1-14：`edit` 的替换必须按**字面量**处理，不能走 `String.replace`。
+ *
+ * `String.prototype.replace` 会把 newText 里的 `$$`/`$&`/`` $` ``/`$1` 当作替换模式解释：
+ * 本机实测 `"abc".replace("b","$$")` → `"a$c"`。模型写 shell 脚本（`PID=$$`）时会被静默改坏。
+ *
+ * 同时收紧参数缺失语义（原实现用 `String(args.x ?? '')` 兜底）：
+ * - 缺 `new` → 静默**删除**首次命中
+ * - 缺 `old`（空串）→ 命中位置 0，在文件头插入
+ * - `old` 命中多处 → 只改第一处，语义含糊
+ */
+export function applyEdit(
+  content: string,
+  rawOld: unknown,
+  rawNew: unknown,
+  filePath = '<file>',
+): string {
+  if (typeof rawOld !== 'string' || rawOld === '') {
+    throw new Error(
+      `edit 参数错误：old 必须是非空字符串（收到 ${rawOld === undefined ? '缺失' : JSON.stringify(rawOld)}）——path: ${filePath}`,
+    )
+  }
+  if (typeof rawNew !== 'string') {
+    throw new Error(
+      `edit 参数错误：new 必须是字符串（收到 ${rawNew === undefined ? '缺失' : JSON.stringify(rawNew)}）——path: ${filePath}`,
+    )
+  }
+  const first = content.indexOf(rawOld)
+  if (first < 0) throw new Error(`未找到待替换内容（path: ${filePath}）`)
+  if (content.indexOf(rawOld, first + rawOld.length) >= 0) {
+    throw new Error(
+      `edit 参数错误：old 在文件中出现多次（path: ${filePath}）——请提供更长的唯一上下文`,
+    )
+  }
+  // 按索引拼接（不经过 replace——避免 $ 模式解释）
+  return content.slice(0, first) + rawNew + content.slice(first + rawOld.length)
+}
+
 async function writeExecutor(
   args: Record<string, unknown>,
   ctx: { rootPath?: string; sessionId?: string },
@@ -628,6 +690,13 @@ async function writeExecutor(
   const filePath = resolvePath(args.path, ctx)
   await assertNoSymlinkEscape(filePath, ctx.rootPath, ctx.sessionId)
   await fs.mkdir(path.dirname(filePath), { recursive: true })
+  // 2026-11-30 全量审计 P1-14：缺 content 时原实现写空串 → 文件被清空（有 .nf-bak 但模型/用户不知情）。
+  // 清空文件应是显式意图（content: ''），不是参数缺失的后果。
+  if (typeof args.content !== 'string') {
+    throw new Error(
+      `write 参数错误：content 必须是字符串（收到 ${args.content === undefined ? '缺失' : typeof args.content}）——若确要清空文件请传空字符串`,
+    )
+  }
   // 写前捕获原内容（快照失败也不能把已存在文件误判为新建）；非 ENOENT 读取失败直接中止
   let preWrite: { content: string | null }
   try {
@@ -638,9 +707,9 @@ async function writeExecutor(
   }
   // 先备份后写（基线 §11）：已存在文件写前快照 .nf-bak（新文件无旧内容——回滚语义为无快照）
   takeSnapshot(filePath)
-  await fs.writeFile(filePath, String(args.content ?? ''), 'utf-8')
+  await fs.writeFile(filePath, args.content, 'utf-8')
   recordChange(ctx, filePath, preWrite)
-  return { file: filePath, bytes: String(args.content ?? '').length, snapshot: true }
+  return { file: filePath, bytes: args.content.length, snapshot: true }
 }
 
 async function editExecutor(
@@ -649,13 +718,11 @@ async function editExecutor(
 ): Promise<unknown> {
   const filePath = resolvePath(args.path, ctx)
   await assertNoSymlinkEscape(filePath, ctx.rootPath, ctx.sessionId)
-  const oldText = String(args.old ?? '')
-  const newText = String(args.new ?? '')
   const content = await fs.readFile(filePath, 'utf-8')
-  if (!content.includes(oldText)) throw new Error(`未找到待替换内容（path: ${filePath}）`)
+  const next = applyEdit(content, args.old, args.new, filePath)
   // 先备份后写：替换前快照（回滚恢复原样）
   takeSnapshot(filePath)
-  await fs.writeFile(filePath, content.replace(oldText, newText), 'utf-8')
+  await fs.writeFile(filePath, next, 'utf-8')
   recordChange(ctx, filePath, { content })
   return { file: filePath, snapshot: true }
 }

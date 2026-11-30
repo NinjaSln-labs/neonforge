@@ -42,14 +42,14 @@ export function parseUnifiedDiff(diffText: string): DiffChange[] {
       inHunk = true
       continue
     }
-    if (!inHunk) continue
-    if (line.startsWith('---') || line.startsWith('+++')) continue
+    if (!inHunk) continue // hunk 之前的 `---`/`+++` 文件头——直接跳过
     if (line.startsWith('+')) {
       changes.push({ line: targetLine, type: 'add', content: line.slice(1) })
       targetLine++
     } else if (line.startsWith('-')) {
       changes.push({ line: targetLine, type: 'del', content: '' })
-      // 删除不推进目标行（下一行仍在该行号）
+      // 删除不推进**目标**行号（同一目标位置依次删除）；连续删除的排序由
+      // applyDiffToFile 的 groupedDel 处理（见该函数注释）
     } else if (line.startsWith(' ')) {
       targetLine++ // 上下文行——推进
     } else if (line.trim() === '') {
@@ -85,15 +85,21 @@ export function applyDiffToFile(
   for (const ln of sorted) {
     const group = byLine.get(ln)!
     // 同一行：del + add = replace；仅 add = 插入；仅 del = 删除
-    const hasDel = group.some((c) => c.type === 'del')
+    //
+    // 2026-11-30 全量审计 P0-4：`del` 计数必须整体消费。
+    // 解析器把连续 N 个 `-` 行都记在同一 targetLine（删除不推进目标行号），
+    // 原实现每行只 `splice(ln-1, 1)` 一次 → 连续删除只删掉第一行，其余静默留下，
+    // 却仍返回 {ok:true}（实测删 b/c/d 只剩 b 被删）。
+    // 语义：同一目标行上的 delCount 个 del = 从该行起连续删除 delCount 行。
+    const delCount = group.filter((c) => c.type === 'del').length
     const adds = group.filter((c) => c.type === 'add')
-    if (hasDel && adds.length > 0) {
-      // replace：删除原行，插入新增
-      contentLines.splice(ln - 1, 1, ...adds.map((c) => c.content))
+    if (delCount > 0 && adds.length > 0) {
+      // replace：删除 delCount 行原内容，插入新增
+      contentLines.splice(ln - 1, delCount, ...adds.map((c) => c.content))
     } else if (adds.length > 0) {
       contentLines.splice(ln - 1, 0, ...adds.map((c) => c.content))
-    } else if (hasDel) {
-      contentLines.splice(ln - 1, 1)
+    } else if (delCount > 0) {
+      contentLines.splice(ln - 1, delCount)
     }
   }
 

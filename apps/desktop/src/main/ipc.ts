@@ -8,13 +8,7 @@ import {
   type WebContents,
 } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
-import {
-  parseUnifiedDiff,
-  applyDiffToFile,
-  snapshot,
-  revert,
-  cleanupSnapshots,
-} from './applyDiff.js'
+import { parseUnifiedDiff, applyDiffToFile, snapshot, cleanupSnapshots } from './applyDiff.js'
 import { gateway, classifyGatewayError } from './gateway.js'
 import { configStore } from './configStore.js'
 import { isProviderId, listProviders, normalizeModelId } from './providers/index.js'
@@ -23,6 +17,7 @@ import {
   initTools,
   toolRegistry,
   revertToolFile,
+  revertWithBaseline,
   cancelActiveCommand,
   syncPlanApprovedFromStore,
   syncPlanConfirmed,
@@ -741,15 +736,10 @@ export function registerIpc(): void {
       if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
       const target = await resolveDeliveryTarget(opts.path, opts.rootPath)
       if (!target.ok) return { ok: false, error: target.error }
-      const r = revert(target.target)
-      if (r.ok) {
-        try {
-          getChangeSetService().recordRevert(opts.sessionId ?? 'default', target.target)
-        } catch {
-          /* 变更集状态同步失败不影响回滚结果 */
-        }
-      }
-      return r
+      // 2026-11-30 全量审计 P1-12：原实现直接 revert()——不传 afterHash，无条件覆盖。
+      // P1-3-11 的基线校验只落在 tools:revert，这条平行路径仍是旧行为：用户手工修改被
+      // 静默冲掉，变更集还被标成 reverted。两条路径现在共用 revertWithBaseline()。
+      return revertWithBaseline(target.target, opts.sessionId)
     },
   )
 

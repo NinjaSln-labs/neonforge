@@ -110,6 +110,52 @@ describe('applyDiff（L1 领域逻辑——纯函数不变量）', () => {
     if (!r.ok) expect(r.error).toContain('无快照')
   })
 
+  // ==========================================================================
+  // 2026-11-30 全量审计 P0-4：交付 diff 多行删除只删一行
+  //
+  // 解析器把同一 hunk 内连续的 `-` 行都归到同一个 targetLine（删除不推进行号），
+  // applyDiffToFile 按行号分组后每组只 splice 一次 → 连续 N 行删除只删掉第一行，
+  // 且返回 {ok:true}。用户文件被静默改坏。
+  // ==========================================================================
+  it('P0-4 连续多行删除 → 全部删除（原实现只删第一行）', () => {
+    const file = path.join(TMP, 'multi-del.txt')
+    writeFileSync(file, 'a\nb\nc\nd\ne\n', 'utf-8')
+    // 源文件删除 b、c、d（第 2..4 行）
+    const diff = `--- a/t
++++ b/t
+@@ -1,5 +1,2 @@
+ a
+-b
+-c
+-d
+ e`
+    const changes = parseUnifiedDiff(diff)
+    expect(changes).toEqual([
+      { line: 2, type: 'del', content: '' },
+      { line: 2, type: 'del', content: '' },
+      { line: 2, type: 'del', content: '' },
+    ])
+    const r = applyDiffToFile(file, changes)
+    expect(r.ok).toBe(true)
+    expect(readFileSync(file, 'utf-8')).toBe('a\ne\n')
+  })
+
+  it('P0-4 删除内容以 -- 开头的行（diff 里是 ---）→ 不被当成文件头', () => {
+    const file = path.join(TMP, 'dashes.txt')
+    writeFileSync(file, 'a\n-- sep\nb\n', 'utf-8')
+    const diff = `--- a/t
++++ b/t
+@@ -1,3 +1,2 @@
+ a
+--- sep
+ b`
+    const changes = parseUnifiedDiff(diff)
+    expect(changes).toEqual([{ line: 2, type: 'del', content: '' }])
+    const r = applyDiffToFile(file, changes)
+    expect(r.ok).toBe(true)
+    expect(readFileSync(file, 'utf-8')).toBe('a\nb\n')
+  })
+
   // UAT #6（P3）：任务边界清理写前快照——nf-bak 不残留工作区
   it('cleanupSnapshots：删除已登记快照 + 清空登记（无快照文件静默跳过）', () => {
     const f1 = path.join(TMP, 'c1.txt')
