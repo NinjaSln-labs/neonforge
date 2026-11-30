@@ -516,10 +516,21 @@ export function decideProtocolToolCall(
       'plan',
       {
         summary: a.summary as string,
-        files: (a.files as Array<{ path: string; reason: string }>).map((f) => ({
-          path: f.path,
-          reason: f.reason,
-        })),
+        // 2026-11-30 全量审计 P1-11：**持久化的必须是校验时使用的那个路径**。
+        //
+        // checkPlanFilePath 用 splitPathReason(rawPath).path 通过校验（「index.html（新建首页）」
+        // → 校验的是 index.html），但原实现把原始 f.path 原样存进 plannedFiles：
+        // 清单里躺着「index.html（新建首页）」，matchesPlannedPath 永远匹配不上真实目标，
+        // resolution 不可达（旧「evidence_missing 死锁」的同类回归）。
+        // 这里用同一个拆分函数产出，reason 缺省时用拆分出来的那半段补上。
+        files: (a.files as Array<{ path: string; reason?: unknown }>).map((f) => {
+          const split = splitPathReason(f.path)
+          const givenReason = typeof f.reason === 'string' ? f.reason.trim() : ''
+          return {
+            path: split.path,
+            reason: givenReason || split.reason,
+          }
+        }),
         assumptions: normalizeAssumptions(a.assumptions),
         verificationPlan: stringArrayOf(a.verification_plan),
       },

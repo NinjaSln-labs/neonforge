@@ -5,7 +5,11 @@ import {
   validateProtocolArgs,
   decideProtocolToolCall,
 } from '../../src/domain/protocolTools'
-import { initialState, type ConversationState } from '../../src/domain/conversationState'
+import {
+  initialState,
+  matchesPlannedPath,
+  type ConversationState,
+} from '../../src/domain/conversationState'
 
 // V1.5 Task 1.1 spec TDD：协议工具 schema 单源 + 参数校验器
 // 契约：
@@ -437,5 +441,75 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
     expect(r.action).toBe('invalid')
     if (r.action !== 'invalid') return
     expect(r.resultText).toContain('nonexistent')
+  })
+})
+
+// ============================================================================
+// 2026-11-30 全量审计 P1-11：校验用的路径 ≠ 持久化的路径
+//
+// checkPlanFilePath 用 splitPathReason(rawPath).path 判定（「index.html（新建首页）」校验的是
+// index.html），但原实现把原始 f.path 原样存进 PlanProposal → plannedFiles。
+// 清单里是「index.html（新建首页）」，而 matchesPlannedPath 拿真实目标 index.html 去比，
+// 永远匹配不上——写完了也判「未产出」，force 空转 / resolution 不可达。
+//
+// 契约：validator 接受 ⇒ decide 输出的 path 必须能被 matchesPlannedPath 命中真实目标。
+// ============================================================================
+describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', () => {
+  const st = initialState()
+  const withGoal: ConversationState = { ...st, goalConfirmed: true }
+
+  function planFiles(args: unknown): Array<{ path: string; reason: string }> {
+    const r = decideProtocolToolCall(withGoal, 'propose_plan', args)
+    expect(r.action).toBe('pending')
+    if (r.action !== 'pending' || r.content.kind !== 'plan') throw new Error('unreachable')
+    return (r.content.proposal as { files: Array<{ path: string; reason: string }> }).files
+  }
+
+  it('尾括号注释 → 存裸路径，并把括号内容作为 reason', () => {
+    const files = planFiles({
+      summary: '单页',
+      files: [{ path: 'index.html（新建首页）', reason: '' }],
+    })
+    expect(files).toEqual([{ path: 'index.html', reason: '新建首页' }])
+  })
+
+  it('动词前缀 → 剥掉动词（原样入库会让清单与真实文件对不上）', () => {
+    const files = planFiles({
+      summary: '改入口',
+      files: [{ path: '新建 src/App.jsx', reason: '调整组件结构' }],
+    })
+    expect(files[0]).toEqual({ path: 'src/App.jsx', reason: '调整组件结构' })
+  })
+
+  it('冒号说明 → 路径取冒号左侧，reason 用调用方给的那句', () => {
+    const files = planFiles({
+      summary: '两文件',
+      files: [{ path: 'game.js：游戏主循环', reason: '游戏入口' }],
+    })
+    expect(files[0]?.path).toBe('game.js')
+    expect(files[0]?.reason).toBe('游戏入口')
+  })
+
+  it('已经是干净路径 → 原样保留（修复不能改动正常输入）', () => {
+    const files = planFiles({
+      summary: '正常',
+      files: [{ path: 'src/App.tsx', reason: '核心组件' }],
+    })
+    expect(files).toEqual([{ path: 'src/App.tsx', reason: '核心组件' }])
+  })
+
+  it('契约：validator 接受 ⇒ 持久化路径可被 matchesPlannedPath 命中真实产出', () => {
+    // 模型实际会写出的路径（生产 write 用的就是这个）
+    const actual = 'index.html'
+    const v = validateProtocolArgs('propose_plan', {
+      summary: 's',
+      files: [{ path: 'index.html（新建首页）', reason: 'r' }],
+    })
+    expect(v.ok).toBe(true)
+    const files = planFiles({
+      summary: 's',
+      files: [{ path: 'index.html（新建首页）', reason: 'r' }],
+    })
+    expect(matchesPlannedPath(files[0]!.path, new Set([actual]))).toBe(true)
   })
 })
