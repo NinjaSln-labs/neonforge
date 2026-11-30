@@ -315,6 +315,7 @@ export default function ConversationPanel({
   })
   // P1-05 阶段 5：消息状态/持久化（历史恢复与决策点快照）
   const { messages, messagesRef, nextMsgId, setMessages, sessionReady } = useMessageStore({
+    rootPath,
     setPendingState,
     stateRef,
     stateVersion,

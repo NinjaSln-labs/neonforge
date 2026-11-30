@@ -515,7 +515,8 @@ export default function MainWorkspace({
     } catch {
       /* 主进程复位失败——renderer 新面板仍从空状态开始 */
     }
-    clearSession()
+    // 2026-11-30 P1-4：清空的是本项目的会话存档（rootPath 未变——「新问题」不换目录）
+    clearSession(rootPath)
     setChatKey((k) => k + 1)
   }
   // 会话 ID 持久化（per rootPath）——重启后 queue/acceptance/changeset 仍可定位

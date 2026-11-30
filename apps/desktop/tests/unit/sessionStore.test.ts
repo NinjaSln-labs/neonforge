@@ -250,3 +250,43 @@ describe('sessionStore decisionContent 序列化（S3——§8.2 E）', () => {
     expect(out[0].decisionContent).toBeUndefined()
   })
 })
+
+// ============================================================================
+// 2026-11-30 全量审计 P1-4：会话存档按项目根分键
+//
+// 原实现：会话 ID 按 rootPath 分键（workspaceSessionIdKey），但消息存档只有一个全局
+// `nf-session`。在项目 A 聊完再打开项目 B，B 会恢复出 A 的消息与任务快照——包括
+// goalConfirmed/planConfirmed 与已批准清单，等于让 A 的确认替 B 的写入开门。
+// ============================================================================
+describe('P1-4：消息存档按 rootPath 分键', () => {
+  beforeEach(() => stubLocalStorage())
+
+  it('两个项目各自存档，互不恢复对方的会话', () => {
+    saveSession([{ role: 'user', content: 'A 项目的需求' }], undefined, '/proj/a')
+    saveSession([{ role: 'user', content: 'B 项目的需求' }], undefined, '/proj/b')
+    expect(loadSessionSnapshot('/proj/a')?.messages[0]?.content).toBe('A 项目的需求')
+    expect(loadSessionSnapshot('/proj/b')?.messages[0]?.content).toBe('B 项目的需求')
+  })
+
+  it('新项目不会继承旧项目的任务快照（确认位）', () => {
+    const task = { goalConfirmed: true, planConfirmed: true }
+    saveSession([{ role: 'user', content: 'A' }], task as never, '/proj/a')
+    expect(loadSessionSnapshot('/proj/b')).toBeNull()
+  })
+
+  it('清空只影响本项目（另一项目的存档仍在）', () => {
+    saveSession([{ role: 'user', content: 'A' }], undefined, '/proj/a')
+    saveSession([{ role: 'user', content: 'B' }], undefined, '/proj/b')
+    clearSession('/proj/a')
+    expect(loadSessionSnapshot('/proj/a')).toBeNull()
+    expect(loadSessionSnapshot('/proj/b')?.messages[0]?.content).toBe('B')
+  })
+
+  it('无根路径沿用全局键（启动页/从零开始尚未建目录 = 同一上下文）', () => {
+    saveSession([{ role: 'user', content: '未建目录' }])
+    expect(loadSessionSnapshot(null)?.messages[0]?.content).toBe('未建目录')
+    expect(loadSessionSnapshot(undefined)?.messages[0]?.content).toBe('未建目录')
+    // 有根路径时不读全局键（否则项目 B 会捡到启动页的残留）
+    expect(loadSessionSnapshot('/proj/b')).toBeNull()
+  })
+})

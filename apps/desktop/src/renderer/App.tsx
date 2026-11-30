@@ -64,7 +64,8 @@ export default function App() {
           }}
           onNewProject={(prefill) => {
             setPrefillPrompt(prefill)
-            clearSession()
+            // 2026-11-30 P1-4：清的是**当前**项目根下的会话存档（存档已按 rootPath 分键）
+            clearSession(rootPath)
             saveProblems([])
             setRootPath(null)
             setScreen('workspace')

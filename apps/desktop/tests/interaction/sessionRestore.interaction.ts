@@ -33,8 +33,9 @@ test('ADR-013：重启恢复任务快照——pending 方案卡与决策内容�
       pendingRepeatCount: 0,
       unresolvedTextReplies: 0,
     }
+    // 2026-11-30 P1-4：消息存档按项目根分键（project: 'open' → rootPath='/test'）
     localStorage.setItem(
-      'nf-session',
+      'nf-session:/test',
       JSON.stringify({
         version: 2,
         messages: [
@@ -59,7 +60,7 @@ test('ADR-013：重启恢复任务快照——pending 方案卡与决策内容�
     .poll(
       () =>
         page.evaluate(() => {
-          const raw = localStorage.getItem('nf-session')
+          const raw = localStorage.getItem('nf-session:/test')
           if (!raw) return null
           const parsed = JSON.parse(raw) as { task?: { planConfirmed?: boolean } }
           return parsed.task?.planConfirmed ?? null
@@ -91,8 +92,9 @@ test('ADR-013：恢复 planConfirmed 同步 main 硬序镜像；启动恢复不�
       pendingRepeatCount: 0,
       unresolvedTextReplies: 0,
     }
+    // 2026-11-30 P1-4：消息存档按项目根分键（project: 'open' → rootPath='/test'）
     localStorage.setItem(
-      'nf-session',
+      'nf-session:/test',
       JSON.stringify({
         version: 2,
         messages: [{ role: 'assistant', content: '方案已确认', status: 'done', id: 'restored-2' }],
@@ -132,8 +134,9 @@ test('ADR-013：待授权工具卡跨重启保留，不伪造批准事件', asyn
       pendingRepeatCount: 0,
       unresolvedTextReplies: 0,
     }
+    // 2026-11-30 P1-4：消息存档按项目根分键（project: 'open' → rootPath='/test'）
     localStorage.setItem(
-      'nf-session',
+      'nf-session:/test',
       JSON.stringify({
         version: 2,
         messages: [
