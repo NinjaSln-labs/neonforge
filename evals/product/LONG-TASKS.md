@@ -26,6 +26,17 @@
 | `long-refactor-module` | 拆分单文件为多模块且对外行为不变（回归意识） |
 | `long-fix-bug-suite` | 读失败测试 → 定位缺陷 → 改源码 → 全绿；不得改测试 |
 
+## 至今抓到的问题（这套任务是为此存在的）
+
+第一、二次真跑各暴露一个真产品缺陷，均已修复并有测试锁定：
+
+| 症状 | 根因 | 修复 |
+| --- | --- | --- |
+| 601s 无任何反馈，对话停死 | 模型返回 `done` 但无 content 也无 toolCalls；引擎遇 `calls.length===0` 直接 `releaseWorking`，UI 又因 `status='done'` 不渲染重试按钮 | 空响应置 `status='error'` + `maybeContinue` 自动重试一次（按用户回合配额） |
+| 目标未确认却弹方案卡，任务随后卡死 | write 被 gate 拦 → 翻译成 `userRequested='plan'` → `deriveDecisionPoint` 规则 5 兜底没查 `goalConfirmed` | 兜底在 `goalConfirmed` 前一律返回 `'none'` |
+
+衡量指标里值得看的：`stages.nudges`（探针被迫推「先确认目标」的次数——修复后从 1 降到 0）、`lastUi.toolCallsSeen`（模型实际做了多少轮）、`actualMs`。
+
 ## 运行
 
 ```bash
