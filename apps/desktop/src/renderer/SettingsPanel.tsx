@@ -326,8 +326,21 @@ export default function SettingsPanel({
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelBusy, setModelBusy] = useState(false)
   const [modelMsg, setModelMsg] = useState<string | null>(null)
-  const loadModels = () => {
+  // 2026-12-01 审计 P2：busy 用引用计数而不是布尔——loadModels 与 changeModel 共享
+  // 同一个 UI 可用性标志，但各自的 finally 都会 setModelBusy(false)。原实现里第一次
+  // 请求返回就把按钮解锁（第二次还在途），用户连点会并发切换模型，最终生效的是
+  // 服务器上最后一个返回的，而不是界面上最后选的。
+  const busyCountRef = useRef(0)
+  const enterBusy = () => {
+    busyCountRef.current += 1
     setModelBusy(true)
+  }
+  const leaveBusy = () => {
+    busyCountRef.current = Math.max(0, busyCountRef.current - 1)
+    if (busyCountRef.current === 0) setModelBusy(false)
+  }
+  const loadModels = () => {
+    enterBusy()
     void window.neonforge.gateway
       ?.listModels?.()
       .then((r) => {
@@ -340,14 +353,18 @@ export default function SettingsPanel({
           setModelMsg(r?.error === 'no-key' ? '未配置 Key，无法拉取模型列表' : '模型列表获取失败')
         }
       })
-      .finally(() => setModelBusy(false))
+      .finally(leaveBusy)
   }
   useEffect(() => {
     void window.neonforge.gateway?.activeModel?.().then((m) => setActiveModel(m ?? null))
     loadModels()
+    // 仅挂载时拉一次（loadModels 是组件内闭包，加入依赖会在每次渲染重跑）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const changeModel = (modelId: string) => {
-    setModelBusy(true)
+    // 负对照：改回布尔 busy → 第一次请求的 finally 清掉 busy，第二次请求还没回来按钮就可点。
+    if (busyCountRef.current > 0) return
+    enterBusy()
     void window.neonforge.gateway
       ?.setModel?.(modelId || null)
       .then((r) => {
@@ -358,7 +375,7 @@ export default function SettingsPanel({
           setModelMsg(r?.error ?? '模型切换失败')
         }
       })
-      .finally(() => setModelBusy(false))
+      .finally(leaveBusy)
   }
   const modelChoices = Array.from(
     new Set([...modelOptions, ...(activeModel?.upstream ? [activeModel.upstream] : [])]),
