@@ -59,7 +59,8 @@ export class PriceStore {
     const table = validatePriceTable(input)
     const dir = path.dirname(this.filePath)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    const tmp = `${this.filePath}.tmp`
+    // 2026-12-01 审计 P2：固定 `.tmp` 名在并发写时互相踩——带 pid+随机后缀。
+    const tmp = `${this.filePath}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`
     writeFileSync(tmp, JSON.stringify(table, null, 2), { mode: 0o600 })
     renameSync(tmp, this.filePath)
     return table

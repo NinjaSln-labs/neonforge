@@ -58,7 +58,9 @@ export class BudgetStore {
         : {}
       const dir = path.dirname(this.filePath)
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-      const tmp = `${this.filePath}.tmp`
+      // 2026-12-01 审计 P2：固定 `.tmp` 名在双实例并发写时互相覆盖（一个实例 rename 走
+      // 另一个已写入的临时文件或读到别人的半截内容）→ 带 pid+随机后缀。
+      const tmp = `${this.filePath}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`
       writeFileSync(tmp, JSON.stringify({ ...existing, notifiedPeriod: period }, null, 2), {
         mode: 0o600,
       })
@@ -72,7 +74,7 @@ export class BudgetStore {
     const settings = validateBudgetSettings(input)
     const dir = path.dirname(this.filePath)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    const tmp = `${this.filePath}.tmp`
+    const tmp = `${this.filePath}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`
     // 保留 notifiedPeriod（改预算不应清掉「本月已提醒」——否则同月再提醒一次）
     const prior = this.notifiedPeriod()
     writeFileSync(

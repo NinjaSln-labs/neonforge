@@ -3,7 +3,8 @@
 // V1 降级说明：macOS 未签名 Electron 的 safeStorage（keychain）重启后可能解密失败——
 // 需要稳定明文副本时显式设置 NEONFORGE_ALLOW_PLAINTEXT_KEY=1；否则推荐环境变量/凭据文件。
 import { app, safeStorage } from 'electron'
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { writeJsonAtomic } from './jsonFile.js'
 import path from 'node:path'
 import {
   DEFAULT_PROVIDER_ID,
@@ -175,6 +176,11 @@ export class ConfigStore {
     this.reload()
   }
 
+  /** 原子落盘（tmp+fsync+rename，2026-12-01 审计 P2）：截断写会静默清空全部配置。 */
+  private persist(): void {
+    writeJsonAtomic(configPath(), this.config)
+  }
+
   /** NF_TEST_USERDATA 等 setPath 之后重读——构造期可能已读到默认 userData */
   reload(): void {
     try {
@@ -324,7 +330,7 @@ export class ConfigStore {
     if (mid) next.modelId = mid
     else delete next.modelId
     this.config = next
-    writeFileSync(configPath(), JSON.stringify(this.config, null, 2), { mode: 0o600 })
+    this.persist()
   }
 
   /** 切换显式模型（不改 Key）；null = 回到档位自动解析。 */
@@ -337,7 +343,7 @@ export class ConfigStore {
     if (mid) next.modelId = mid
     else delete next.modelId
     this.config = next
-    writeFileSync(configPath(), JSON.stringify(this.config, null, 2), { mode: 0o600 })
+    this.persist()
   }
 
   clearApiKey(): void {
@@ -346,7 +352,7 @@ export class ConfigStore {
     delete this.config.apiKeyStoredAt
     delete this.config.providerId
     delete this.config.modelId
-    writeFileSync(configPath(), JSON.stringify(this.config, null, 2), { mode: 0o600 })
+    this.persist()
   }
 
   getWebAccess(): WebAccessConfig {
@@ -446,7 +452,7 @@ export class ConfigStore {
       delete next.webAccessBuiltin
     }
     this.config = next
-    writeFileSync(configPath(), JSON.stringify(this.config, null, 2), { mode: 0o600 })
+    this.persist()
     return this.getWebAccess()
   }
 }

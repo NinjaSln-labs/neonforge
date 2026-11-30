@@ -1,6 +1,7 @@
 // 问题台账 main 权威存储 + 同步编排（ADR-018 / GitHub #15）。
 import {
   existsSync,
+  fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -12,6 +13,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { syncDirBestEffort } from './fsDurability.js'
 import {
   mergeProblemLedgers,
   normalizeProblemLedger,
@@ -77,10 +79,14 @@ function writeAtomic(file: string, content: string): void {
   const fd = openSync(tmp, 'wx', 0o600)
   try {
     writeFileSync(fd, content, 'utf-8')
+    // 2026-12-01 审计 P2：本地台账是 ADR-018 冲突合并的基线——rename 前不 fsync，
+    // 断电后可能留下「目录里是新名字、内容还是 0 字节」的文件，下次读取直接判损坏。
+    fsyncSync(fd)
   } finally {
     closeSync(fd)
   }
   renameSync(tmp, file)
+  syncDirBestEffort(path.dirname(file))
 }
 
 /** 路径本身或任意祖先处于 git 仓库 → 视为受版本控制目录（ADR-018 §5）。 */

@@ -54,6 +54,9 @@ export class WorkspaceService {
     const entries: DirEntry[] = []
     for (const name of names) {
       if (IGNORE.has(name) || name.startsWith('._')) continue
+      // 2026-12-01 全量审计 P2：写前快照 `<file>.nf-bak` 是内部实现细节，不是项目产物——
+      // 混进文件树会让用户误点、误编辑（下次回滚把编辑过的快照当基线恢复）。
+      if (name.endsWith('.nf-bak')) continue
       const full = path.join(dirPath, name)
       try {
         const st = statSync(full)
