@@ -845,7 +845,17 @@ export interface ActionGateResult {
   risk: 'low' | 'medium' | 'high'
 }
 
-/** 动作属性门（属性判定 + 放行/询问/拦截——不变量 3 的第二维） */
+/** 动作属性门（属性判定 + 放行/询问/拦截——不变量 3 的第二维）
+ *
+ * 2026-12-01 全量审计 D-4：**生产没有 policy 生产者**——`useChatStream` 调用 `canExecute`
+ * 时不传 policy，`hazardous` 因此恒为默认的 `'ask'`，`actionGate` 永不返回 `deny`。
+ * 现行语义是「属性判定复用器」：
+ *   · `allow` 只读 / 清单内写入 → 直接放行；
+ *   · `ask` → `canExecute` 放行给执行层，由 main 的 needApproval 授权卡消费（真实「询问」）；
+ *   · `deny` → 仅在显式传入 policy（如 `{ hazardous: 'deny' }`）时出现——供将来的策略来源
+ *     （设置页「高危一律拒绝」之类）接线，今天没有 UI 生产者。
+ * spec 的「以动作属性决定放行/询问/拦截」在此意义上成立：询问 = 授权卡，拦截 = policy deny。
+ * 若将来补策略来源，唯一接线点是 `useChatStream` 的 `canExecute(..., policy)`。 */
 export function actionGate(
   action: ExecAction,
   inPlanned: boolean,
