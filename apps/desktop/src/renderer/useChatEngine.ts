@@ -52,7 +52,8 @@ export interface ChatEngineDeps {
    *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
   onTurnSettled?: (failed: boolean) => void
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
-  pendingSendRef: RefObject<string[]>
+  /** 排队消息：文本 + 来源标记（fromCard 若不随队传递，出队时会被当成用户新输入 → 造假问题） */
+  pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
   prevReadFilesRef: RefObject<Set<string>>
   recentFilesExternal?: string[]
   confirm: Confirm
@@ -65,6 +66,8 @@ export interface ChatEngineDeps {
       text?: string
       queued?: boolean
       clarification?: boolean
+      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
+      fromCard?: boolean
     }) => Promise<void>
   >
   sessionId: string
@@ -627,7 +630,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // silent 打断不走这里：系统消息马上开启新回合，其 finally 会按序 flush。
     if (source === 'button' && pendingSendRef.current.length > 0) {
       const queued = pendingSendRef.current.splice(0)
-      const restored = [...queued, inputRef.current]
+      // 2026-11-30 P1-2：卡文案不是用户草稿——停止后不回填输入框
+      const restored = [...queued.filter((q) => !q.fromCard).map((q) => q.text), inputRef.current]
         // 系统对账引导属于被放弃的回合（不是用户草稿）——停止后不退回输入框
         .filter((s) => !isSystemNudgeText(s))
         .map((s) => s.trim())
@@ -645,7 +649,10 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     const pending = pendingSendRef.current.shift()
     if (!pending) return
     // 直送——不经输入框（避免 pending 文案闪进 textarea）
-    setTimeout(() => void sendRef.current({ text: pending, queued: true }), 50)
+    setTimeout(
+      () => void sendRef.current({ text: pending.text, queued: true, fromCard: pending.fromCard }),
+      50,
+    )
   }
 
   // 2026-08-06 只说不做第 5 次升级：send 支持 silent（自动续聊——不显示用户气泡）
@@ -656,6 +663,17 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     queued?: boolean
     /** ADR-014：结构化澄清回答——不得触发 pending 文本确认/拒绝分流 */
     clarification?: boolean
+    /**
+     * 2026-11-30 全量审计 P1-2：**确认卡按钮**发出的固定文案走专用通道。
+     *
+     * 原实现卡按钮直接 `sendRef.current({ text: '确认，目标清楚了' })`，与用户打字同路——
+     * `onUserMessage` 被无条件触发 → `MainWorkspace.handleUserMessage` 里
+     * `createProblem(text)` 给每张卡都造一条假问题；`lastPromptRef` 也被覆盖，
+     * 交付包「再跑一遍」于是发送「确认，目标清楚了」而不是原始需求。
+     *
+     * 卡文案不是用户的新输入：不建问题、不更新 lastPromptRef、不进 chatLog 的用户面。
+     */
+    fromCard?: boolean
   }) => {
     const fromBox = opts?.text === undefined
     const fromQueue = Boolean(opts?.queued)
@@ -706,7 +724,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         // 只存 pending——消息显示/onUserMessage（确认词处理）由 flush 后 send 统一执行一次
         // （原排队时 push + flush 后 send 再 push = 重复用户消息——398 实测两条「可以」）
         console.log('[conversation] 处理中发送——排队衔接（当前轮完成后自动发送；要停请点停止按钮）')
-        pendingSendRef.current.push(text)
+        pendingSendRef.current.push({ text, fromCard: opts?.fromCard })
         return
       }
       console.log('[conversation] 待授权中发送——新指令直接处理（未批准给新指令）')
@@ -762,7 +780,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         }
       }
       // 13 复跑入口：上报用户输入（真实交付包 rerunPrompt 用）
-      onUserMessage?.(text)
+      // 2026-11-30 P1-2：确认卡按钮的固定文案不是用户新输入——不上报（否则每张卡造一条假问题、
+      // 并把 rerunPrompt 覆盖成「确认，目标清楚了」）
+      if (!opts?.fromCard) onUserMessage?.(text)
       // 2026-08-04：对话日志（自动记录用户消息——与 assistant done 互补成完整对话）；2026-08-08 会话归属
       tlog('conversation.message_sent', { content: text }, 'user')
       // ADR-010 T2：pending 存在期间的用户文本回复计数（用户在试图用文字确认——A-024 主动检测）

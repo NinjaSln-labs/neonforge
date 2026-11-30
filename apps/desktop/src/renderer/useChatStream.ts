@@ -62,6 +62,8 @@ export interface ApplyChunkDeps {
       text?: string
       queued?: boolean
       clarification?: boolean
+      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
+      fromCard?: boolean
     }) => Promise<void>
   >
   sessionId: string

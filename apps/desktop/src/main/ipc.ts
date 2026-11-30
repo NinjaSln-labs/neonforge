@@ -9,7 +9,7 @@ import {
 } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import { parseUnifiedDiff, applyDiffToFile, snapshot, cleanupSnapshots } from './applyDiff.js'
-import { gateway, classifyGatewayError } from './gateway.js'
+import { gateway, classifyGatewayError, type GatewayUsage } from './gateway.js'
 import { configStore } from './configStore.js'
 import { isProviderId, listProviders, normalizeModelId } from './providers/index.js'
 import { workspace } from './workspace.js'
@@ -34,7 +34,12 @@ import { compaction } from './compact.js'
 import { appendChatLog, exportChatLog } from './chatLog.js'
 import { logTimeline } from './timelineLogger.js'
 import { runVerificationCommands } from './verification.js'
-import { createUsageEntry, evaluateBudget, summarizeUsage } from '../domain/usageLedger.js'
+import {
+  createUsageEntry,
+  evaluateBudget,
+  summarizeUsage,
+  isUsageUnknown,
+} from '../domain/usageLedger.js'
 import { getBudgetStore } from './budgetStore.instance.js'
 import { getPriceStore } from './priceStore.instance.js'
 import { getUsageStore } from './usageStore.instance.js'
@@ -81,6 +86,70 @@ export function registerIpc(): void {
   // 2026-11-29 审计修复（P1-3-8）：原为进程内 Set（`global:<limit>`）——重启后同月重复提醒、
   // 跨月永不提醒（key 里没有周期维度）。改为**持久化的周期键**：`YYYY-MM:<limit>`。
   const currentPeriodKey = () => new Date().toISOString().slice(0, 7) // YYYY-MM
+  /**
+   * 2026-11-30 全量审计 P1-7：用量入账的唯一实现（主流/摘要等辅助请求共用）。
+   *
+   * 抽出来之前，主流的 onUsage 是内联的一大段；摘要/预热调用根本没有入账点。
+   * 长会话里压缩摘要往往是最大单笔输入（整段历史进 prompt），不计入预算就是系统性低估。
+   */
+  const recordUsage = (
+    u: GatewayUsage | null,
+    opts: { sessionId?: string; taskId?: string; kind?: string },
+  ): void => {
+    const at = new Date().toISOString()
+    const usageUnknown = isUsageUnknown(u)
+    const entry = createUsageEntry(
+      {
+        id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        at,
+        provider: u?.providerId ?? configStore.getProviderId(),
+        model: u?.model ?? configStore.getModelId() ?? '',
+        promptTokens: u?.promptTokens ?? 0,
+        completionTokens: u?.completionTokens ?? 0,
+        reasoningTokens: u?.reasoningTokens ?? 0,
+        cacheHitTokens: u?.cacheHitTokens ?? null,
+        cacheMissTokens: u?.cacheMissTokens ?? null,
+        sessionId: opts.sessionId,
+        ...(opts.taskId ? { taskId: opts.taskId } : {}),
+        ...(usageUnknown ? { usageUnknown: true } : {}),
+      },
+      getPriceStore().load(),
+    )
+    getUsageStore().record(entry)
+    logTimeline({
+      session: opts.sessionId,
+      type: 'usage.recorded',
+      role: 'system',
+      detail: {
+        provider: entry.provider,
+        model: entry.model,
+        // 2026-11-30 P1-7：reasoning 是 completion 的子集——总量不再数两遍
+        tokens: entry.usageUnknown ? null : entry.promptTokens + entry.completionTokens,
+        cost: entry.cost,
+        ...(entry.usageUnknown ? { usageUnknown: true } : {}),
+        ...(opts.kind ? { kind: opts.kind } : {}),
+      },
+    })
+    // 预算提醒：达到阈值 → 事件一次；默认不硬中断（pauseOnReach 由 renderer 在安全点检查）
+    const settings = getBudgetStore().load()
+    if (settings.limitUsd !== null) {
+      const state = evaluateBudget(currentPeriodSummary(), settings.limitUsd)
+      const key = `${currentPeriodKey()}:${settings.limitUsd}`
+      if (state.reached && getBudgetStore().notifiedPeriod() !== key) {
+        getBudgetStore().markNotified(key)
+        logTimeline({
+          session: opts.sessionId,
+          type: 'usage.budget_threshold_reached',
+          role: 'system',
+          detail: { limit: settings.limitUsd, spent: state.spent },
+        })
+      }
+    }
+  }
+  /** 辅助请求（压缩摘要等）入账：与主流同一张台账、同一套预算判定。 */
+  const recordAuxUsage = (u: GatewayUsage | null, sessionId?: string): void => {
+    recordUsage(u, { sessionId, kind: 'aux' })
+  }
   // D3（ADR-005）：启动恢复——write 门控布尔镜像从 store 同步（批准事实跨重启；renderer 挂载时另经 planned-files:load 恢复清单）
   syncPlanApprovedFromStore()
   // 2026-11-15 审查修复：env/凭据文件来源的 Web Key 不回传 renderer——
@@ -395,65 +464,9 @@ export function registerIpc(): void {
           onDelta: (chunk) =>
             send(chunk.type, chunk.text, 'toolCall' in chunk ? chunk.toolCall : undefined),
           // BC-12：Provider 真实 usage → 本机用量台账（不含内容；sessionId 由 renderer 传入）
-          // 2026-11-29 审计修复：Provider 未返回 usage（默认接入方不声明 streamUsage）时仍落一条
-          // 「计量未知」条目——spec 要求「缺少 usage → 标记 unknown」，原实现整条不记，
-          // 导致用量面板恒空、成本恒未知、预算永不触发。未知条目不计入 token 汇总。
-          onUsage: (u) => {
-            const at = new Date().toISOString()
-            // u 为 null = Provider 未给 usage；字段为 null = 该字段缺失（同样视为未知维度）
-            const usageUnknown =
-              u === null ||
-              u.promptTokens === null ||
-              u.completionTokens === null ||
-              u.reasoningTokens === null
-            const entry = createUsageEntry(
-              {
-                id: `usage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                at,
-                provider: u?.providerId ?? configStore.getProviderId(),
-                model: u?.model ?? configStore.getModelId() ?? '',
-                promptTokens: u?.promptTokens ?? 0,
-                completionTokens: u?.completionTokens ?? 0,
-                reasoningTokens: u?.reasoningTokens ?? 0,
-                cacheHitTokens: u?.cacheHitTokens ?? null,
-                cacheMissTokens: u?.cacheMissTokens ?? null,
-                sessionId: opts.sessionId,
-                ...(opts.taskId ? { taskId: opts.taskId } : {}),
-                ...(usageUnknown ? { usageUnknown: true } : {}),
-              },
-              getPriceStore().load(),
-            )
-            getUsageStore().record(entry)
-            logTimeline({
-              session: opts.sessionId,
-              type: 'usage.recorded',
-              role: 'system',
-              detail: {
-                provider: entry.provider,
-                model: entry.model,
-                tokens: entry.usageUnknown
-                  ? null
-                  : entry.promptTokens + entry.completionTokens + entry.reasoningTokens,
-                cost: entry.cost,
-                ...(entry.usageUnknown ? { usageUnknown: true } : {}),
-              },
-            })
-            // 预算提醒：达到阈值 → 事件一次；默认不硬中断（pauseOnReach 由 renderer 在安全点检查）
-            const settings = getBudgetStore().load()
-            if (settings.limitUsd !== null) {
-              const state = evaluateBudget(currentPeriodSummary(), settings.limitUsd)
-              const key = `${currentPeriodKey()}:${settings.limitUsd}`
-              if (state.reached && getBudgetStore().notifiedPeriod() !== key) {
-                getBudgetStore().markNotified(key)
-                logTimeline({
-                  session: opts.sessionId,
-                  type: 'usage.budget_threshold_reached',
-                  role: 'system',
-                  detail: { limit: settings.limitUsd, spent: state.spent },
-                })
-              }
-            }
-          },
+          // 2026-11-29：Provider 未返回 usage 时仍落一条「计量未知」条目（spec：缺少 usage → 标记 unknown）
+          // 2026-11-30 全量审计 P1-7：判定与入账统一走 recordUsage（见下方共用实现）
+          onUsage: (u) => recordUsage(u, { sessionId: opts.sessionId, taskId: opts.taskId }),
         })
         return { ok: true }
       } catch (e) {
@@ -1090,17 +1103,26 @@ export function registerIpc(): void {
   // ticket 11 Compaction：对话历史压缩（触发判定 + 真实摘要 compactor——Gateway.summarize）
   ipcMain.handle(
     'compaction:compact',
-    async (_e, opts: { history: Array<{ role: string; content: string | null }> }) => {
+    async (
+      _e,
+      opts: { history: Array<{ role: string; content: string | null }>; sessionId?: string },
+    ) => {
       const apiKey = configStore.getApiKey()
       if (!apiKey) return { ok: false, error: '无 API Key——无法压缩' }
       if (!compaction.shouldCompact(opts.history ?? []))
         return { ok: false, error: '历史未达压缩阈值' }
       const providerId = configStore.getProviderId()
-      return compaction.compact(
+      const r = await compaction.compact(
         apiKey,
         (k, h) => gateway.summarize(k, h, providerId, configStore.getModelId()),
         opts.history ?? [],
       )
+      // 2026-11-30 全量审计 P1-7：摘要请求同样计费（长会话里往往是最大单笔输入）——
+      // 原实现完全不记账，预算与用量面板系统性低估。此处按普通用量条目入账。
+      if (r.ok && r.usage) {
+        recordAuxUsage(r.usage, opts.sessionId)
+      }
+      return r
     },
   )
   // S4 完成对账 V1a：系统代跑只读验证命令（fail-closed——非只读不执行；超时/截断护栏见 verification.ts）

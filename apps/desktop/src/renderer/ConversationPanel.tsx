@@ -247,6 +247,8 @@ export default function ConversationPanel({
       text?: string
       queued?: boolean
       clarification?: boolean
+      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
+      fromCard?: boolean
     }) => Promise<void>
   >(async () => {})
   // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
@@ -459,7 +461,7 @@ export default function ConversationPanel({
   // evidence_missing 后纯文本收尾 → 再催 report_completion（每会话最多 1 次；对齐 planReject nudge）
   const evidenceReportNudgedRef = useRef(false)
   // 排队衔接（输入≠打断）——多槽队列（连续发送按序送达；verifyThenResolve 对账引导也写入此队列）
-  const pendingSendRef = useRef<string[]>([])
+  const pendingSendRef = useRef<Array<{ text: string; fromCard?: boolean }>>([])
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight })
@@ -857,7 +859,7 @@ export default function ConversationPanel({
                           confirm('goal')
                           tlog('card.resolved', { card: 'goal', action: 'confirm' }, 'system')
                           onGoalConfirmed?.(confirmedGoal)
-                          void sendRef.current({ text: '确认，目标清楚了' })
+                          void sendRef.current({ text: '确认，目标清楚了', fromCard: true })
                         }}
                         onReject={(reason) => {
                           // 2026-11-24 审计：原因由 RejectReasonPicker 选择（设计 02）——不再硬编码 direction
@@ -869,7 +871,7 @@ export default function ConversationPanel({
                             'system',
                           )
                           onGoalRejected?.()
-                          void sendRef.current({ text: '目标需要重新描述一下' })
+                          void sendRef.current({ text: '目标需要重新描述一下', fromCard: true })
                         }}
                       />
                     ) : null}
@@ -895,7 +897,7 @@ export default function ConversationPanel({
                           planRejectNudgedRef.current = false
                           tlog('card.resolved', { card: 'execution', action: 'confirm' }, 'system')
                           onPlanConfirmed?.()
-                          void sendRef.current({ text: '确认，按方案执行' })
+                          void sendRef.current({ text: '确认，按方案执行', fromCard: true })
                         }}
                         onReject={(reason) => {
                           // 2026-11-24 审计：「修改方案」= modify（设计 02：kind 固定，不经选择器）；
@@ -909,7 +911,7 @@ export default function ConversationPanel({
                             'system',
                           )
                           onPlanRejected?.()
-                          void sendRef.current({ text: '方案需要调整一下' })
+                          void sendRef.current({ text: '方案需要调整一下', fromCard: true })
                         }}
                         onRepropose={(reason) => {
                           // 「重出」：要求模型完整重新给方案（modify + 明确文本）
@@ -922,7 +924,7 @@ export default function ConversationPanel({
                             'system',
                           )
                           onPlanRejected?.()
-                          void sendRef.current({ text: '请重新给出完整方案' })
+                          void sendRef.current({ text: '请重新给出完整方案', fromCard: true })
                         }}
                       />
                     ) : null}
@@ -948,7 +950,7 @@ export default function ConversationPanel({
                             { card: 'achievement', action: 'confirm' },
                             'system',
                           )
-                          void sendRef.current({ text: '已解决，谢谢' })
+                          void sendRef.current({ text: '已解决，谢谢', fromCard: true })
                         }}
                         onReject={(reason) => {
                           // 2026-11-24 审计：「还要改」原因由 RejectReasonPicker 选择（原硬编码 scope）
@@ -1298,7 +1300,7 @@ export default function ConversationPanel({
                       planRejectNudgedRef.current = false
                       onPlanConfirmed?.()
                     }
-                    void sendRef.current({ text: confirmText })
+                    void sendRef.current({ text: confirmText, fromCard: true })
                   }}
                 >
                   确认执行
@@ -1347,7 +1349,7 @@ export default function ConversationPanel({
                       planRejectNudgedRef.current = false
                       onPlanConfirmed?.()
                     }
-                    void sendRef.current({ text: confirmText })
+                    void sendRef.current({ text: confirmText, fromCard: true })
                   }}
                 >
                   由搭档全权决定

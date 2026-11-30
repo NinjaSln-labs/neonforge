@@ -428,6 +428,7 @@ export interface NeonForgeBridge {
   compaction: {
     compact: (
       history: Array<{ role: string; content: string | null; reasoning_content?: string }>,
+      sessionId?: string,
     ) => Promise<
       | {
           ok: true

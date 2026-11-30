@@ -471,6 +471,14 @@ export default function MainWorkspace({
   }, [refreshModelLabel, showSettings])
   // 08 快捷键（D0 §6）：⌘, 打开/关闭设置 + ⌘N 新任务（全局）
   const handleNew = () => {
+    // 2026-11-30 全量审计 P1-3 / P1-8：切换会话前必须**真正收口**在途回合。
+    //
+    // 原实现只换 sessionId + 清 UI 状态：main 侧 HTTP 继续跑（token 继续计费）、
+    // 队列条目永不停下也永不结束（下一回合还会把它伪造成 completed）、
+    // 旧面板卸载后 chunk 无人接收——用户的回复直接消失。
+    // 先让旧回合明确失败收口，再发停止信号（停止走既有的 stopRequest 通道，含 main 侧 abort）。
+    abandonRunningTurn('任务被新问题中止')
+    setStopRequest((n) => n + 1)
     const nextSession = createSessionId()
     setSessionId(nextSession)
     sessionIdRef.current = nextSession
@@ -742,17 +750,39 @@ export default function MainWorkspace({
     setChatTab('chat')
     setRerunRequest(entry.title)
   }
-  const handleTurnSettled = (failed: boolean) => {
+  /**
+   * 2026-11-30 全量审计 P1-8 / P1-20：回合收口必须**认回合归属**，不能认「当前会话」。
+   *
+   * 原实现（P1 修复时引入）只记住「哪一条队列任务在跑」，收口时不校验它属于哪个会话：
+   * 用户在任务跑着时点「新问题」（或从队列切到另一条任务），新会话第一个回合结束就会
+   * 拿旧 sessionId 的 entryId 去 finish——把**旧**任务标成完成/失败，而真正被打断的那条
+   * 永远停在 running（还占着单活跃位）。
+   *
+   * 现在收口带 sid 校验；不匹配时只清 ref（新回合与它无关），不伪造结果。
+   */
+  const settleStartedQueueEntry = (failed: boolean, reason?: string, sid?: string): void => {
     const started = startedQueueEntryRef.current
-    if (!started) return // 不是从队列开跑的回合（普通对话）——队列无关
+    if (!started) return
+    // 有 sid 且不匹配 → 本回合不是那条任务——不动它，也不清 ref（它仍在跑）
+    if (sid && started.sessionId !== sid) return
     startedQueueEntryRef.current = null
     void window.neonforge.queue?.finish?.(
       started.sessionId,
       started.entryId,
       failed ? 'failed' : 'completed',
-      failed ? '执行失败' : undefined,
+      failed ? reason : undefined,
     )
     setQueueRefreshKey((k) => k + 1)
+  }
+  /**
+   * 2026-11-30 全量审计 P1-8：会话切换前先把旧回合**明确收口**。
+   * 在跑的队列任务不能静默变成孤儿——它被打断是事实，就记成 failed 并写原因。
+   */
+  const abandonRunningTurn = (reason: string): void => {
+    settleStartedQueueEntry(true, reason)
+  }
+  const handleTurnSettled = (failed: boolean) => {
+    settleStartedQueueEntry(failed, failed ? '执行失败' : undefined, sessionIdRef.current)
   }
   // BC-11：授权结果 → 仅批准时恢复队列；拒绝保持 blocked（用户可取消/修改后恢复）
   const handleApprovalResolved = (result: 'approved' | 'rejected') => {
@@ -904,7 +934,13 @@ export default function MainWorkspace({
           </p>
         ) : null}
         <div className="nf-panel__body">
-          {chatTab === 'chat' ? (
+          {/* 2026-11-30 全量审计 P1-3：对话面板**保活**，不再随 Tab 条件卸载。
+              原实现 `chatTab === 'chat' ? <ConversationPanel/> : <TaskPanel/>`——切到「任务」Tab
+              会卸载面板，`onStreamChunk` 监听随之摘掉（ConversationPanel.tsx:216-220），
+              后续 chunk 无人接收：本轮回复直接从 UI 消失、存档只剩 user 消息，
+              而 main 侧 HTTP 照跑、token 照计费（只有 stopGeneration 会真正 abort）。
+              CSS 隐藏而非卸载：流所有权与消息状态留在原处，切回来仍是同一条对话。 */}
+          <div style={chatTab === 'chat' ? undefined : { display: 'none' }}>
             <ConversationPanel
               key={chatKey}
               rootPath={rootPath}
@@ -934,7 +970,9 @@ export default function MainWorkspace({
               onSessionStart={handleSessionStart}
               sessionId={sessionId}
             />
-          ) : (
+          </div>
+          {/* TaskPanel 仍按需挂载（它只读队列状态，卸载无副作用） */}
+          {chatTab === 'tasks' ? (
             <TaskPanel
               sessionId={sessionId}
               refreshKey={queueRefreshKey}
@@ -946,7 +984,7 @@ export default function MainWorkspace({
               }}
               rootPath={rootPath}
             />
-          )}
+          ) : null}
         </div>
       </aside>
 

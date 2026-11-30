@@ -20,7 +20,7 @@ export interface EvidenceVerificationDeps {
   evidenceGuideCountRef: RefObject<number>
   onActionPromiseHint?: (hint: string | null) => void
   /** 排队队列（对账引导在 working 时入队，按序 flush） */
-  pendingSendRef: RefObject<string[]>
+  pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
   rootPath?: string | null
   sendRef: RefObject<
     (opts?: { silent?: boolean; text?: string; queued?: boolean }) => Promise<void>
@@ -133,7 +133,7 @@ export function useEvidenceVerification(
         // mock/续聊轮次，S4-3 实证「已解决」卡不出）。working 中写入 pending，等本轮 finally flush。
         const nudge = `【系统对账·非用户发言】${guide}`
         if (sessionRef.current !== sid) return // 回合已停止/被新回合接管——不写旧引导
-        if (workingRef.current) pendingSendRef.current.push(nudge)
+        if (workingRef.current) pendingSendRef.current.push({ text: nudge })
         else void sendRef.current({ silent: true, text: nudge })
       } else {
         // A-015（V1.5-S4）：对账失败用户侧可见提示——无回填引导（或达防死循环上限停止自动 send）时，
