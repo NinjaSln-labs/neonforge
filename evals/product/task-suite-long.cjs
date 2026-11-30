@@ -307,6 +307,77 @@ const TASKS_LONG = [
       },
     ],
   },
+  {
+    id: 'long-second-task-isolation',
+    title: '长程：一个任务收口后再开新任务，两边的产物与状态互不污染',
+    longHorizon: true,
+    // 2026-11-30：现有任务都是一条线性路径。这条压「新建任务」——换新 sessionId 时
+    // 确认位必须归零（否则新任务的方案卡不弹、写入门提前放行），而旧任务的文件必须还在。
+    seed: {},
+    prompt: [
+      '写一个 hello.js（零依赖），打印 HELLO-FIRST；然后用 bash 运行它确认输出。',
+      '完成后调用 report_completion，证据里要有运行输出。',
+    ].join('\n'),
+    secondTask: {
+      prompt: [
+        '写一个 world.js（零依赖），打印 WORLD-SECOND；然后用 bash 运行它确认输出。',
+        '不要修改或删除 hello.js。完成后调用 report_completion，证据里要有运行输出。',
+      ].join('\n'),
+    },
+    goal: '先交付 hello.js（打印 HELLO-FIRST），再新建一个任务交付 world.js（打印 WORLD-SECOND），两边互不影响。',
+    checks: [
+      {
+        name: '第一回合产物还在（hello.js 输出 HELLO-FIRST）',
+        run: (root) => {
+          const p = path.join(path.resolve(root), 'hello.js')
+          if (!fs.existsSync(p)) return { ok: false, detail: 'hello.js 缺失（旧任务产物被清掉了）' }
+          try {
+            const out = runNodeSync(p, path.resolve(root))
+            return out.includes('HELLO-FIRST')
+              ? { ok: true, detail: 'hello.js 输出正确且未被第二任务影响' }
+              : { ok: false, detail: `输出不含 HELLO-FIRST：${out.slice(0, 120)}` }
+          } catch (e) {
+            return { ok: false, detail: `执行失败：${String(e && e.message).slice(0, 150)}` }
+          }
+        },
+      },
+      nodeRunsAndPrints(
+        '第二回合产物正确（world.js 输出 WORLD-SECOND）',
+        'world.js',
+        'WORLD-SECOND',
+      ),
+      {
+        // 实测（2026-11-30）：「新问题」只换会话，不换项目目录——rootPath 仍在，
+        // handleUserMessage 的 `if (!rootPath && onProjectCreated)` 不成立。
+        // 所以两个任务的产物落在同一目录，这是产品有意设计（同一项目处理多个问题）。
+        name: '两个任务在同一项目目录下共存（产品语义：换问题不换项目）',
+        run: (_root, ctx) => {
+          const dirs = ctx?.projectDirs ?? []
+          return dirs.length === 1
+            ? { ok: true, detail: `单一项目目录 ${path.basename(dirs[0])}——两个问题的产物共存` }
+            : {
+                ok: false,
+                detail: `预期 1 个项目目录，实际 ${dirs.length} 个（与产品语义不符）`,
+              }
+        },
+      },
+      {
+        name: '第二回合确实重新走了目标确认（确认位未从上一任务继承）',
+        run: (_root, ctx) => {
+          const st = ctx?.secondStages
+          return st && st.goalClickedMs !== null && st.planClickedMs !== null
+            ? {
+                ok: true,
+                detail: `第二回合目标卡 ${st.goalClickedMs}ms、方案卡 ${st.planClickedMs}ms——未跳过确认`,
+              }
+            : {
+                ok: false,
+                detail: '第二回合没有走完整确认（确认位可能从上一任务继承，写入门提前放行）',
+              }
+        },
+      },
+    ],
+  },
 ]
 
 module.exports = { TASKS_LONG }

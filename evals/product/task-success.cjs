@@ -583,6 +583,42 @@ async function startTask(wc) {
   )
 }
 
+/** 2026-11-30 多回合任务：在已打开的工作区里点「新问题」并发起第二个 prompt。
+ *
+ *  产品真实路径（已实测）：点「新问题」不切回启动页，而是在**工作区对话区**显示
+ *  启动卡片（.nf-chat__input 可直接输入）。所以第二个 prompt 走对话输入框，
+ *  不能找 .nf-start__input（那是启动页的）。 */
+async function startSecondTask(wc, prompt) {
+  return wc.executeJavaScript(
+    `(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const state = window.__nfTask || { doneCount: 0, chunkCount: 0, toolCalls: 0, errors: [] };
+      // 重置计数（第二回合的指标单独看）
+      state.doneCount = 0; state.chunkCount = 0; state.toolCalls = 0;
+      window.__nfTask = state;
+      // .nf-session__new 这个 class 被「新问题 / 设置 / 启动页」复用——按可见文本精确取
+      const newBtn = [...document.querySelectorAll('button.nf-session__new')].find(
+        (b) => (b.textContent || '').trim() === '新问题',
+      );
+      if (!newBtn) return { error: 'new-problem button missing' };
+      newBtn.click();
+      await sleep(600);
+      const input = document.querySelector('.nf-chat__input textarea');
+      if (!input) return { error: 'chat composer missing after new problem' };
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(input, ${JSON.stringify(prompt)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(150);
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+      );
+      await sleep(300);
+      return { ok: true };
+    })()`,
+    true,
+  )
+}
+
 async function scanUi(wc) {
   return wc.executeJavaScript(
     `(() => {
@@ -930,10 +966,11 @@ async function driveToResolution(wc) {
   return { stages, ui: lastUi }
 }
 
-function findProjectDir() {
+/** 列出 Documents/NeonForge 下的项目目录，按创建/修改时间从新到旧。 */
+function listProjectDirs() {
   const base = path.join(HOME_DIR, 'Documents', 'NeonForge')
-  if (!fs.existsSync(base)) return null
-  const dirs = fs
+  if (!fs.existsSync(base)) return []
+  return fs
     .readdirSync(base, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => {
@@ -947,16 +984,24 @@ function findProjectDir() {
       return { p, mtime }
     })
     .sort((a, b) => b.mtime - a.mtime)
-  return dirs[0]?.p ?? null
+    .map((d) => d.p)
+}
+
+function findProjectDir() {
+  return listProjectDirs()[0] ?? null
 }
 
 function runTaskChecks(projectDir, ctx) {
   if (!projectDir) {
     return [{ name: '项目目录存在', ok: false, detail: '未找到 Documents/NeonForge 下的项目目录' }]
   }
+  // 2026-11-30 多回合任务：检查可通过 `which: 'oldest' | 'newest'` 指定看哪个项目目录
+  // （默认 newest——与 findProjectDir 语义一致；多任务任务用 oldest 验第一回合产物还在）。
+  const dirs = listProjectDirs()
   return task.checks.map((c) => {
     try {
-      const r = c.run(projectDir, ctx)
+      const target = c.which === 'oldest' ? (dirs[dirs.length - 1] ?? projectDir) : projectDir
+      const r = c.run(target, ctx)
       return { name: c.name, ...r }
     } catch (e) {
       return {
@@ -1099,6 +1144,21 @@ async function run() {
     driveError = e
   }
 
+  // 2026-11-30 多回合任务：第一回合结束后再起一个任务，压跨 session 的状态隔离。
+  // 第二回合失败不覆盖第一回合的驱动错误（分别记录，供判定器看）。
+  let secondDriven = null
+  let secondError = null
+  if (!driveError && task.secondTask) {
+    try {
+      const s2 = await startSecondTask(wc, task.secondTask.prompt)
+      if (!s2 || s2.error) throw new Error(`second task start failed: ${s2?.error || 'unknown'}`)
+      secondDriven = await driveToResolution(wc)
+    } catch (e) {
+      secondError = e
+    }
+  }
+  if (!driveError && secondError) driveError = secondError
+
   const projectDir = findProjectDir()
   const audit = await waitForDelegateAudit()
   const checks = runTaskChecks(projectDir, {
@@ -1112,12 +1172,17 @@ async function run() {
     planRejects: driven?.stages?.planRejects ?? 0,
     approvalRejects: driven?.stages?.approvalRejects ?? 0,
     forcedClicks: driven?.stages?.forcedClicks ?? 0,
+    secondUi: secondDriven?.ui ?? null,
+    secondStages: secondDriven?.stages ?? null,
+    // 多回合任务需要知道总共建了几个项目目录
+    projectDirs: listProjectDirs(),
     gatewayRetries,
     networkFailuresInjected,
     networkRetryClicks: driven?.stages?.networkRetryClicks ?? 0,
     midstreamDropsInjected,
     streamResets,
-    partialResidue: driven?.ui?.partialResidue ?? false,
+    partialResidue:
+      (driven?.ui?.partialResidue ?? false) || (secondDriven?.ui?.partialResidue ?? false),
   })
   const checksOk = checks.length > 0 && checks.every((c) => c.ok)
   const ok = !driveError && checksOk
