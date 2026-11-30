@@ -23,6 +23,7 @@ import { logTimeline } from './timelineLogger.js'
 import {
   classifyReadonly,
   isLocalhostCommand,
+  isPathInsideRoot,
   normalizeComparePath,
 } from '../domain/conversationState.js'
 import { configStore } from './configStore.js'
@@ -1220,10 +1221,22 @@ export function initTools(): void {
       // 但原先直接注册、调用时不查注册表——用户在设置页停用 code-rag 后仍可检索。
       const decision = pluginRegistry.canInvoke('code-rag', 'search')
       if (!decision.allowed) return Promise.resolve({ ok: false, error: decision.reason })
-      return codeRag.search(
-        ctx?.rootPath ?? null,
-        String(args.query ?? ''),
-      ) as unknown as Promise<unknown>
+      // 2026-11-30 全量审计 P1-16：检索根必须通过**路径边界**校验，而不是原样采信。
+      // 原实现把 ctx.rootPath 直接交给 codeRag：无根 → null（空结果），但有根时
+      // 不做任何判定。检索没有逐次授权的交互面，所以调用方给什么就扫什么。
+      // 这里要求检索根落在当前工作区根内（有工作区时）；无工作区则保持旧语义（空结果提示）。
+      const root = ctx?.rootPath ?? null
+      if (!root) {
+        return Promise.resolve({ hits: [], note: '无项目' }) as unknown as Promise<unknown>
+      }
+      const workspaceRoot = workspace.getCurrentRoot()
+      if (workspaceRoot && !isPathInsideRoot(path.resolve(root), path.resolve(workspaceRoot))) {
+        return Promise.resolve({
+          hits: [],
+          note: '检索范围超出当前项目——已拒绝',
+        }) as unknown as Promise<unknown>
+      }
+      return codeRag.search(root, String(args.query ?? '')) as unknown as Promise<unknown>
     },
   })
   toolRegistry.register({
