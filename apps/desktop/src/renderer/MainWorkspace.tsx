@@ -874,14 +874,20 @@ export default function MainWorkspace({
             </button>
           </div>
           <div className="nf-chat__actions">
+            {/* 2026-11-30：语义 class 与样式 class 分开——原来「新问题/设置/启动页」共用
+                .nf-session__new，测试选择器与读屏都分不清三个按钮。样式继续复用 .nf-session__new。 */}
             <button
               type="button"
-              className="nf-session__new"
+              className="nf-chat__settings nf-session__new"
               onClick={() => setShowSettings((v) => !v)}
             >
               <IconSettings size={12} /> 设置
             </button>
-            <button type="button" className="nf-session__new" onClick={onBackStart}>
+            <button
+              type="button"
+              className="nf-chat__back-start nf-session__new"
+              onClick={onBackStart}
+            >
               启动页
             </button>
           </div>

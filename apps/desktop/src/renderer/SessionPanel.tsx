@@ -41,7 +41,7 @@ export default function SessionPanel({
         <span role="heading" aria-level={2}>
           问题
         </span>
-        <button type="button" className="nf-session__new" onClick={onNew}>
+        <button type="button" className="nf-session__new-problem nf-session__new" onClick={onNew}>
           <IconPlus size={12} /> 新问题
         </button>
       </header>
