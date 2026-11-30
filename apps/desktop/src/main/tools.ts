@@ -822,13 +822,108 @@ function subprocFile(): string {
   }
   return `${process.env.HOME ?? ''}/Library/Application Support/neonforge-desktop/neonforge-subprocs.jsonl`
 }
-function recordPid(pid: number): void {
-  if (!isKillablePid(pid)) return // P0-04：无效 pid 不记录（清理时同样跳过）
+/** 2026-11-30 全量审计 P1-15：进程身份——pid 会被 OS 复用，仅凭 pid 杀进程组会误杀无关进程。
+ *  记录进程**启动时刻**（Linux 读 /proc/<pid>/stat 的 starttime，其它平台用 ps -o lstart=），
+ *  清理前重新读取当时的启动时刻，不一致即视为「不是我们起的那个进程」，跳过。 */
+interface ProcIdentity {
+  pid: number
+  startedAt: string // 平台原始启动时刻（/proc starttime 或 ps lstart 文本）
+  cmd: string
+}
+
+function procStartStamp(pid: number): string | null {
+  if (!isKillablePid(pid)) return null
+  // Linux：/proc/<pid>/stat 第 22 字段 = 进程启动后的时钟滴答数（自 boot）——与 PID 复用无关的稳定标识
   try {
-    appendFileSync(subprocFile(), `${pid}\n`)
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+    // comm 字段可能含空格与括号——从最后一个 ')' 之后切分，避免错位
+    const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    const starttime = afterComm[19] // 字段序号 22（1-based）→ 数组下标 19
+    if (starttime) return `proc:${starttime}`
+  } catch {
+    /* 非 Linux / 进程不存在 */
+  }
+  // macOS / 其它：ps 的 lstart（%c 完整起始时刻文本）
+  try {
+    const out = execSync(`ps -o lstart= -p ${pid}`, { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
+    return out ? `ps:${out}` : null
+  } catch {
+    return null
+  }
+}
+
+function recordPid(pid: number, cmd: string): void {
+  if (!isKillablePid(pid)) return // P0-04：无效 pid 不记录（清理时同样跳过）
+  const startedAt = procStartStamp(pid)
+  // 拿不到启动时刻 → 不记录：宁可留下孤儿进程，也不在下次启动时凭一个可能被复用的 pid 开枪
+  if (!startedAt) return
+  try {
+    const line = `${JSON.stringify({ pid, startedAt, cmd } as ProcIdentity)}\n`
+    // 阈值轮转：正常结束的进程不进 subprocs 集合（刻意保留 to 杀 & 后台），
+    // 记录文件只增不减会让清理时要核对的条目无限变多。超过 200 条时压缩为「仍存活的」。
+    pruneSubprocFileIfLarge()
+    appendFileSync(subprocFile(), line)
   } catch {
     /* 记录失败不影响执行 */
   }
+}
+
+const SUBPROC_RECORD_SOFT_LIMIT = 200
+function pruneSubprocFileIfLarge(): void {
+  const file = subprocFile()
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf-8')
+  } catch {
+    return
+  }
+  const lines = raw.split('\n').filter((l) => l.trim())
+  if (lines.length < SUBPROC_RECORD_SOFT_LIMIT) return
+  // 只保留「启动时刻仍一致」的条目（= 我们起的那个进程还在）；其余必然已退出或 pid 被复用
+  const alive = readProcIdentities(file).filter((rec) => procStartStamp(rec.pid) === rec.startedAt)
+  try {
+    writeFileSync(file, alive.map((r) => JSON.stringify(r) + '\n').join(''))
+  } catch {
+    /* 压缩失败忽略——killAllSubprocesses 仍会做身份核对 */
+  }
+}
+
+/** 读取 PID 记录文件并解析（兼容旧格式：裸 pid 行——没有启动时刻，一律视为不可信、跳过）。
+ *  同时做去重（同一 pid 多次记录只保留最后一条）。 */
+function readProcIdentities(file: string): ProcIdentity[] {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf-8')
+  } catch {
+    return []
+  }
+  const byPid = new Map<number, ProcIdentity>()
+  for (const line of raw.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    try {
+      const parsed = JSON.parse(t) as Partial<ProcIdentity>
+      if (
+        typeof parsed.pid === 'number' &&
+        isKillablePid(parsed.pid) &&
+        typeof parsed.startedAt === 'string' &&
+        parsed.startedAt
+      ) {
+        byPid.set(parsed.pid, {
+          pid: parsed.pid,
+          startedAt: parsed.startedAt,
+          cmd: typeof parsed.cmd === 'string' ? parsed.cmd : '',
+        })
+        continue
+      }
+    } catch {
+      /* 旧格式（裸 pid）或损坏行——走下面 */
+    }
+    // 旧格式：裸 pid，没有身份信息 → 不可信，丢弃（不写入新格式记录）
+  }
+  return [...byPid.values()]
 }
 
 // 递归杀进程树（进程组 + 后代）——nohup 后台进程 setsid 脱离进程组，仅杀组不够
@@ -862,8 +957,16 @@ export function killAllSubprocesses(): void {
   activeProc = null
   try {
     const file = subprocFile()
-    const pids = readFileSync(file, 'utf8').split('\n').filter(Boolean).map(Number)
-    for (const pid of pids) if (isKillablePid(pid)) killTree(pid)
+    const identities = readProcIdentities(file)
+    for (const rec of identities) {
+      // 2026-11-30 全量审计 P1-15：**身份核对**。
+      // pid 会被 OS 复用——上一轮启动的 `npm run dev`（pid 12345）退出后，用户自己的进程
+      // 可能拿到同一个 12345。原实现只凭这行数字就 `kill(-pid, SIGKILL)`，注释却写着
+      // 「不会误杀用户进程」。现在比对进程启动时刻：复用的 pid 必然是不同的启动时刻。
+      const current = procStartStamp(rec.pid)
+      if (current !== rec.startedAt) continue
+      killTree(rec.pid)
+    }
     writeFileSync(file, '')
   } catch {
     /* 无记录文件 */
@@ -903,7 +1006,7 @@ async function bashExecutor(
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     subprocs.add(child)
-    recordPid(child.pid ?? 0) // 2026-08-05：PID 持久化——异常退出（SIGKILL）后启动/退出可清（只清自己记的，不碰用户进程）
+    recordPid(child.pid ?? 0, cmd) // 2026-08-05：PID 持久化——异常退出（SIGKILL）后启动/退出可清（只清自己记的，不碰用户进程）；2026-11-30 P1-15：带启动时刻，防 PID 复用误杀
     activeProc = { proc: child, cmd }
     let stdout = ''
     let stderr = ''
