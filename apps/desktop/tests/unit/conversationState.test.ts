@@ -7,6 +7,7 @@ import {
   userDecided,
   noteUserTextReply,
   detectUnproductiveDialogue,
+  forcedClarifyUnderlying,
   approvalDecided,
   userConfirmed,
   userRejected,
@@ -223,6 +224,19 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     // ADR-006 注明 V2 会话快照范畴——当前拒绝路径安全（不会误推进新任务））
     const rejected = userRejected(s, 'goal', { kind: 'direction', text: '还是做原来的' })
     expect(rejected.goalConfirmed).toBe(false)
+    // 2026-12-01 全量审计 D-6：拒绝换目标必须同时清 planConfirmed。
+    // 构造「目标已确认 → 方案已确认」的干净前置，再走换目标提议被拒：
+    const planConfirmedState = userConfirmed(
+      setPending(s, 'plan', { proposal: plan([]), since: '2026-12-01' }),
+      'plan',
+    )
+    expect(planConfirmedState.planConfirmed).toBe(true) // 前置
+    const rejectedGoal = userDecided(planConfirmedState, 'goal', {
+      confirm: false,
+      reason: { kind: 'direction', text: '不做新目标' },
+    })
+    expect(rejectedGoal.goalConfirmed).toBe(false)
+    expect(rejectedGoal.planConfirmed).toBe(false) // 负对照：去掉修复 → true（畸形态）
   })
 
   it('#7 误弹防御：goal 已确认后无【目标确认】标记（正常复述/陈述）→ 不弹卡', () => {
@@ -1526,6 +1540,39 @@ describe('system_clarify 决策点（ADR-010）', () => {
     expect(s.pending).toBe('none')
     expect(s.pendingRepeatCount).toBe(0)
   })
+  // 2026-12-01 全量审计 D-8：强制卡确认 underlying=plan 时清单必须从**被包装的提议**派生。
+  // 原实现委派时 decisionContent 仍是 kind='system_clarify' → plan 分支的 dc.kind==='plan'
+  // 判定失败 → 空清单 → sessionGate 拒绝所有 write/edit（用户确认了方案却动不了手）
+  it('D-8：强制卡携带被包装提议 → 确认 underlying=plan 派生清单', () => {
+    let s = initialState()
+    s = userDecided(s, 'goal', { confirm: true })
+    const proposal: PlanProposal = {
+      summary: '重做页面',
+      // 无 rootPath 的调用路径：derivePlannedFiles 会跳过绝对路径（沙箱语义）——用相对路径
+      files: [{ path: 'index.html', reason: '入口' }],
+      assumptions: [],
+      verificationPlan: [],
+    }
+    s = setPending(s, 'system_clarify', {
+      proposal: { underlying: 'plan', statement: '重做页面', wrapped: proposal },
+      since: '2026-01-01',
+    })
+    s = userDecided(s, 'system_clarify', { confirm: true })
+    expect(s.planConfirmed).toBe(true)
+    // 负对照：去掉 wrapped 委派 → plannedFiles 为空 → 本断言红
+    expect([...s.plannedFiles]).toEqual(['index.html'])
+  })
+  it('D-8 负向：没有 wrapped 的旧快照委派后清单保持为空（不伪造提议）', () => {
+    let s = initialState()
+    s = userDecided(s, 'goal', { confirm: true })
+    s = setPending(s, 'system_clarify', {
+      proposal: { underlying: 'plan', statement: '重做页面' },
+      since: '2026-01-01',
+    })
+    s = userDecided(s, 'system_clarify', { confirm: true })
+    expect(s.planConfirmed).toBe(true)
+    expect(s.plannedFiles.size).toBe(0)
+  })
   it('拒绝不带 reason → throw（不变量 8）', () => {
     const s = clarifyState(initialState(), 'x')
     // @ts-expect-error 缺 reason
@@ -1563,6 +1610,33 @@ describe('system_clarify 决策点（ADR-010）', () => {
     s = userDecided(s, 'goal', { confirm: false, reason: { kind: 'direction' } }) // streak 2
     s = setPending(s, 'goal')
     expect(detectUnproductiveDialogue(s)).toBe('forced-clarify')
+  })
+
+  // 2026-12-01 全量审计 D-7：强制澄清卡只能包装协商型决策点
+  it('D-7：forcedClarifyUnderlying 只产出协商型——approval 按 goal 包装', () => {
+    expect(forcedClarifyUnderlying('goal')).toBe('goal')
+    expect(forcedClarifyUnderlying('plan')).toBe('plan')
+    expect(forcedClarifyUnderlying('resolution')).toBe('resolution')
+    // 原实现把 approval 原样断言进 underlying → 快照恢复整份丢弃 + 强制卡代批授权
+    expect(forcedClarifyUnderlying('approval')).toBe('goal')
+    expect(forcedClarifyUnderlying('none')).toBe('goal')
+    expect(forcedClarifyUnderlying('system_clarify')).toBe('goal')
+  })
+
+  it('D-7：setPending 拒绝非法 underlying（快照恢复不会因它整份丢弃）', () => {
+    expect(() =>
+      setPending(initialState(), 'system_clarify', {
+        proposal: { underlying: 'approval', statement: 'x' } as never,
+        since: '2026-12-01',
+      }),
+    ).toThrow(/underlying/)
+    // 合法值照常写入（负对照的另一半：守卫不能把正常路径拦死）
+    const ok = setPending(initialState(), 'system_clarify', {
+      proposal: { underlying: 'plan', statement: 'x' },
+      since: '2026-12-01',
+    })
+    expect(ok.pending).toBe('system_clarify')
+    expect((ok.decisionContent?.proposal as { underlying: string }).underlying).toBe('plan')
   })
 })
 
@@ -1654,5 +1728,56 @@ describe('安全修正——危险参数形态判为 hazardous', () => {
     expect(classifyReadonly('bash', 'git branch newbranch')).toBe('hazardous')
     expect(classifyReadonly('bash', 'git branch --unset-upstream')).toBe('hazardous')
     expect(classifyReadonly('bash', 'git branch -a -v')).toBe('readonly')
+  })
+
+  // ==========================================================================
+  // 2026-11-30 全量审计 P0-1：段内参数形态 fail-open
+  //
+  // 上一轮（#182）修的是**链式命令**（`cd x && ./gradlew build` 这类）。
+  // 这一轮发现同一类缺陷换了地方：**单个只读命令的内部参数**就足以执行命令或写文件。
+  // 下面每一条都是本机实测跑通的真实攻击形态（见 docs 审计报告 P0-1 的实测表），
+  // 撤掉修复后必须全部转红——这不是「防御性断言」，是已发生的漏洞。
+  // ==========================================================================
+  it('P0-1 sed 的 e 命令（执行）与 -f 脚本文件 → hazardous', () => {
+    // `1e <cmd>`：sed 的 e 命令直接执行 shell——实测 `sed -n '1e touch /tmp/PWNED1'` 创建了文件
+    expect(classifyReadonly('bash', "sed -n '1e touch /tmp/nf-pwn' a.txt")).toBe('hazardous')
+    expect(classifyReadonly('bash', "sed -n '1e touch /tmp/nf-pwn' a.txt")).toBe('hazardous')
+    expect(classifyReadonly('bash', "sed 's/a/touch X/e' a.txt")).toBe('hazardous')
+    // -f/--file：从脚本文件读命令——脚本内容不可控，等同任意执行
+    expect(classifyReadonly('bash', 'sed -f /tmp/evil.sed a.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'sed --file=/tmp/evil.sed a.txt')).toBe('hazardous')
+    // --debug 也会执行输入
+    expect(classifyReadonly('bash', 'sed --debug s/a/b/ a.txt')).toBe('hazardous')
+    // 纯只读仍放行（负对照：不能为了修这个把所有 sed 都拦掉）
+    expect(classifyReadonly('bash', "sed -n '1,5p' a.txt")).toBe('readonly')
+    expect(classifyReadonly('bash', 'sed s/a/b/ a.txt')).toBe('readonly')
+  })
+
+  it('P0-1 awk 的 -f 脚本文件 / getline → hazardous', () => {
+    expect(classifyReadonly('bash', 'awk -f /tmp/evil.awk a.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'awk --file /tmp/evil.awk a.txt')).toBe('hazardous')
+    // getline 可读任意文件进环境、| getline 可执行
+    expect(
+      classifyReadonly('bash', 'awk \'BEGIN{while((getline l < "/etc/passwd")>0) print l}\''),
+    ).toBe('hazardous')
+    // 负对照：纯打印仍 readonly
+    expect(classifyReadonly('bash', "awk '{print $1}' a.txt")).toBe('readonly')
+  })
+
+  it('P0-1 git 的 --output / -c / --exec 类全局写选项 → hazardous', () => {
+    // 实测 `git log --output=/tmp/PWNED3.txt` 写入了 110 字节，而分类器判 readonly
+    expect(classifyReadonly('bash', 'git log --output=/tmp/nf-pwn.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git diff --output=/tmp/nf-pwn.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git show --output=/tmp/nf-pwn.txt HEAD')).toBe('hazardous')
+    // -c 可注入任意配置（core.pager=…、core.fsmonitor=… 都是执行面）
+    expect(classifyReadonly('bash', 'git -c core.pager=sh log')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git log -c core.pager=sh')).toBe('hazardous')
+    // --exec-path / --upload-pack 改变可执行路径
+    expect(classifyReadonly('bash', 'git --exec-path=/tmp log')).toBe('hazardous')
+    // 负对照：普通只读 git 命令仍 readonly
+    expect(classifyReadonly('bash', 'git status')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git log --oneline -5')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git diff --stat')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git show HEAD')).toBe('readonly')
   })
 })

@@ -6,15 +6,18 @@ import type { Dispatch, RefObject, SetStateAction } from 'react'
 import {
   decideProgressGuarantee,
   detectUnproductiveDialogue,
+  forcedClarifyUnderlying,
   isConsumedProposal,
   noteUserTextReply,
   shouldStopContinuation,
+  type CompletionClaim,
   type ConversationState,
   type GoalProposal,
+  type PlanProposal,
   type SystemClarifyProposal,
 } from '../domain/conversationState'
 import { evaluateTurnProgress, isApprovalIntent, isConfirmIntent } from '../domain/agentLoop'
-import { buildHistory, type HistoryMessage } from './conversationHistory'
+import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conversationHistory'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
 import { buildSysHint } from './sysPrompt'
@@ -52,7 +55,8 @@ export interface ChatEngineDeps {
    *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
   onTurnSettled?: (failed: boolean) => void
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
-  pendingSendRef: RefObject<string[]>
+  /** 排队消息：文本 + 来源标记（fromCard 若不随队传递，出队时会被当成用户新输入 → 造假问题） */
+  pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
   prevReadFilesRef: RefObject<Set<string>>
   recentFilesExternal?: string[]
   confirm: Confirm
@@ -65,6 +69,8 @@ export interface ChatEngineDeps {
       text?: string
       queued?: boolean
       clarification?: boolean
+      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
+      fromCard?: boolean
     }) => Promise<void>
   >
   sessionId: string
@@ -511,7 +517,13 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         'assistant',
       )
       // ADR-010：无进展对话四级梯度（UAT-Sim A-024/A-025）——T1/T2 计数已在 setPendingState/message_sent 累积
-      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current)
+      // 2026-12-01 全量审计 D-12：**T4 总回合软上限必须接上真实回合数**。
+      // 原实现只传 state（turnCount 恒为 0）→ T4 分支永不触发；长任务链条到
+      // runChat 的 `depth > 40` 保护时**静默停摆**（只把 working 置回「就绪」，用户和模型
+      // 都不知道为什么停）。depth 是本任务链已发生的模型回合数（maybeContinue 每轮 +1），
+      // 正是 T4 要的「数量级」；传进去后第 40 回合由领域层给出 forced-clarify，
+      // 弹强制澄清卡把决定权交给用户，而不是悄悄结束。
+      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current, depth)
       console.log(
         '[adr010] verdict=' +
           dialogueVerdict +
@@ -535,15 +547,22 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         console.log('[adr010] loop guard injected')
       } else if (dialogueVerdict === 'forced-clarify') {
         // 二级（强制澄清卡）：系统直接置 system_clarify 决策点（不经模型）——本回合不再调用模型
-        const curPending = stateRef.current.pending
-        const underlying = (
-          curPending === 'none' || curPending === 'system_clarify' ? 'goal' : curPending
-        ) as 'goal' | 'plan' | 'resolution'
+        // 2026-12-01 全量审计 D-7：underlying 由领域纯函数决定——approval 不能被包装
+        // （原实现直接把 pending 断言成协商点，授权等待期间会写入非法 underlying='approval'：
+        //  快照恢复整体丢弃 + 强制卡代批授权的回潮）。
+        const underlying = forcedClarifyUnderlying(stateRef.current.pending)
         const dc = stateRef.current.decisionContent
         const prop = dc?.proposal as { statement?: string; summary?: string } | undefined
         const statement = prop?.statement ?? prop?.summary ?? '当前任务决策点等待你的选择'
+        // 2026-12-01 全量审计 D-8：当前决策内容就是 system_clarify（旧卡在）时没有可包装的提议
+        const wrapped =
+          dc && dc.kind !== 'system_clarify'
+            ? (dc.proposal as GoalProposal | PlanProposal | CompletionClaim | undefined)
+            : undefined
         setPendingState('system_clarify', {
-          proposal: { underlying, statement },
+          // 2026-12-01 全量审计 D-8：随卡携带被包装的原始提议——确认 underlying=plan 时
+          // 清单要从它派生（否则用户确认了方案却得到空清单，所有写入被 sessionGate 拒绝）
+          proposal: { underlying, statement, ...(wrapped ? { wrapped } : {}) },
           since: new Date().toISOString(),
         })
         tlog('dialogue.forced_clarify', { underlying }, 'system')
@@ -622,12 +641,27 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setWorking(false)
     onWorkingChange?.(false)
     setWorkingStage('已停止')
+    // 2026-11-30 全量审计 P1-20：**主动结算被中断的队列任务**。
+    //
+    // 上面的 sessionRef++ 会让原回合的 finally 里 `sessionRef.current === sid` 失败，
+    // 从而整体跳过 onTurnSettled——队列条目永远停在 running，而它占着「每工作区单活跃」
+    // 这条不变量（I18）的唯一位置；之后任意一个无关回合收口时又可能把它错标成 completed。
+    // 中断就是这条任务的终态：这里替它收口（failed，带原因），finally 那边因 sid 不匹配
+    // 不会再动它（settleStartedQueueEntry 有 sid 校验）。
+    if (source === 'button') {
+      try {
+        onTurnSettled?.(true)
+      } catch {
+        /* 收口失败不阻断停止 */
+      }
+    }
     // 2026-11-15 代码审查修复：显式停止时，排队消息已提交但当前回合被放弃——退回输入框，
     // 不静默滞留（原最后回合 finally 因 sid 归属跳过 flush，消息会等到下一次发送后才乱序送出）。
     // silent 打断不走这里：系统消息马上开启新回合，其 finally 会按序 flush。
     if (source === 'button' && pendingSendRef.current.length > 0) {
       const queued = pendingSendRef.current.splice(0)
-      const restored = [...queued, inputRef.current]
+      // 2026-11-30 P1-2：卡文案不是用户草稿——停止后不回填输入框
+      const restored = [...queued.filter((q) => !q.fromCard).map((q) => q.text), inputRef.current]
         // 系统对账引导属于被放弃的回合（不是用户草稿）——停止后不退回输入框
         .filter((s) => !isSystemNudgeText(s))
         .map((s) => s.trim())
@@ -645,7 +679,25 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     const pending = pendingSendRef.current.shift()
     if (!pending) return
     // 直送——不经输入框（避免 pending 文案闪进 textarea）
-    setTimeout(() => void sendRef.current({ text: pending, queued: true }), 50)
+    setTimeout(
+      () => void sendRef.current({ text: pending.text, queued: true, fromCard: pending.fromCard }),
+      50,
+    )
+  }
+  /** 2026-11-30 全量审计 P1-18：预算闸门拦下消息时**把消息还回去**。
+   *  原实现 flushPendingSend 已经 shift() 出队，send 里的预算检查再直接 return——
+   *  用户打的那句话既不进气泡也不回输入框，永久消失。
+   *  这里放回队首（保持原顺序），并把它写回输入框作为可见兜底：
+   *  闸门解除后用户看到原文仍在那里，可直接回车。卡文案（fromCard）不回填（不是用户草稿）。 */
+  const requeuePendingSend = (pending: { text: string; fromCard?: boolean }): void => {
+    pendingSendRef.current.unshift(pending)
+    if (pending.fromCard || isSystemNudgeText(pending.text)) return
+    const restored = [pending.text, inputRef.current]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join('\n\n')
+    inputRef.current = restored
+    setInput(restored)
   }
 
   // 2026-08-06 只说不做第 5 次升级：send 支持 silent（自动续聊——不显示用户气泡）
@@ -656,11 +708,31 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     queued?: boolean
     /** ADR-014：结构化澄清回答——不得触发 pending 文本确认/拒绝分流 */
     clarification?: boolean
+    /**
+     * 2026-11-30 全量审计 P1-2：**确认卡按钮**发出的固定文案走专用通道。
+     *
+     * 原实现卡按钮直接 `sendRef.current({ text: '确认，目标清楚了' })`，与用户打字同路——
+     * `onUserMessage` 被无条件触发 → `MainWorkspace.handleUserMessage` 里
+     * `createProblem(text)` 给每张卡都造一条假问题；`lastPromptRef` 也被覆盖，
+     * 交付包「再跑一遍」于是发送「确认，目标清楚了」而不是原始需求。
+     *
+     * 卡文案不是用户的新输入：不建问题、不更新 lastPromptRef、不进 chatLog 的用户面。
+     */
+    fromCard?: boolean
   }) => {
     const fromBox = opts?.text === undefined
     const fromQueue = Boolean(opts?.queued)
+    // 2026-11-30 全量审计 P1-19：**每个回合都重置失败标记**。
+    // 原实现只在 `!opts.queued` 时清零——排队回合（flushPendingSend 发出）会继承上一回合的
+    // turnFailedRef，本轮成功也可能被下游当成失败。
+    //
+    // 核实记录：当前唯一消费方是 onTurnSettled（MainWorkspace.handleTurnSettled →
+    // settleStartedQueueEntry），而它需要 startedQueueEntryRef——P1-8 的收口改造让该 ref
+    // 在首个回合结束就清空，排队回合无条目可结算，所以这条缺陷在当前实现下**不可达**。
+    // 仍按正确语义重置：失败标记的生命周期就是一个回合，不该跨回合残留；
+    // 将来新增消费方时不会踩到同一个坑。
+    turnFailedRef.current = false
     if (!opts?.queued) {
-      turnFailedRef.current = false // 新回合开始；排队消息的回合在 flush 里重置
       // 空响应自动重试按「用户回合」配额：每个新回合允许再兜底一次——
       // 否则同一会话里第二次空响应会直接放手（标志从不清零）。
       autoRetriedEmptyRef.current = false
@@ -676,6 +748,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     try {
       const b = await window.neonforge.budget?.get?.()
       if (b?.state.reached && b.settings.pauseOnReach) {
+        // 2026-11-30 全量审计 P1-18：排队消息被闸门拦下时必须还回去（原实现静默丢弃）
+        if (fromQueue) requeuePendingSend({ text, fromCard: opts?.fromCard })
         onActionPromiseHint?.(
           silent
             ? '预算已达阈值——自动续聊已暂停；请调整预算后继续'
@@ -706,7 +780,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         // 只存 pending——消息显示/onUserMessage（确认词处理）由 flush 后 send 统一执行一次
         // （原排队时 push + flush 后 send 再 push = 重复用户消息——398 实测两条「可以」）
         console.log('[conversation] 处理中发送——排队衔接（当前轮完成后自动发送；要停请点停止按钮）')
-        pendingSendRef.current.push(text)
+        pendingSendRef.current.push({ text, fromCard: opts?.fromCard })
         return
       }
       console.log('[conversation] 待授权中发送——新指令直接处理（未批准给新指令）')
@@ -714,7 +788,14 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     if (!silent) {
       // ADR-014：结构化澄清回答不是「用文字确认/拒绝待决策点」——跳过 pending 文本分流，
       // 否则待决策点会被误判为 reject（用户只是在回答假设核对卡）
-      if (!opts?.clarification) {
+      //
+      // 2026-11-30 全量审计 P1-21：**卡按钮发出的固定文案同样跳过**（opts.fromCard）。
+      // 它是用户对**上一张**卡的回答，不是对「此刻」待决策点的新输入。
+      // 原实现按 pending 当前值分流：用户点「确认执行」→ send('确认，按方案执行') 在 50ms 后
+      // 到达，若这期间模型已推来新方案（pending=plan），isConfirmIntent 不匹配该文案的
+      // 目标决策点 → 走隐式拒绝 → 用户亲手点的「确认」把刚到的方案卡拒掉，
+      // 且 pending 落回 none，历史授权卡重新可点（正是 P1-21 要防的绕过路径）。
+      if (!opts?.clarification && !opts?.fromCard) {
         // S7（A0 审校 P1-5 + C2 完善——e2e-0to1 场景 B 暴露）：pending 期用户文本分流——
         // 确认语义（isConfirmIntent——「行/按这个方案」）→ 自动确认当前决策点（等价点按钮——确认卡时代
         // 遗漏文本确认——真实用户打字确认）；新意图文本 → 隐式拒绝（C2——reason.direction + text——
@@ -762,7 +843,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         }
       }
       // 13 复跑入口：上报用户输入（真实交付包 rerunPrompt 用）
-      onUserMessage?.(text)
+      // 2026-11-30 P1-2：确认卡按钮的固定文案不是用户新输入——不上报（否则每张卡造一条假问题、
+      // 并把 rerunPrompt 覆盖成「确认，目标清楚了」）
+      if (!opts?.fromCard) onUserMessage?.(text)
       // 2026-08-04：对话日志（自动记录用户消息——与 assistant done 互补成完整对话）；2026-08-08 会话归属
       tlog('conversation.message_sent', { content: text }, 'user')
       // ADR-010 T2：pending 存在期间的用户文本回复计数（用户在试图用文字确认——A-024 主动检测）
@@ -833,8 +916,18 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     // 2026-08-07 无阶段重构 S4：stageHint（阶段指引注入）删除——无阶段体系
     // ticket 11 Compaction：对话历史超阈值（>100 条或 >200K 字符）→ 压缩为摘要 + 保留最近 20 条（上下文不丢）
+    // 2026-12-01 全量审计 D-23：**有未决授权卡时延后压缩**。压缩把消息拍平为纯文本并把
+    // kept 区间重写成无 toolCalls 的消息——待授权卡若落在被压缩区间会从 UI 与状态里消失，
+    // 对账 effect 随即静默清掉 pending='approval'，用户的授权决定蒸发。
+    // 跳过本轮即可（上下文原样发送），用户处理完授权后下一轮自然再压。
     let chatHistory = history
-    if (history.length > 100) {
+    const deferForApproval = hasUnresolvedApproval(messagesRef.current)
+    if (deferForApproval) {
+      // 不新增时间线事件类型（ADR-019 死事件清理纪律——不为偶发降级路径扩契约）；
+      // 诊断走 console，与 compaction 失败降级同路径。
+      console.log('[compaction] 存在未决授权卡——延后本轮压缩')
+    }
+    if (history.length > 100 && !deferForApproval) {
       try {
         const compacted = await window.neonforge.compaction.compact(history)
         if (compacted.ok) {

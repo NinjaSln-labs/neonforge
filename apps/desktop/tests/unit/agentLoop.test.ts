@@ -3,7 +3,6 @@ import {
   evaluateTurnProgress,
   detectStuck,
   initialStuckState,
-  parseExecutionPlan,
   summarizeCapability,
   isQuestionLike,
   isConfirmIntent,
@@ -14,38 +13,6 @@ import {
 } from '../../src/domain/agentLoop'
 
 // 领域层：progress-aware 卡住检测（2026-08-06 DDD 落地——行业调研 tavily+serper 双源：activity≠progress + 连续无进展升级 + needs-human）
-
-// 2026-08-07 无阶段重构 S5：执行方案清单解析（plannedFiles 来源 ∪ 执行方案清单）
-describe('parseExecutionPlan（执行方案清单解析）', () => {
-  it('【执行方案】块内 - 行提取文件路径（去括号原因）', () => {
-    const text =
-      '以下是执行方案：【执行方案】\n- index.html（页面骨架）\n- src/main.js（游戏逻辑）\n- style.css\n确认后开始。'
-    expect(parseExecutionPlan(text)).toEqual(['index.html', 'src/main.js', 'style.css'])
-  })
-  it('无【执行方案】标记 → 返回空数组（防误抓正文 - 行）', () => {
-    expect(parseExecutionPlan('我会先读一下文件结构，再给出方案。')).toEqual([])
-  })
-  it('块后还有内容（其他【标记）→ 只取块内', () => {
-    const text = '【执行方案】\n- a.js\n【目标确认】xxx'
-    expect(parseExecutionPlan(text)).toEqual(['a.js'])
-  })
-  it('• 符号行同样解析（容错）', () => {
-    expect(parseExecutionPlan('【执行方案】\n• b.js（改配置）')).toEqual(['b.js'])
-  })
-  it('自然语言说明行过滤（坑 102 取证 fa596cdd：模型把备注当行首——「项目说明 README 保持不动」入清单 → plannedComplete 永不收敛 → forceTool 恒 true → read 自检循环）', () => {
-    const text =
-      '【执行方案】\n- index.html（页面骨架）\n- 项目说明 README 保持不动\n- src/game.js（游戏逻辑）'
-    expect(parseExecutionPlan(text)).toEqual(['index.html', 'src/game.js'])
-  })
-  it('绝对路径与含空格但带扩展名的合法路径保留（中文文件名容错——不误伤）', () => {
-    expect(
-      parseExecutionPlan('【执行方案】\n- /Users/sin/test/package.html\n- docs/我的 文件.md'),
-    ).toEqual(['/Users/sin/test/package.html', 'docs/我的 文件.md'])
-  })
-  it('目录行（无扩展名无空格）保留', () => {
-    expect(parseExecutionPlan('【执行方案】\n- src/\n- assets')).toEqual(['src/', 'assets'])
-  })
-})
 
 describe('ProgressEvaluator（单轮进展评估）', () => {
   const empty = new Set<string>()

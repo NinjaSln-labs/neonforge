@@ -20,7 +20,7 @@ export interface EvidenceVerificationDeps {
   evidenceGuideCountRef: RefObject<number>
   onActionPromiseHint?: (hint: string | null) => void
   /** 排队队列（对账引导在 working 时入队，按序 flush） */
-  pendingSendRef: RefObject<string[]>
+  pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
   rootPath?: string | null
   sendRef: RefObject<
     (opts?: { silent?: boolean; text?: string; queued?: boolean }) => Promise<void>
@@ -29,6 +29,8 @@ export interface EvidenceVerificationDeps {
   /** 回合归属（停止/新回合会自增——异步核验结果不得落到旧/新回合） */
   sessionRef: RefObject<number>
   setPendingState: SetPending
+  /** 2026-11-30 P1-1：同一会话再次进入 resolution 前重新打开确认位（否则卡不渲染 → 死锁） */
+  reopenResolution: () => void
   stateRef: RefObject<ConversationState>
   tlog: TimelineLog
   workingRef: RefObject<boolean>
@@ -42,6 +44,7 @@ export function useEvidenceVerification(
     onActionPromiseHint,
     pendingSendRef,
     rootPath,
+    reopenResolution,
     sendRef,
     sessionId,
     sessionRef,
@@ -109,6 +112,20 @@ export function useEvidenceVerification(
       }
       if (sessionRef.current !== sid) return
       if (stateRef.current.pending !== 'none') return
+      // 2026-11-30 全量审计 P1-1：**第二次进入 resolution 必须先重新打开确认位**。
+      //
+      // `userDecided(resolution, confirm)` 只重置 planConfirmed（A-025：resolution = 任务边界），
+      // 而 resolutionConfirmed 保持 true。于是同一会话里做完第二个子任务后：
+      // 本函数在 pending==='none' 时置 pending=resolution →
+      // 但解决卡的渲染条件是 `!resolutionConfirmed`（ConversationPanel）→ 卡不渲染 →
+      // shouldStopContinuation 因 pending≠none 冻结续聊 → **用户只看到「搭档处理中」，没有可点的卡**，
+      // 只有主动打字才能解开。这是「决策点唯一派生」不变量之外的第二个置位点造成的死锁。
+      //
+      // 语义上这是对的行为：又一次完成声明 = 又一个可确认的解决点。所以置位前把确认位
+      // 重新打开（等价于「新的任务边界」），而不是在卡渲染处放宽条件（那会让卡在已确认后重复出现）。
+      if (stateRef.current.resolutionConfirmed) {
+        reopenResolution()
+      }
       // 2026-11-24 审计：证据快照随决策内容入 decisionContent——解决卡据此渲染「系统核验 ✓ /
       // 未经系统核验」（原先只渲染 pendingQuestions，核验结果算完即弃）。
       setPendingState('resolution', {
@@ -133,7 +150,7 @@ export function useEvidenceVerification(
         // mock/续聊轮次，S4-3 实证「已解决」卡不出）。working 中写入 pending，等本轮 finally flush。
         const nudge = `【系统对账·非用户发言】${guide}`
         if (sessionRef.current !== sid) return // 回合已停止/被新回合接管——不写旧引导
-        if (workingRef.current) pendingSendRef.current.push(nudge)
+        if (workingRef.current) pendingSendRef.current.push({ text: nudge })
         else void sendRef.current({ silent: true, text: nudge })
       } else {
         // A-015（V1.5-S4）：对账失败用户侧可见提示——无回填引导（或达防死循环上限停止自动 send）时，

@@ -10,6 +10,23 @@ export interface HistoryMessage {
   reasoning_content?: string
 }
 
+/**
+ * 2026-12-01 全量审计 D-23：压缩前判定「是否存在未决授权卡」。
+ *
+ * 压缩流程先把消息映射成 `{role, content}`（工具状态被拍平），再把 kept 区间重写成
+ * 纯文本消息——`toolCalls` 全部丢失。若待授权卡落在被压缩区间，卡从 UI 消失，
+ * ConversationPanel 的对账 effect 随后看到「没有授权卡」便静默清掉 pending='approval'，
+ * 用户的授权决定就此蒸发（模型侧则永远等不到恢复）。
+ *
+ * 因此压缩入口必须先问「有没有未决授权」——有就跳过本轮压缩（上下文原样发送，
+ * 等用户处理完授权下一轮再压）。纯函数，供 useChatEngine 与单测共用。
+ */
+export function hasUnresolvedApproval(msgs: Msg[]): boolean {
+  return msgs.some((m) =>
+    m.toolCalls?.some((c) => c.status === 'need-approval' || c.status === 'file-approval'),
+  )
+}
+
 export function buildHistory(msgs: Msg[]): HistoryMessage[] {
   let callSeq = 0 // 历史多轮工具的全局唯一 tool_call_id
   return msgs

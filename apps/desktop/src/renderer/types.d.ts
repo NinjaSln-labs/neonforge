@@ -10,6 +10,10 @@ export interface ApiKeyStatusView {
   storedAt: string | null
   plaintextCopy: boolean
   rotateRecommended: boolean
+  /** D-18：加密后端（Linux 值；其他平台缺省 = 系统原生密钥环） */
+  storageBackend?: string
+  /** D-18：后端质量——encrypted + basic_text 只能标「混淆存储」 */
+  quality?: 'os_keychain' | 'obfuscated' | 'plaintext' | 'none'
 }
 
 export interface NeonForgeBridge {
@@ -428,6 +432,7 @@ export interface NeonForgeBridge {
   compaction: {
     compact: (
       history: Array<{ role: string; content: string | null; reasoning_content?: string }>,
+      sessionId?: string,
     ) => Promise<
       | {
           ok: true
@@ -546,15 +551,15 @@ export interface DeliveryPackage {
   diffs?: { path: string; diff: string }[] // 开发者视图：待审核/已应用的 diff（05 执行层 A）
 }
 
-// 问题台账（ticket 06：问题 = 一等公民——7 态状态机 + 断点续做 + 复开）
+// 问题台账（ticket 06：问题 = 一等公民 + 断点续做 + 复开）
+//
+// 2026-12-01 全量审计 D-9：原类型声明 7 态，实现只产出 2 态（executing 创建/复跑、
+// closed 交付包关闭同步）——「理解中/方案待确认/待你操作/已交付/失败可恢复」从来没有任何
+// 写入方，UI 上永远不可见。7 态属于未落地的目标态，先删到实现真实产出的集合；
+// 若将来要把流程态接进来，应同时给出写入方与测试，而不是只扩类型。
 export type ProblemStatus =
-  | 'understanding'
-  | 'awaiting-plan'
-  | 'executing'
-  | 'awaiting-input'
-  | 'delivered'
-  | 'closed'
-  | 'failed-recoverable'
+  | 'executing' // 用户消息创建/复跑时的默认态（problemStore.createProblem/reopenProblemForRerun）
+  | 'closed' // 交付包「确认关闭」同步（MainWorkspace.handleProblemClosed）
 // 会话级状态快照（基线 §21 断点续做深度——目标/已决策/已授权/待办；2026-08-02 增强）
 export interface ProblemSnapshot {
   goal: string // 目标（用户问题第一句）
@@ -612,7 +617,11 @@ export interface NeonForgeTools {
     },
   ) => Promise<{
     ok: boolean
-    data?: { file?: string; snapshot?: boolean } | unknown
+    // 2026-12-01 审计 P2：原为 `{file?;snapshot?} | unknown`——联合里的 unknown 吞掉
+    // 整个形状，类型等于没有。运行时两种形态：read/search 等返回文本（string），
+    // write/edit 返回 {file, snapshot}（落盘与回滚依据）。消费方 useChatStream /
+    // useToolApproval 两种都处理（typeof === 'string' 分支），据此显式列出。
+    data?: string | { file?: string; snapshot?: boolean }
     error?: string
     needApproval?: boolean
     policy?: boolean

@@ -66,6 +66,12 @@ export type TimelineEventType =
   | 'tool.remembered' // 允许并记住（任务信任）
   // —— 授权安全（ADR-015）——
   | 'security.trust_delegation_denied' // 低危委托越界被 main 二次校验拒绝（载荷：name/path/reason）
+  // 2026-11-30 全量审计：符号链接逃逸被 main 写入边界拦下（载荷：path/rootPath/?tool）
+  // 原实现只在 tools.ts:282 发出，从未登记 → 写侧拒收，安全审计事实丢失（被拦了但审计链没有记录）。
+  | 'security.symlink_escape_blocked'
+  // 2026-11-30 全量审计 P1-5：自动批准（auto/未标注来源）的写入越出主进程可见边界被拦
+  // （载荷：name/path/source/reason）——原实现只信 renderer 布尔，edit 在 main 无任何门控
+  | 'security.auto_approval_boundary_denied'
   // —— Capability/Environment（06 §1.4）——
   | 'capability.checked' // 能力检查（载荷：capabilities/missing）
   | 'capability.ledger_updated' // Ledger 回填（载荷：capabilityId/ok——bash 失败归因降级）
@@ -167,6 +173,11 @@ export interface TimelineEventSpec {
   role?: 'user' | 'assistant' | 'system' | 'tool'
   detailKeys?: string[] // 期望载荷字段（宽松约定——不强制全有，用于 dev 校验提示）
   dedupe?: boolean // 同会话同 detail 只记一次（卡 shown 等）
+  /** 2026-11-30 全量审计 P1-13：谁能发这条事件。
+   *  'main' = 主进程权威事实（落盘/门禁/进程/费用）——renderer 经 timeline:log 发会被拒收。
+   *  省略 = 'any'（renderer 自己观察到的事实：对话流、卡片生命周期、提案、引导）。
+   *  时间线是审计链：主进程发的事件与 renderer 发的事件必须能区分，否则可伪造。 */
+  emitter?: 'main' | 'any'
 }
 
 export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> = {
@@ -213,6 +224,7 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'tool',
     role: 'tool',
     detailKeys: ['name', 'approved', '?approvalSource'],
+    emitter: 'main',
   },
   'tool.executed': { domain: 'tool', role: 'tool', detailKeys: ['name', 'file'] },
   'tool.failed': { domain: 'tool', role: 'tool', detailKeys: ['name', 'error'] },
@@ -224,6 +236,21 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'security',
     role: 'system',
     detailKeys: ['name', 'path', 'reason'],
+    emitter: 'main',
+  },
+  // 2026-11-30 全量审计：符号链接逃逸被拦（写入边界/服务目录边界——安全事实必须可追溯）
+  'security.symlink_escape_blocked': {
+    domain: 'security',
+    role: 'system',
+    detailKeys: ['path', 'rootPath', 'tool'],
+    emitter: 'main',
+  },
+  // 2026-11-30 全量审计 P1-5：自动批准越界的审计事实（谁、哪条路径、什么来源、为何被拒）
+  'security.auto_approval_boundary_denied': {
+    domain: 'security',
+    role: 'system',
+    detailKeys: ['name', 'path', 'source', 'reason'],
+    emitter: 'main',
   },
   'capability.checked': {
     domain: 'capability',
@@ -234,6 +261,7 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'capability',
     role: 'tool',
     detailKeys: ['capabilityId', 'ok'],
+    emitter: 'main',
   },
   'environment.injected': { domain: 'capability', role: 'system', detailKeys: ['rootPath'] },
   'conversation.created': { domain: 'conversation', role: 'system', detailKeys: ['session'] },
@@ -250,100 +278,172 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'problem',
     role: 'system',
     detailKeys: ['problemId', 'verdict'],
+    emitter: 'main',
   },
   'usage.recorded': {
     domain: 'usage',
     role: 'system',
     detailKeys: ['provider', 'model', 'tokens', 'cost'],
+    emitter: 'main',
   },
   'usage.budget_threshold_reached': {
     domain: 'usage',
     role: 'system',
     detailKeys: ['limit', 'spent'],
+    emitter: 'main',
   },
   // 2026-11-28 审计：保留登记（V2 周期结算预留——见 ADR-019）
-  'usage.period_closed': { domain: 'usage', role: 'system', detailKeys: ['period', 'total'] },
-  'changeset.proposed': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },
+  'usage.period_closed': {
+    domain: 'usage',
+    role: 'system',
+    detailKeys: ['period', 'total'],
+    emitter: 'main',
+  },
+  'changeset.proposed': {
+    domain: 'changeset',
+    role: 'system',
+    detailKeys: ['changeId', 'files'],
+    emitter: 'main',
+  },
   // 2026-11-29：已接线（changeset:review → ChangeSetService.review）。生产路径暂无可审核项
   // （recordMutation 直接置 applied），待 V1.5 Flow 6 真实 diff 供给后可见——见 ADR-019。
   'changeset.reviewed': {
     domain: 'changeset',
     role: 'system',
     detailKeys: ['changeId', 'itemId', 'decision', '?reason'],
+    emitter: 'main',
   },
-  'changeset.applied': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },
-  'changeset.reverted': { domain: 'changeset', role: 'system', detailKeys: ['changeId', 'files'] },
+  'changeset.applied': {
+    domain: 'changeset',
+    role: 'system',
+    detailKeys: ['changeId', 'files'],
+    emitter: 'main',
+  },
+  'changeset.reverted': {
+    domain: 'changeset',
+    role: 'system',
+    detailKeys: ['changeId', 'files'],
+    emitter: 'main',
+  },
   'changeset.conflict_detected': {
     domain: 'changeset',
     role: 'system',
     detailKeys: ['changeId', 'file'],
+    emitter: 'main',
   },
   'queue.entry_enqueued': {
     domain: 'queue',
     role: 'system',
     detailKeys: ['entryId', 'taskRef', 'position'],
+    emitter: 'main',
   },
-  'queue.entry_started': { domain: 'queue', role: 'system', detailKeys: ['entryId', 'taskRef'] },
-  'queue.entry_blocked': { domain: 'queue', role: 'system', detailKeys: ['entryId', 'reason'] },
-  'queue.entry_resumed': { domain: 'queue', role: 'system', detailKeys: ['entryId'] },
-  'queue.entry_paused': { domain: 'queue', role: 'system', detailKeys: ['entryId'] },
+  'queue.entry_started': {
+    domain: 'queue',
+    role: 'system',
+    detailKeys: ['entryId', 'taskRef'],
+    emitter: 'main',
+  },
+  'queue.entry_blocked': {
+    domain: 'queue',
+    role: 'system',
+    detailKeys: ['entryId', 'reason'],
+    emitter: 'main',
+  },
+  'queue.entry_resumed': {
+    domain: 'queue',
+    role: 'system',
+    detailKeys: ['entryId'],
+    emitter: 'main',
+  },
+  'queue.entry_paused': {
+    domain: 'queue',
+    role: 'system',
+    detailKeys: ['entryId'],
+    emitter: 'main',
+  },
   'queue.entry_completed': {
     domain: 'queue',
     role: 'system',
     detailKeys: ['entryId', 'outcome'],
+    emitter: 'main',
   },
-  'queue.entry_cancelled': { domain: 'queue', role: 'system', detailKeys: ['entryId'] },
+  'queue.entry_cancelled': {
+    domain: 'queue',
+    role: 'system',
+    detailKeys: ['entryId'],
+    emitter: 'main',
+  },
   'queue.entry_reordered': {
     domain: 'queue',
     role: 'system',
     detailKeys: ['entryId', 'position'],
+    emitter: 'main',
   },
   'extension.registered': {
     domain: 'extension',
     role: 'system',
     detailKeys: ['extensionId', 'kind', 'version', 'capabilityDigest'],
+    emitter: 'main',
   },
-  'extension.activated': { domain: 'extension', role: 'system', detailKeys: ['extensionId'] },
-  'extension.deactivated': { domain: 'extension', role: 'system', detailKeys: ['extensionId'] },
+  'extension.activated': {
+    domain: 'extension',
+    role: 'system',
+    detailKeys: ['extensionId'],
+    emitter: 'main',
+  },
+  'extension.deactivated': {
+    domain: 'extension',
+    role: 'system',
+    detailKeys: ['extensionId'],
+    emitter: 'main',
+  },
   'extension.invocation_denied': {
     domain: 'extension',
     role: 'system',
     detailKeys: ['extensionId', 'capability', 'reason'],
+    emitter: 'main',
   },
   'extension.capabilities_changed': {
     domain: 'extension',
     role: 'system',
     detailKeys: ['extensionId', 'oldDigest', 'newDigest', 'added', 'removed'],
+    emitter: 'main',
   },
   'extension.unregistered': {
     domain: 'extension',
     role: 'system',
     detailKeys: ['extensionId', 'kind'],
+    emitter: 'main',
   },
   'acceptance.criteria_derived': {
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['recordId', 'source', 'items'],
+    emitter: 'main',
   },
   'acceptance.item_passed': {
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['recordId', 'itemId', 'evidenceRef'],
+    emitter: 'main',
   },
   'acceptance.item_failed': {
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['recordId', 'itemId', 'reason'],
+    emitter: 'main',
   },
   'acceptance.item_waived': {
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['recordId', 'itemId', 'reason'],
+    emitter: 'main',
   },
   'quality_gate.evaluated': {
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['verdict', 'blocking', 'waived'],
+    emitter: 'main',
   },
   'card.shown': { domain: 'card', role: 'system', detailKeys: ['card'], dedupe: true },
   'card.resolved': { domain: 'card', role: 'system', detailKeys: ['card', 'action'] },

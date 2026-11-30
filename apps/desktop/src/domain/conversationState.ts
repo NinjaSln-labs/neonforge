@@ -98,6 +98,10 @@ export type DecisionKind = 'goal' | 'plan' | 'approval' | 'resolution' | 'system
 export interface SystemClarifyProposal {
   underlying: 'goal' | 'plan' | 'resolution'
   statement: string // 被阻塞决策点的摘要（目标 statement / 方案 summary / 完成声明 summary）
+  /** 2026-12-01 全量审计 D-8：被包装的原始提议（强制卡出现前 pending 上的决策内容快照）。
+   *  没有它，确认 underlying=plan 时 userDecided 拿不到 PlanProposal → 清单不派生
+   *  （文档承诺「方案确认后写入边界由清单决定」，却给了一个空清单）。 */
+  wrapped?: GoalProposal | PlanProposal | CompletionClaim
 }
 
 // ============================================================================
@@ -175,9 +179,19 @@ export function userDecided(
     if (!underlying) {
       throw new TypeError('system_clarify 决策缺少 underlying（快照缺失/损坏）')
     }
-    // 强制卡 = 升级梯度终点：点卡上「我要重新描述」是明确的新一轮协商——由调用方（强制卡按钮）
-    // 经 resetRejectStreak 重置；pending 期间的打字拒绝仍走 C2 累积（A-024 循环形态，不重置）
-    return userDecided(s, underlying, decision, rootPath)
+    // ADR-010：强制卡 = 升级梯度终点：点卡上「我要重新描述」是明确的新一轮协商——由调用方（强制卡按钮）
+    // 经 resetRejectStreak 重置；pending 期间的打字拒绝仍走 C2 累积（A-024 循环形态，不重置）。
+    // 2026-12-01 全量审计 D-8：被包装的原始提议随委派一并交给 underlying 分支——
+    // 否则确认 underlying=plan 时 dc.kind 仍是 system_clarify，清单派生分支命中不了，
+    // 用户确认了方案却得到空清单（sessionGate 随后拒绝所有 write/edit）。
+    const wrapped =
+      dc?.kind === 'system_clarify'
+        ? (dc.proposal as SystemClarifyProposal | undefined)?.wrapped
+        : undefined
+    const delegated = wrapped
+      ? { ...s, decisionContent: { kind: underlying, proposal: wrapped, since: dc!.since } }
+      : s
+    return userDecided(delegated, underlying, decision, rootPath)
   }
   const next: ConversationState = { ...s, pending: 'none', decisionContent: undefined }
   // ADR-010：任何用户决策都终结「无进展对话」状态——两类计数清零
@@ -219,7 +233,16 @@ export function userDecided(
     }
   } else {
     const reason = decision.reason
-    if (point === 'goal') next.goalConfirmed = false
+    if (point === 'goal') {
+      next.goalConfirmed = false
+      // 2026-12-01 全量审计 D-6：拒绝换目标 = 回到目标澄清（ADR-006 裁定）——
+      // 方案确认位必须一起清。原实现只清 goalConfirmed，留下
+      // `goalConfirmed=false / planConfirmed=true` 的畸形态：sessionGate 先撞目标门，
+      // 用户重申原目标（goal 确认）又会把 planConfirmed 清成 false（任务边界），
+      // 于是「方案已确认」的事实实际上从未被使用，却在下一次 goal 确认前短暂压制
+      // plan 决策点派生（规则 2 的 !planConfirmed）——该组合在任何合法路径下都不可达。
+      next.planConfirmed = false
+    }
     if (point === 'plan') next.planConfirmed = false
     if (point === 'resolution') next.resolutionConfirmed = false
     // §4.1 C8：同一决策点连续拒绝计数（含 kind='modify'——修改=拒绝）——超限处理（AskToAct 澄清/人工接管）S3 消费
@@ -264,6 +287,26 @@ export function detectUnproductiveDialogue(
   if (repeated >= 3) return 'forced-clarify'
   if (repeated >= 2) return 'loop-guard'
   return null
+}
+
+/**
+ * 2026-12-01 全量审计 D-7：强制澄清卡只能包装**协商型**决策点（goal/plan/resolution）。
+ *
+ * 原实现（useChatEngine.ts）把当前 pending 直接断言成 `'goal' | 'plan' | 'resolution'`，
+ * 唯一调用点的真实取值域里还包含 `'approval'`——于是授权等待期间走到 forced-clarify 时
+ * 会写入 `underlying: 'approval'`：
+ *   ① taskSnapshot 的 parseSystemClarify 只接受 goal/plan/resolution → 快照恢复被整体丢弃
+ *      （用户丢掉了任务状态、已批准清单和确认位——跨重启最贵的一类损失）；
+ *   ② 强制卡的「确认执行」委派到 approval 没有含义，而它旁边的语义是方向确认——
+ *      把逐次授权当成方向确认正是 2026-11-24 审计明令禁止的「澄清卡代批授权」。
+ *
+ * 授权卡本身就是决策点（main 的授权门 + 卡片自身承载内容），不需要方向澄清；
+ * 因此强制卡对 approval 一律按 goal 包装（与 pending='none' 同语义：先对齐方向再往下走）。
+ * 导出供单测直接锁定（生产调用点只有一处）。
+ */
+export function forcedClarifyUnderlying(pending: PendingKind): 'goal' | 'plan' | 'resolution' {
+  if (pending === 'plan' || pending === 'resolution') return pending
+  return 'goal'
 }
 
 /** 授权决策（设计 §3.4 approvalDecided——允许清 pending；拒绝 + reason 登记拒绝记忆） */
@@ -314,6 +357,20 @@ export function setPending(
   kind: Exclude<PendingKind, 'none'>,
   content?: Omit<DecisionContent, 'kind'>,
 ): ConversationState {
+  // 2026-12-01 全量审计 D-7：system_clarify 的 underlying 只允许协商型决策点——
+  // 非法值写入会让快照恢复整份丢弃（taskSnapshot.parseSystemClarify）。在写入口就拒绝，
+  // 而不是等到恢复时才静默丢状态。
+  if (kind === 'system_clarify' && content) {
+    const underlying = (content.proposal as SystemClarifyProposal | undefined)?.underlying
+    if (
+      underlying !== undefined &&
+      underlying !== 'goal' &&
+      underlying !== 'plan' &&
+      underlying !== 'resolution'
+    ) {
+      throw new TypeError(`system_clarify 的 underlying 只能是 goal/plan/resolution：${underlying}`)
+    }
+  }
   // §4.1 C8 计数语义（S1.1 审计裁定）：模型重提议（新 content）属**同一决策点延续**——不重置计数
   // （否则「连续拒绝 3 次上限」因每次重提议清零而永远不触发——协商保护失效）；
   // 「随新提议重置」按 C2 语义 = 用户新意图（pending 期间新自由文本 → reject(direction)+新 GoalProposal）
@@ -448,16 +505,31 @@ function hasDangerousArgumentShape(seg: string): boolean {
       // 2026-11-17 审查修复：`1w file`（地址）与 `s/a/b/w file`（替换标志）都写文件——
       // 原正则只认段首/分号后的裸 `w`，漏掉地址前缀与 `/` 分隔的脚本形态。
       const writesFile = /(?:^|;|\s|\/|['"])\s*(?:\d+(?:,\d*)?)?\s*w\s+\S+/.test(joined)
-      return inPlace || writesFile
+      // 2026-11-30 全量审计 P0-1：**e（execute）与 -f（脚本文件）未覆盖**——
+      // 本机实测 `sed -n '1e touch /tmp/PWNED1' f` 创建了文件，而分类器判 readonly → bash 免授权执行。
+      // `e` 命令（地址或替换标志形态）执行任意 shell；`-f/--file` 从不可控文件读命令；
+      // `--debug` 亦会执行输入。三者一律 hazardous。
+      const executes = /(?:^|;|\s|\/|['"])\s*(?:\d+(?:,\d*)?)?\s*e(?:\s|$|['"])/.test(joined)
+      const scriptFlag = args.some(
+        (t) => t === '-f' || /^--file(?:=.*)?$/.test(t) || t === '--debug',
+      )
+      return inPlace || writesFile || executes || scriptFlag
     }
     case 'find':
       // -exec/-execdir 执行命令；-delete 删除；-fprint/-fprint0/-fprintf/-fls 写文件；-ok/-okdir 执行
       return args.some((t) =>
         /^(-exec|-execdir|-delete|-fprint|-fprint0|-fprintf|-fls|-ok|-okdir)$/.test(t),
       )
-    case 'awk':
+    case 'awk': {
       // system() 执行命令；print/printf 重定向到文件或管道到命令
-      return /system\s*\(|\bprint(?:f)?\s*(?:>|\|)/.test(joined)
+      const executes = /system\s*\(|\bprint(?:f)?\s*(?:>|\|)/.test(joined)
+      // 2026-11-30 全量审计 P0-1：`-f/--file` 从不可控脚本文件读命令；`getline` 可读任意文件/执行。
+      const scriptFlag = args.some(
+        (t) => t === '-f' || /^--file(?:=.*)?$/.test(t) || /^-E$/.test(t),
+      )
+      const getline = /\bgetline\b/.test(joined)
+      return executes || scriptFlag || getline
+    }
     case 'sort':
       // --compress-program 执行外部程序（原只拦 -o/--output）
       return args.some(
@@ -467,6 +539,26 @@ function hasDangerousArgumentShape(seg: string): boolean {
     case 'rg':
       return args.some((t) => /^--pre(?:=.*)?$/.test(t)) // --pre 执行外部命令
     case 'git': {
+      // 2026-11-30 全量审计 P0-1：**全局写/执行选项**未覆盖——
+      // 本机实测 `git log --output=/tmp/PWNED3.txt` 写入了文件，而只读子命令清单直接放行。
+      // 这些选项对任何子命令都有效，必须在子命令判定**之前**拦：
+      //   --output=<file> / -O<file>   写文件（log/diff/show 均有）
+      //   -c <k=v>                     注入配置（core.pager/core.fsmonitor/core.hooksPath 都是执行面）
+      //   --exec-path=<dir>            改变 git 查找子命令/辅助程序的路径
+      //   --upload-pack / --receive-pack  指定远端执行的程序
+      //   --config-env / --open-files-in-pager  同上类
+      const globalWrite = args.some(
+        (t) =>
+          /^-O/.test(t) ||
+          /^--output(?:=|$)/.test(t) ||
+          t === '-c' ||
+          /^--config-env(?:=|$)/.test(t) ||
+          /^--exec-path(?:=|$)/.test(t) ||
+          /^--upload-pack(?:=|$)/.test(t) ||
+          /^--receive-pack(?:=|$)/.test(t) ||
+          /^--open-files-in-pager(?:=|$)/.test(t),
+      )
+      if (globalWrite) return true
       const sub = args[0] ?? ''
       if (sub === 'branch') {
         // 创建/删除/重命名/复制/强制移动/设置上游都写引用；只读 = 查询标志（无位置参数）
@@ -767,7 +859,17 @@ export interface ActionGateResult {
   risk: 'low' | 'medium' | 'high'
 }
 
-/** 动作属性门（属性判定 + 放行/询问/拦截——不变量 3 的第二维） */
+/** 动作属性门（属性判定 + 放行/询问/拦截——不变量 3 的第二维）
+ *
+ * 2026-12-01 全量审计 D-4：**生产没有 policy 生产者**——`useChatStream` 调用 `canExecute`
+ * 时不传 policy，`hazardous` 因此恒为默认的 `'ask'`，`actionGate` 永不返回 `deny`。
+ * 现行语义是「属性判定复用器」：
+ *   · `allow` 只读 / 清单内写入 → 直接放行；
+ *   · `ask` → `canExecute` 放行给执行层，由 main 的 needApproval 授权卡消费（真实「询问」）；
+ *   · `deny` → 仅在显式传入 policy（如 `{ hazardous: 'deny' }`）时出现——供将来的策略来源
+ *     （设置页「高危一律拒绝」之类）接线，今天没有 UI 生产者。
+ * spec 的「以动作属性决定放行/询问/拦截」在此意义上成立：询问 = 授权卡，拦截 = policy deny。
+ * 若将来补策略来源，唯一接线点是 `useChatStream` 的 `canExecute(..., policy)`。 */
 export function actionGate(
   action: ExecAction,
   inPlanned: boolean,

@@ -947,7 +947,9 @@ export class DeepSeekGateway {
     history: Array<{ role: string; content: string | null }>,
     providerId: ProviderId,
     manualModelId?: string | null,
-  ): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+  ): Promise<
+    { ok: true; summary: string; usage: GatewayUsage | null } | { ok: false; error: string }
+  > {
     try {
       if (!this.resolvedModels.has(providerId)) {
         await this.refreshModels(providerId, apiKey, manualModelId)
@@ -977,11 +979,18 @@ export class DeepSeekGateway {
       const j = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>
         error?: { message?: string }
+        usage?: Record<string, unknown>
       }
       if (!res.ok) return { ok: false, error: j.error?.message ?? `http-${res.status}` }
       const summary = j.choices?.[0]?.message?.content?.trim()
       if (!summary) return { ok: false, error: '压缩返回空摘要' }
-      return { ok: true, summary }
+      // 2026-11-30 全量审计 P1-7：摘要请求也消耗 token（长会话里往往是最大单笔输入），
+      // 原来完全不记账——预算与用量面板系统性低估。把用量透出给调用方入账。
+      return {
+        ok: true,
+        summary,
+        usage: normalizeGatewayUsage(j.usage ?? null, providerId, upstream),
+      }
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'network' }
     }

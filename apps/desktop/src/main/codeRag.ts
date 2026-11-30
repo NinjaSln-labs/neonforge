@@ -1,7 +1,7 @@
 // CodeRAG（ticket 12 Layer2 V1 降级）：关键词检索兜底——仅 LSP/@引用 不够时启用
 // V1 标注降级：不建向量索引（0-20K 预算；确定性大小写不敏感子串匹配，扫描上限防膨胀）
 // 边界：ContextEngine=上下文注入；RAG=语义兜底（接口 + 轻量实现，向量索引后续）
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const IGNORE = new Set(['node_modules', '.git', 'dist', 'out', 'build', 'coverage', '.DS_Store'])
@@ -41,6 +41,15 @@ export class CodeRag {
         if (hits.length >= MAX_MATCH || scanned >= MAX_FILES) return
         if (name.startsWith('.') || IGNORE.has(name)) continue
         const full = path.join(dir, name)
+        // 2026-11-30 全量审计 P1-16：**跳过符号链接**。
+        // 原实现用 statSync（跟随链接）：项目内一个指向 ~/.ssh 的目录链接就能让检索
+        // 把根外文件内容当片段返回给模型——检索工具不受 read 的沙箱与授权约束。
+        // 链接一律不进入遍历（既不下钻目录也不读文件），避免绕过路径边界。
+        try {
+          if (lstatSync(full).isSymbolicLink()) continue
+        } catch {
+          continue
+        }
         let isDir: boolean
         try {
           isDir = statSync(full).isDirectory()

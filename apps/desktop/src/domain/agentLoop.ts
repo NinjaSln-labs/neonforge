@@ -9,7 +9,6 @@ import {
   isStructuredProposal,
   matchesPlannedPath,
 } from './conversationState.js'
-import { isLikelyPath } from './planProposalParser.js'
 import { parseCompletionClaim } from './completionClaimParser.js'
 
 // === Value Object: 工具调用视图（AgentTurn 的 toolCalls 投影——领域层可见的最小信息） ===
@@ -98,32 +97,6 @@ export function isDoneLike(t: string): boolean {
     t,
   )
 }
-
-// === Domain Service: 执行方案清单解析（2026-08-07 无阶段重构 S5——TurnProgress.plannedFiles 来源调整） ===
-// plannedFiles = approve-files 批准 ∪ 执行方案清单（模型输出【执行方案】块——S6 提示词引导格式）：
-//   【执行方案】
-//   - 文件路径（原因）
-//   - 文件路径2（原因）
-// 行首 `- `/`• ` 提取路径（去括号原因注释）；无【执行方案】标记或空块 → 返回 []
-// 2026-08-15 坑 102 修复（取证 fa596cdd）：模型把备注/说明当行首（「- 项目说明 README 保持不动」）→
-// 垃圾条目入清单 → plannedComplete 永不收敛 → forceTool 恒 true → read 自检循环。加路径形态过滤：
-// 无空白字符 = 合法路径（相对/绝对/目录）；含空白必须带文件扩展名（中文文件名容错——如「docs/我的 文件.md」）
-export function parseExecutionPlan(text: string): string[] {
-  const block = text.match(/【执行方案】([\s\S]*?)(?:【|$)/)
-  if (!block) return [] // 无【执行方案】标记 → 不解析（防误抓正文 - 行）
-  const region = block[1]
-  const files: string[] = []
-  for (const line of region.split('\n')) {
-    const m = line.match(/^\s*[-•]\s*(.+?)(?:\s*[（(].*?[）)])?\s*$/)
-    if (!m) continue
-    const p = m[1].trim()
-    if (p && isLikelyPath(p)) files.push(p)
-  }
-  return files
-}
-
-// 路径形态判定（坑 102：清单必须只含「能产出/能出现在文件树」的条目——自然语言说明行排除）
-// S2 单源：isLikelyPath 迁至 planProposalParser（parsePlanProposal 共享——TDD 网格重构列）
 
 // === Domain Service: ProgressEvaluator——从 AgentTurn（toolCalls + content）评估 TurnProgress ===
 // 排除判定沿用坑 79 结构判定（问句/沟通/完成态——有限集，不匹配措辞）

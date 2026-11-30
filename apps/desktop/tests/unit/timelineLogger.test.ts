@@ -314,4 +314,24 @@ describe('timelineLogger.query（2026-08-15 DDD 重建——通用接入 A3）',
     const limited = timelineLogger.query({ session: sid, limit: 1 })
     expect(limited.length).toBe(1)
   })
+
+  it('P2：文件尾是崩溃残留的半行（无换行）→ 下一条事件不被黏连，两条都能读到', () => {
+    const sid = 'half-0000-4000-8000-000000000001'
+    const f = timelineFile(sid)
+    // 模拟崩溃：文件只有一条完整事件 + 一个没有换行的半截 JSON
+    logTimeline({ session: sid, type: 'tool.requested', role: 'tool', detail: { name: 'read' } })
+    const first = readFileSync(f, 'utf8')
+    writeFileSync(f, first + '{"ts":"2026-12-01T00:00:00.000Z","seq":2,"ty')
+    resetTimelineRuntimeState()
+
+    logTimeline({ session: sid, type: 'tool.executed', role: 'tool', detail: { name: 'read' } })
+    const lines = readFileSync(f, 'utf8').split('\n').filter(Boolean)
+    // 负对照：去掉 appendTimelineLine 里的 ensureTrailingNewline → 新事件粘在半行后面，
+    // 末尾那行不是合法 JSON（下面的 parse 断言红）
+    const last = lines[lines.length - 1] ?? ''
+    expect(() => JSON.parse(last) as unknown).not.toThrow()
+    expect(JSON.parse(last).type).toBe('tool.executed')
+    // 半行保留为独立（无法解析的）行，而不是与新事件合并
+    expect(lines.length).toBe(3)
+  })
 })

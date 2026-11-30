@@ -3,7 +3,9 @@
 > Bounded Context：BC-13 扩展与集成（目标态）
 > 聚合：A16 Extension
 > 本 Spec 只描述业务规则与不变量；MCP/Git 协议细节见 `../../design.md`。
-> 现状：PluginRegistry 已注册内置插件；`mcp-bridge`/`git` 为占位；外部能力未接线。
+> 现状：PluginRegistry 已注册内置扩展；`mcp-bridge` 是 MCP 调用的总开关（停用即整类拒绝，
+> 单服务器 `mcp:<server>` 扩展仍逐一裁决）；`git` 只读桥已接线。`stats` 装饰扩展已于
+> 2026-12-01 审计删除（无消费方）。沙箱限制见下方 Scenario 的 2026-11-30 审计注。
 
 ---
 

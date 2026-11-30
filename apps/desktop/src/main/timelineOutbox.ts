@@ -63,8 +63,9 @@ function appendLineDurable(filePath: string, line: string): void {
   }
 }
 
-/** 上次崩溃若留下未换行的半行，先补换行，避免下一条事件与该半行黏连后被整体丢弃。 */
-function ensureTrailingNewline(filePath: string): void {
+/** 上次崩溃若留下未换行的半行，先补换行，避免下一条事件与该半行黏连后被整体丢弃。
+ * 2026-12-01 审计 P2：export 给 timelineLogger 共用（原只有 outbox 自己有这句防御）。 */
+export function ensureTrailingNewline(filePath: string): void {
   if (!existsSync(filePath)) return
   let fd: number | null = null
   try {

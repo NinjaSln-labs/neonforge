@@ -10,7 +10,21 @@ export const SESSION_MAX = 50 // 会话消息上限（防膨胀）
 export const SESSION_VERSION = 2
 export const SESSION_ID_PREFIX = 'nf-session-id'
 
-/** 2026-11-17 审查修复：工作区会话 ID 跨重启保留（queue/acceptance/changeset 以 sessionId 为键）。 */
+/**
+ * 2026-11-30 全量审计 P1-4：会话消息存档按项目根分键。
+ *
+ * 原实现只有一个全局 `nf-session` 键，而会话 ID 是按 rootPath 分的
+ * （`workspaceSessionIdKey`）。后果：在项目 A 聊完再打开项目 B，B 会恢复出 A 的
+ * 消息与任务快照——包括 `goalConfirmed/planConfirmed` 与已批准清单，等于让 A 的确认
+ * 为 B 的写入开门。会话必须是「一个项目一份」。
+ *
+ * 无根路径（启动页/从零开始尚未建目录）沿用原键——那本来就是同一个上下文。
+ */
+export function sessionKey(rootPath?: string | null): string {
+  return rootPath ? `${SESSION_KEY}:${rootPath}` : SESSION_KEY
+}
+
+/** 工作区会话 ID 跨重启保留（queue/acceptance/changeset 以 sessionId 为键）。 */
 export function workspaceSessionIdKey(rootPath?: string | null): string {
   return rootPath ? `${SESSION_ID_PREFIX}:${rootPath}` : SESSION_ID_PREFIX
 }
@@ -84,10 +98,14 @@ export function serializeMessages(
 }
 
 // 持久化（失败忽略——内存态仍工作）。V2：消息 + 任务快照同一记录写入（compaction 基准一致）。
-export function saveSession(msgs: StoredMsg[], task?: TaskSnapshot): void {
+export function saveSession(
+  msgs: StoredMsg[],
+  task?: TaskSnapshot,
+  rootPath?: string | null,
+): void {
   try {
     localStorage.setItem(
-      SESSION_KEY,
+      sessionKey(rootPath),
       JSON.stringify({ version: SESSION_VERSION, messages: msgs, ...(task ? { task } : {}) }),
     )
   } catch {
@@ -123,24 +141,33 @@ function parseSession(raw: string | null): SessionSnapshot | null {
   return null
 }
 
-/** 会话快照（消息 + 原始任务快照；任务快照由领域层 fromTaskSnapshot 校验）。 */
-export function loadSessionSnapshot(): { messages: StoredMsg[]; task?: unknown } | null {
+/** 会话快照（消息 + 原始任务快照；任务快照由领域层 fromTaskSnapshot 校验）。
+ *  2026-11-30 P1-4：按 rootPath 取对应键。旧版的单一全局存档只在**无根路径**时可读——
+ *  有根路径时故意不读它：全局键里不知道属于哪个项目，读进来就可能把 A 的确认位
+ *  带到 B（正是本修复要消除的）。旧数据不会自动丢弃，用户可以：
+ *    - 在启动页（无根上下文）继续会话，或
+ *    - 由后续版本按需提供显式导入。
+ */
+export function loadSessionSnapshot(rootPath?: string | null): {
+  messages: StoredMsg[]
+  task?: unknown
+} | null {
   try {
-    return parseSession(localStorage.getItem(SESSION_KEY))
+    return parseSession(localStorage.getItem(sessionKey(rootPath)))
   } catch {
     return null
   }
 }
 
 // 加载（保留旧 API：只取消息；损坏/旧格式忽略）
-export function loadSession(): StoredMsg[] | null {
-  return loadSessionSnapshot()?.messages ?? null
+export function loadSession(rootPath?: string | null): StoredMsg[] | null {
+  return loadSessionSnapshot(rootPath)?.messages ?? null
 }
 
 // 清空（新会话开始）
-export function clearSession(): void {
+export function clearSession(rootPath?: string | null): void {
   try {
-    localStorage.removeItem(SESSION_KEY)
+    localStorage.removeItem(sessionKey(rootPath))
   } catch {
     /* 忽略 */
   }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +10,7 @@ class FakeClient implements McpClientLike {
   initialized = false
   closed = false
   calls: Array<{ tool: string; args: unknown }> = []
+  private closeHandlers: Array<(reason: string) => void> = []
   constructor(
     readonly tools: Array<{ name: string; description?: string }>,
     private readonly failOnInit = false,
@@ -28,6 +29,13 @@ class FakeClient implements McpClientLike {
   }
   close(): void {
     this.closed = true
+  }
+  onClose(handler: (reason: string) => void): void {
+    this.closeHandlers.push(handler)
+  }
+  /** 模拟传输层崩溃（子进程退出 / stdin 错误） */
+  crash(reason: string): void {
+    for (const h of this.closeHandlers) h(reason)
   }
 }
 
@@ -116,5 +124,45 @@ describe('McpManager（BC-13 集成编排）', () => {
     const result = await badManager.refresh()
     expect(result.servers).toEqual([])
     expect(result.configError).toMatch(/读取失败/)
+  })
+
+  // 2026-12-01 审计 P2：服务器崩溃后能力必须回收——原实现注册表照旧宣称可用，
+  // 每次调用才在 RPC 层等满 15s 超时才失败。
+  it('服务器崩溃 → 扩展标记 failed，后续调用立即得到「未连接」而不是超时', async () => {
+    await manager.refresh()
+    expect(registry.getExtension('mcp:fs')?.status).toBe('active')
+    const fsClient = clients[0]!
+    fsClient.crash('进程退出（code=1）')
+    // 负对照：去掉 handleServerClose 订阅 → 状态仍 active（断言红），callTool 走旧 client
+    const ext = registry.getExtension('mcp:fs')
+    expect(ext?.status).toBe('failed')
+    expect(ext?.failureReason ?? '').toMatch(/进程退出/)
+    const r = await manager.callTool('fs', 'read_file', {})
+    expect(r).toMatchObject({ ok: false })
+    expect(String((r as { error: string }).error)).toMatch(/未连接/)
+    expect(fsClient.calls).toHaveLength(0)
+  })
+
+  it('主动刷新关闭服务器不误标 failed（closeAll 先清表再 close）', async () => {
+    await manager.refresh()
+    const fsClient = clients[0]!
+    // 在 close 回调**内部**检查注册表：先清表的顺序下 handleServerClose 会因身份
+    // 不匹配提前返回（扩展仍 active）；旧顺序（先 close 后清表）此时表里还是旧
+    // client → 扩展被误标 failed。刷新结束后的终态两者相同，只有回调内有区别。
+    let statusAtClose: string | null = null
+    const closeAllSpy = vi.spyOn(fsClient, 'close').mockImplementation(function (this: FakeClient) {
+      fsClient.crash('客户端关闭')
+      statusAtClose = registry.getExtension('mcp:fs')?.status ?? null
+      this.closed = true
+    })
+    try {
+      await manager.refresh()
+      expect(closeAllSpy).toHaveBeenCalled()
+      // 负对照：closeAll 改回「先 close 后清表」→ statusAtClose === 'failed'，本断言红
+      expect(statusAtClose).toBe('active')
+      expect(registry.getExtension('mcp:fs')?.status).toBe('active')
+    } finally {
+      closeAllSpy.mockRestore()
+    }
   })
 })

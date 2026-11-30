@@ -18,6 +18,10 @@ export interface McpClientLike {
     args: Record<string, unknown>,
   ) => Promise<{ ok: boolean; data?: unknown; error?: string }>
   close: () => void
+  /** 传输关闭（进程崩溃 / stdin 错误 / 用户关闭）——2026-12-01 审计 P2：
+   *  原实现管理器不订阅：服务器崩溃后注册表照旧宣称能力可用，每次调用才在
+   *  callTool 里失败一次（15s 超时），且下次 refresh 前不会恢复。 */
+  onClose?: (handler: (reason: string) => void) => void
 }
 
 export type McpClientFactory = (config: McpServerConfig) => McpClientLike
@@ -102,6 +106,11 @@ export class McpManager {
           })),
         })
         this.clients.set(config.name, client)
+        // 2026-12-01 审计 P2：服务器崩溃后回收能力——把扩展标记 failed 并从客户端表移除，
+        // 下次调用立刻得到「重新连接」的明确错误，而不是等满 15s 的 RPC 超时才失败。
+        // closeAll() 自己触发的那次（refresh/退出）会走同一条路径，但那时 clients 已被清空，
+        // 见 onClose 内的身份校验。
+        client.onClose?.((reason) => this.handleServerClose(config.name, client!, reason))
         servers.push({ name: config.name, ok: true, tools })
       } catch (e) {
         try {
@@ -119,6 +128,21 @@ export class McpManager {
   }
 
   // 2026-11-28 审计（D-1）：删 status()——mcp:status 通道已删，refresh() 返回同样数据。
+  /** 传输关闭后回收：仅当登记的仍是这个 client（未被 refresh 替换）才标记失败。 */
+  private handleServerClose(name: string, client: McpClientLike, reason: string): void {
+    if (this.clients.get(name) !== client) return
+    this.clients.delete(name)
+    const extName = `mcp:${name}`
+    try {
+      this.registry.markFailed(extName, `服务器已断开：${reason}`)
+    } catch {
+      /* 状态记录失败不应影响其余服务器 */
+    }
+    this.statuses = this.statuses.map((s) =>
+      s.name === name ? { ...s, ok: false, error: `服务器已断开：${reason}` } : s,
+    )
+  }
+
   async callTool(
     serverName: string,
     toolName: string,
@@ -139,13 +163,17 @@ export class McpManager {
   }
 
   closeAll(): void {
-    for (const client of this.clients.values()) {
+    // 2026-12-01 审计 P2：先清表再逐个 close——transport.close() 会同步触发 close 处理器，
+    // 留着表项会让 handleServerClose 把「我们自己主动关闭」当成崩溃标记失败，
+    // 紧接着的 refresh 又重新注册成功（一次无谓的 failed→ok 抖动）。
+    const clients = [...this.clients.values()]
+    this.clients.clear()
+    for (const client of clients) {
       try {
         client.close()
       } catch {
         /* ignore */
       }
     }
-    this.clients.clear()
   }
 }

@@ -164,7 +164,10 @@ describe('taskSnapshot（A1 Task 跨重启快照）', () => {
     expect(fromTaskSnapshot(toTaskSnapshot(state))?.resolutionConfirmed).toBe(true)
   })
 
-  it('合法状态：目标拒绝后 planConfirmed=true 不被拒（拒绝不回滚方案确认位）', () => {
+  it('历史存档：目标拒绝后 planConfirmed=true 组合仍可读（D-6 后不可达——只为旧存档保真）', () => {
+    // 2026-12-01 全量审计 D-6 之前，拒绝换目标会留下 goalConfirmed=false/planConfirmed=true。
+    // 现在该组合不再由任何合法转换产生（userDecided 的 goal 拒绝分支同步清 planConfirmed），
+    // 但用户磁盘上的旧存档可能含有它——恢复必须继续接受，不能因历史缺陷拒绝整份任务状态。
     const state: ConversationState = {
       ...initialState(),
       goalConfirmed: false,

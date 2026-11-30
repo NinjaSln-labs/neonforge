@@ -154,6 +154,15 @@ export function useConversationState(opts?: UseConversationStateOpts) {
     // ADR-010：强制卡「我要重新描述」按钮专用——点卡 = 明确新一轮协商，rejectStreak 重置
     // （pending 期间打字拒绝不重置——C2 循环形态仍需累积触发强制卡）
     resetRejectStreak: () => transition((s) => ({ ...s, rejectStreak: 0 })),
+    /**
+     * 2026-11-30 全量审计 P1-1：重新打开「解决确认」。
+     *
+     * resolution 确认后 resolutionConfirmed 保持 true（A-025 只重置 planConfirmed）。
+     * 同一会话里第二次完成声明到达时，若不重新打开，pending 会置成 resolution 但解决卡
+     * 因 `!resolutionConfirmed` 不渲染 → 无法点、又冻结续聊 → 死锁。
+     * 语义：又一次完成声明 = 又一个可确认的解决点（与 goal 确认后允许再提议方案同构）。
+     */
+    reopenResolution: () => transition((s) => ({ ...s, resolutionConfirmed: false })),
     // 规划幂等标记（clearTrust 任务边界——D2 同步 main 在组件层）
     setFilesApproved: (v: boolean) => transition((s) => ({ ...s, filesApproved: v })),
     // D3（ADR-005）：启动恢复——main plannedFilesStore 权威状态 → 本地镜像（批准事实跨重启）；

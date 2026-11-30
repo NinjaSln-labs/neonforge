@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import { pluginRegistry } from './pluginSystem.js'
+import { isPathInsideRoot } from '../domain/conversationState.js'
 
 const LSP_TOOLS = [
   'find_definition',
@@ -73,28 +74,44 @@ class LspConnection {
       console.log('[lsp] stderr:', String(d).slice(0, 300)),
     )
     this.proc.on('exit', () => {
+      // 2026-11-30 全量审计 P1-17：进程退出后**清掉引用**。
+      // 原实现只 rejectAll：isRunning() 永远返回 true（proc 仍非空），每次查询都等满
+      // 15s 超时才失败，且不会再重连——LSP 崩溃后整类工具静默失效。
+      this.proc = null
       this.rejectAll(new Error('LSP 进程退出'))
     })
 
-    await this.request('initialize', {
-      processId: process.pid,
-      rootUri: pathToUri(projectPath),
-      capabilities: {
-        textDocument: {
-          hover: { contentFormat: ['plaintext'] },
-          definition: {},
-          references: {},
-          documentSymbol: {},
-          diagnostic: {},
-        },
-      },
-    })
-    this.notify('initialized', {})
-    this.notify('workspace/didChangeConfiguration', {
-      settings: { typescript: {}, javascript: {} },
-    })
+    await this.initialize(projectPath)
   }
 
+  // 2026-11-30 全量审计 P1-17：初始化阶段失败（spawn 后请求超时/服务器报错/进程提前退出）
+  // 必须**杀掉并清空进程**。原实现让异常直接上抛，`this.proc` 仍指向一个活着的
+  // typescript-language-server —— connect() 失败后 conn 被丢弃，进程无人回收，
+  // 每打开一次项目就泄漏一个语言服务器（测量：失败一次泄漏 1 个 node 进程）。
+  private async initialize(projectPath: string): Promise<void> {
+    try {
+      await this.request('initialize', {
+        processId: process.pid,
+        rootUri: pathToUri(projectPath),
+        capabilities: {
+          textDocument: {
+            hover: { contentFormat: ['plaintext'] },
+            definition: {},
+            references: {},
+            documentSymbol: {},
+            diagnostic: {},
+          },
+        },
+      })
+      this.notify('initialized', {})
+      this.notify('workspace/didChangeConfiguration', {
+        settings: { typescript: {}, javascript: {} },
+      })
+    } catch (e) {
+      this.stop()
+      throw e
+    }
+  }
   async request(method: string, params: unknown, timeoutMs = 15000): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
@@ -379,10 +396,35 @@ function resolveImportPath(
 
 // 路径解析：① 已是绝对路径（rootPath 内或真实存在）→ 直接用；② 相对/类绝对路径（如 /src/a.ts）→ join rootPath
 // 语义对齐 tools.ts resolvePath（模型传 /package.json 类相对路径 → 项目根下）
-function resolveLspPath(p: string, rootPath?: string): string {
+//
+// 2026-11-30 全量审计 P1-16：LSP 工具 `requiresApproval:false`，而这里的
+// `existsSync(p)` 让**任意真实存在的绝对路径**直接通过——模型可读 ~/.ssh/config 等根外文件
+// 并进入上下文，全程没有授权卡。前缀判断 `p.startsWith(rootPath)` 也是字符串前缀
+// （根 `/x/app` 时 `/x/app-evil` 会被当作根内）。
+// 现在：有 rootPath 时一律用路径段边界（isPathInsideRoot），根外直接拒绝——
+// 要读根外文件走 read 工具（那条路径有 realpath 沙箱 + 逐次授权）。
+export function resolveLspPath(p: string, rootPath?: string): string {
   if (!p) throw new Error('缺少 path 参数')
-  if (rootPath && (p.startsWith(rootPath) || existsSync(p))) return p
-  if (rootPath) return path.join(rootPath, p.replace(/^\/+/, ''))
+  if (rootPath) {
+    const absRoot = path.resolve(rootPath)
+    // 2026-11-30 全量审计 P1-16：先拦「真实存在的根外文件」。
+    // 原实现 `existsSync(p)` 让任意存在的绝对路径直接通过——LSP 工具 requiresApproval:false，
+    // 模型可读 ~/.ssh/config 等内容进上下文，全程没有授权卡。
+    // 既要拦住这条，又要保留「/src/b.ts 表示项目根下 src/b.ts」的模型相对语义（见下方注释），
+    // 所以判定顺序是：真实存在的绝对路径 → 必须在根内（否则拒绝）；不存在的绝对路径 → 按根内相对解析。
+    if (path.isAbsolute(p) && existsSync(p) && !isPathInsideRoot(path.resolve(p), absRoot)) {
+      throw new Error('LSP 只能查询项目内文件——根外文件请用 read 工具（需授权）')
+    }
+    // 与 tools.ts resolvePath 对齐：多段绝对路径直接使用；单段 /package.json → 项目根下
+    const segments = p.split('/').filter(Boolean)
+    const looksAbsolute = path.isAbsolute(p) && segments.length > 1 && existsSync(p)
+    const resolved = path.resolve(looksAbsolute ? p : path.join(absRoot, p.replace(/^\/+/, '')))
+    // 解析后仍在根外（含字符串前缀绕过 /x/proj-evil）→ 拒绝
+    if (!isPathInsideRoot(resolved, absRoot)) {
+      throw new Error('LSP 只能查询项目内文件——根外文件请用 read 工具（需授权）')
+    }
+    return resolved
+  }
   if (path.isAbsolute(p)) return p
   throw new Error('路径需为绝对路径或提供 rootPath')
 }

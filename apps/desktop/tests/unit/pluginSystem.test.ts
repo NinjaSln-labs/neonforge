@@ -38,11 +38,11 @@ describe('PluginRegistry（ticket 08——内置插件注册与生命周期钩�
     expect(r.setActive('nope', true)).toBe(false)
   })
 
-  it('BUILTIN_PLUGINS：5 内置全注册激活', () => {
-    expect(BUILTIN_PLUGINS).toHaveLength(5)
+  it('BUILTIN_PLUGINS：内置扩展全注册激活（D-24：stats 装饰扩展已删除）', () => {
+    expect(BUILTIN_PLUGINS).toHaveLength(4)
     const r = new PluginRegistry()
     for (const p of BUILTIN_PLUGINS) r.register(p)
-    expect(r.list()).toHaveLength(5)
+    expect(r.list()).toHaveLength(4)
     expect(r.list().every((p) => p.active)).toBe(true)
     expect(BUILTIN_PLUGINS.map((p) => p.name)).toContain('code-rag')
     expect(BUILTIN_PLUGINS.map((p) => p.name)).toContain('language-server')

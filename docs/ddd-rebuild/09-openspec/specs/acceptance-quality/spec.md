@@ -18,12 +18,14 @@
 - **Then** 每个验证计划项成为验收项
 - **And** 记录来源为 plan-verification
 
-### Scenario: 从用户 DoD 派生
+### Scenario: 从用户 DoD 派生（目标态——本版无 UI 生产者）
 
 - **Given** 用户提供 DoD 清单
 - **When** 派生验收标准
 - **Then** 每项成为验收项
-- **And** 记录来源为 user/dod
+- **And** 记录来源为 user-dod
+- **And** 2026-12-01 审计 D-14：`user-dod` 来源只存在于类型与 IPC schema，
+  当前没有任何 UI 入口产出它；生产路径只有 plan-verification（方案确认派生）与 manual（手工标记）
 
 ### Scenario: 无来源
 
@@ -58,6 +60,9 @@
 - **When** 系统或用户提供证据
 - **Then** 验收项记录 evidenceRef
 - **And** 证据可指向命令结果、diff、用户确认
+- **And** 2026-12-01 审计 D-14：完成核验的证据按**顺序**绑定到 pending 验收项
+  （第 i 条证据 → 第 i 个 pending 项，`acceptanceStore.applyEvidence`）——不是按标签内容匹配；
+  证据不足时剩余项保持 pending
 
 ### Scenario: 标记通过
 

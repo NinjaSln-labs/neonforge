@@ -345,4 +345,9 @@ export class McpClient {
   close(): void {
     this.transport.close()
   }
+
+  /** 传输关闭通知（2026-12-01 审计 P2：管理器据此回收崩溃服务器的能力声明）。 */
+  onClose(handler: (reason: string) => void): void {
+    this.transport.onClose(handler)
+  }
 }

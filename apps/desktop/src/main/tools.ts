@@ -23,6 +23,7 @@ import { logTimeline } from './timelineLogger.js'
 import {
   classifyReadonly,
   isLocalhostCommand,
+  isPathInsideRoot,
   normalizeComparePath,
 } from '../domain/conversationState.js'
 import { configStore } from './configStore.js'
@@ -30,6 +31,7 @@ import { webSearch, webFetch } from './webTools.js'
 import { isKillablePid, killProcessGroupBestEffort } from './processGuard.js'
 import { getChangeSetService } from './changeSetService.instance.js'
 import { gitRead } from './gitBridge.js'
+import { workspace } from './workspace.js'
 import { getMcpManager } from './mcpManager.instance.js'
 import { pluginRegistry } from './pluginSystem.js'
 
@@ -344,6 +346,43 @@ export async function delegationBoundaryViolation(
   return listed ? null : '目标不在已批准方案清单内'
 }
 
+/**
+ * 2026-11-30 全量审计 P1-5：自动来源（auto / 未标注来源的 approved）的写入边界复核。
+ *
+ * 与 delegationBoundaryViolation 的区别：委托是「清单内才放行」，这里是「清单内 ∪ 本任务内被用户
+ * 显式批准过」。任务信任集合由 main 自己在 `approvalSource:'user'` 执行时填充——不来自 renderer。
+ * 返回 null = 通过；否则返回拒绝原因。
+ */
+async function autoBoundaryViolation(
+  name: string,
+  args: Record<string, unknown>,
+  rootPath?: string,
+): Promise<string | null> {
+  if (name !== 'write' && name !== 'edit') return null
+  // 无 rootPath 时无法核验任何边界 → 失败关闭（旧客户端不留口子）
+  if (!rootPath) return '缺少项目根——自动批准只适用于项目内文件'
+  let target: string
+  try {
+    target = resolvePath(args.path, { rootPath })
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+  if (!(await isInSandboxRealpath(target, rootPath))) return '目标不在项目根内'
+  if (!isInSandbox(target, rootPath)) return '目标不在项目根内（字符串位于根外）'
+  if (taskTrustRef.has(taskTrustKey(target, rootPath))) return null
+  const planned = getPlannedFilesStore().loadPlan()
+  if (!planned.planConfirmed && !planned.approved) return '方案尚未确认（计划清单未生效）'
+  const targetKey = normalizeComparePath(target)
+  const listed = planned.files.some((raw) => {
+    try {
+      return normalizeComparePath(resolvePath(raw, { rootPath })) === targetKey
+    } catch {
+      return normalizeComparePath(raw) === targetKey
+    }
+  })
+  return listed ? null : '目标不在已批准方案清单内'
+}
+
 export interface Tool {
   name: string
   source: 'core' | 'lsp' | 'extension'
@@ -455,6 +494,42 @@ class ToolRegistry {
         error: `「${name}」按权限规则需要逐次授权——approved=true 后执行`,
       }
     }
+    // 2026-11-30 全量审计 P1-5：自动来源的写入必须由**主进程可见的事实**正当化
+    // （方案清单 / 本任务内用户显式批准过的文件）。原实现只信 renderer 的 approved 布尔，
+    // edit 更是在 main 完全没有门控——安全边界的最外层依赖最内层。
+    // 排除项：user = 用户逐次点了授权卡；delegate 走下方更严的委托校验（清单内才放行）。
+    // 未标注来源按自动来源处理——旧客户端不能靠省略字段绕过。
+    if (
+      (name === 'write' || name === 'edit') &&
+      opts.approved &&
+      opts.approvalSource !== 'user' &&
+      opts.approvalSource !== 'delegate'
+    ) {
+      let violation: string | null
+      try {
+        violation = await autoBoundaryViolation(name, args, opts.rootPath)
+      } catch (e) {
+        violation = `路径无法校验：${e instanceof Error ? e.message : String(e)}`
+      }
+      if (violation) {
+        logTimeline({
+          session: opts.sessionId ?? opts.rootPath ?? undefined,
+          type: 'security.auto_approval_boundary_denied',
+          role: 'system',
+          detail: {
+            name,
+            path: String(args.path ?? ''),
+            source: opts.approvalSource ?? 'unlabeled',
+            reason: violation,
+          },
+        })
+        return {
+          ok: false,
+          needApproval: true,
+          error: `自动批准越界：${violation}——请逐次授权后执行`,
+        }
+      }
+    }
     // ADR-015：低危委托执行边界二次校验——清单外/根外/非文件动作不执行（回授权卡）
     if (opts.approvalSource === 'delegate') {
       let violation: string | null
@@ -536,6 +611,11 @@ class ToolRegistry {
     if (blocked) return blocked
     const tool = this.tools.get(name)
     if (!tool) return { ok: false, error: `未知工具：${name}` }
+    // 2026-11-30 全量审计 P1-5：用户显式批准（点了授权卡）是 main 能自己观察到的事实——
+    // 记入任务信任集合，供后续 auto 来源复核成员（任务边界由 resetTaskTrust 清空）。
+    if (opts.approved && opts.approvalSource === 'user') {
+      noteUserApprovedFile(name, args, opts.rootPath)
+    }
     try {
       const data = await tool.execute(args, {
         rootPath: opts.rootPath,
@@ -620,6 +700,68 @@ function recordChange(
   }
 }
 
+/**
+ * 2026-11-30 全量审计 P1-12：单文件回滚的统一入口。
+ *
+ * 原实现有两条平行路径：`tools:revert` 走基线校验（P1-3-11 修的），
+ * `delivery:revert-diff` 直接 `revert()` 无条件覆盖——用户在那之后的手工修改被静默冲掉，
+ * 而变更集仍被标记为已回滚。两条路径现在共用本函数，避免再次分叉。
+ */
+export function revertWithBaseline(
+  filePath: string,
+  sessionId?: string,
+): { ok: true } | { ok: false; error: string; conflict?: true } {
+  const expectedHash = sessionId
+    ? getChangeSetService().expectedAfterHash(sessionId, filePath)
+    : undefined
+  const r = revertFile(
+    filePath,
+    expectedHash === undefined ? undefined : { afterHash: expectedHash },
+  )
+  if (sessionId) {
+    getChangeSetService().recordRevert(sessionId, filePath, r.ok ? false : !!r.conflict)
+  }
+  return r
+}
+
+/**
+ * 2026-11-30 全量审计 P1-14：`edit` 的替换必须按**字面量**处理，不能走 `String.replace`。
+ *
+ * `String.prototype.replace` 会把 newText 里的 `$$`/`$&`/`` $` ``/`$1` 当作替换模式解释：
+ * 本机实测 `"abc".replace("b","$$")` → `"a$c"`。模型写 shell 脚本（`PID=$$`）时会被静默改坏。
+ *
+ * 同时收紧参数缺失语义（原实现用 `String(args.x ?? '')` 兜底）：
+ * - 缺 `new` → 静默**删除**首次命中
+ * - 缺 `old`（空串）→ 命中位置 0，在文件头插入
+ * - `old` 命中多处 → 只改第一处，语义含糊
+ */
+export function applyEdit(
+  content: string,
+  rawOld: unknown,
+  rawNew: unknown,
+  filePath = '<file>',
+): string {
+  if (typeof rawOld !== 'string' || rawOld === '') {
+    throw new Error(
+      `edit 参数错误：old 必须是非空字符串（收到 ${rawOld === undefined ? '缺失' : JSON.stringify(rawOld)}）——path: ${filePath}`,
+    )
+  }
+  if (typeof rawNew !== 'string') {
+    throw new Error(
+      `edit 参数错误：new 必须是字符串（收到 ${rawNew === undefined ? '缺失' : JSON.stringify(rawNew)}）——path: ${filePath}`,
+    )
+  }
+  const first = content.indexOf(rawOld)
+  if (first < 0) throw new Error(`未找到待替换内容（path: ${filePath}）`)
+  if (content.indexOf(rawOld, first + rawOld.length) >= 0) {
+    throw new Error(
+      `edit 参数错误：old 在文件中出现多次（path: ${filePath}）——请提供更长的唯一上下文`,
+    )
+  }
+  // 按索引拼接（不经过 replace——避免 $ 模式解释）
+  return content.slice(0, first) + rawNew + content.slice(first + rawOld.length)
+}
+
 async function writeExecutor(
   args: Record<string, unknown>,
   ctx: { rootPath?: string; sessionId?: string },
@@ -627,6 +769,13 @@ async function writeExecutor(
   const filePath = resolvePath(args.path, ctx)
   await assertNoSymlinkEscape(filePath, ctx.rootPath, ctx.sessionId)
   await fs.mkdir(path.dirname(filePath), { recursive: true })
+  // 2026-11-30 全量审计 P1-14：缺 content 时原实现写空串 → 文件被清空（有 .nf-bak 但模型/用户不知情）。
+  // 清空文件应是显式意图（content: ''），不是参数缺失的后果。
+  if (typeof args.content !== 'string') {
+    throw new Error(
+      `write 参数错误：content 必须是字符串（收到 ${args.content === undefined ? '缺失' : typeof args.content}）——若确要清空文件请传空字符串`,
+    )
+  }
   // 写前捕获原内容（快照失败也不能把已存在文件误判为新建）；非 ENOENT 读取失败直接中止
   let preWrite: { content: string | null }
   try {
@@ -637,9 +786,9 @@ async function writeExecutor(
   }
   // 先备份后写（基线 §11）：已存在文件写前快照 .nf-bak（新文件无旧内容——回滚语义为无快照）
   takeSnapshot(filePath)
-  await fs.writeFile(filePath, String(args.content ?? ''), 'utf-8')
+  await fs.writeFile(filePath, args.content, 'utf-8')
   recordChange(ctx, filePath, preWrite)
-  return { file: filePath, bytes: String(args.content ?? '').length, snapshot: true }
+  return { file: filePath, bytes: args.content.length, snapshot: true }
 }
 
 async function editExecutor(
@@ -648,13 +797,11 @@ async function editExecutor(
 ): Promise<unknown> {
   const filePath = resolvePath(args.path, ctx)
   await assertNoSymlinkEscape(filePath, ctx.rootPath, ctx.sessionId)
-  const oldText = String(args.old ?? '')
-  const newText = String(args.new ?? '')
   const content = await fs.readFile(filePath, 'utf-8')
-  if (!content.includes(oldText)) throw new Error(`未找到待替换内容（path: ${filePath}）`)
+  const next = applyEdit(content, args.old, args.new, filePath)
   // 先备份后写：替换前快照（回滚恢复原样）
   takeSnapshot(filePath)
-  await fs.writeFile(filePath, content.replace(oldText, newText), 'utf-8')
+  await fs.writeFile(filePath, next, 'utf-8')
   recordChange(ctx, filePath, { content })
   return { file: filePath, snapshot: true }
 }
@@ -675,13 +822,108 @@ function subprocFile(): string {
   }
   return `${process.env.HOME ?? ''}/Library/Application Support/neonforge-desktop/neonforge-subprocs.jsonl`
 }
-function recordPid(pid: number): void {
-  if (!isKillablePid(pid)) return // P0-04：无效 pid 不记录（清理时同样跳过）
+/** 2026-11-30 全量审计 P1-15：进程身份——pid 会被 OS 复用，仅凭 pid 杀进程组会误杀无关进程。
+ *  记录进程**启动时刻**（Linux 读 /proc/<pid>/stat 的 starttime，其它平台用 ps -o lstart=），
+ *  清理前重新读取当时的启动时刻，不一致即视为「不是我们起的那个进程」，跳过。 */
+interface ProcIdentity {
+  pid: number
+  startedAt: string // 平台原始启动时刻（/proc starttime 或 ps lstart 文本）
+  cmd: string
+}
+
+function procStartStamp(pid: number): string | null {
+  if (!isKillablePid(pid)) return null
+  // Linux：/proc/<pid>/stat 第 22 字段 = 进程启动后的时钟滴答数（自 boot）——与 PID 复用无关的稳定标识
   try {
-    appendFileSync(subprocFile(), `${pid}\n`)
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+    // comm 字段可能含空格与括号——从最后一个 ')' 之后切分，避免错位
+    const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    const starttime = afterComm[19] // 字段序号 22（1-based）→ 数组下标 19
+    if (starttime) return `proc:${starttime}`
+  } catch {
+    /* 非 Linux / 进程不存在 */
+  }
+  // macOS / 其它：ps 的 lstart（%c 完整起始时刻文本）
+  try {
+    const out = execSync(`ps -o lstart= -p ${pid}`, { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
+    return out ? `ps:${out}` : null
+  } catch {
+    return null
+  }
+}
+
+function recordPid(pid: number, cmd: string): void {
+  if (!isKillablePid(pid)) return // P0-04：无效 pid 不记录（清理时同样跳过）
+  const startedAt = procStartStamp(pid)
+  // 拿不到启动时刻 → 不记录：宁可留下孤儿进程，也不在下次启动时凭一个可能被复用的 pid 开枪
+  if (!startedAt) return
+  try {
+    const line = `${JSON.stringify({ pid, startedAt, cmd } as ProcIdentity)}\n`
+    // 阈值轮转：正常结束的进程不进 subprocs 集合（刻意保留 to 杀 & 后台），
+    // 记录文件只增不减会让清理时要核对的条目无限变多。超过 200 条时压缩为「仍存活的」。
+    pruneSubprocFileIfLarge()
+    appendFileSync(subprocFile(), line)
   } catch {
     /* 记录失败不影响执行 */
   }
+}
+
+const SUBPROC_RECORD_SOFT_LIMIT = 200
+function pruneSubprocFileIfLarge(): void {
+  const file = subprocFile()
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf-8')
+  } catch {
+    return
+  }
+  const lines = raw.split('\n').filter((l) => l.trim())
+  if (lines.length < SUBPROC_RECORD_SOFT_LIMIT) return
+  // 只保留「启动时刻仍一致」的条目（= 我们起的那个进程还在）；其余必然已退出或 pid 被复用
+  const alive = readProcIdentities(file).filter((rec) => procStartStamp(rec.pid) === rec.startedAt)
+  try {
+    writeFileSync(file, alive.map((r) => JSON.stringify(r) + '\n').join(''))
+  } catch {
+    /* 压缩失败忽略——killAllSubprocesses 仍会做身份核对 */
+  }
+}
+
+/** 读取 PID 记录文件并解析（兼容旧格式：裸 pid 行——没有启动时刻，一律视为不可信、跳过）。
+ *  同时做去重（同一 pid 多次记录只保留最后一条）。 */
+function readProcIdentities(file: string): ProcIdentity[] {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf-8')
+  } catch {
+    return []
+  }
+  const byPid = new Map<number, ProcIdentity>()
+  for (const line of raw.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    try {
+      const parsed = JSON.parse(t) as Partial<ProcIdentity>
+      if (
+        typeof parsed.pid === 'number' &&
+        isKillablePid(parsed.pid) &&
+        typeof parsed.startedAt === 'string' &&
+        parsed.startedAt
+      ) {
+        byPid.set(parsed.pid, {
+          pid: parsed.pid,
+          startedAt: parsed.startedAt,
+          cmd: typeof parsed.cmd === 'string' ? parsed.cmd : '',
+        })
+        continue
+      }
+    } catch {
+      /* 旧格式（裸 pid）或损坏行——走下面 */
+    }
+    // 旧格式：裸 pid，没有身份信息 → 不可信，丢弃（不写入新格式记录）
+  }
+  return [...byPid.values()]
 }
 
 // 递归杀进程树（进程组 + 后代）——nohup 后台进程 setsid 脱离进程组，仅杀组不够
@@ -715,8 +957,16 @@ export function killAllSubprocesses(): void {
   activeProc = null
   try {
     const file = subprocFile()
-    const pids = readFileSync(file, 'utf8').split('\n').filter(Boolean).map(Number)
-    for (const pid of pids) if (isKillablePid(pid)) killTree(pid)
+    const identities = readProcIdentities(file)
+    for (const rec of identities) {
+      // 2026-11-30 全量审计 P1-15：**身份核对**。
+      // pid 会被 OS 复用——上一轮启动的 `npm run dev`（pid 12345）退出后，用户自己的进程
+      // 可能拿到同一个 12345。原实现只凭这行数字就 `kill(-pid, SIGKILL)`，注释却写着
+      // 「不会误杀用户进程」。现在比对进程启动时刻：复用的 pid 必然是不同的启动时刻。
+      const current = procStartStamp(rec.pid)
+      if (current !== rec.startedAt) continue
+      killTree(rec.pid)
+    }
     writeFileSync(file, '')
   } catch {
     /* 无记录文件 */
@@ -756,7 +1006,7 @@ async function bashExecutor(
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     subprocs.add(child)
-    recordPid(child.pid ?? 0) // 2026-08-05：PID 持久化——异常退出（SIGKILL）后启动/退出可清（只清自己记的，不碰用户进程）
+    recordPid(child.pid ?? 0, cmd) // 2026-08-05：PID 持久化——异常退出（SIGKILL）后启动/退出可清（只清自己记的，不碰用户进程）；2026-11-30 P1-15：带启动时刻，防 PID 复用误杀
     activeProc = { proc: child, cmd }
     let stdout = ''
     let stderr = ''
@@ -939,6 +1189,32 @@ import { getTrustPolicyStore } from './trustPolicyStore.instance.js'
 let filesApprovedRef = false
 // #6 真机 2026-08-31（复验轮）：方案确认布尔镜像（renderer confirm('plan') 同步——approve-files 硬序门）
 let planConfirmedRef = false
+// 2026-11-30 全量审计 P1-5：**主进程自己的任务信任集合**。
+// 原实现里「用户批准过这个文件」只存在于 renderer 的 taskTrustRef；main 只拿到一个无路径含义的
+// approved=true + approvalSource:'auto'，无从复核 → 安全边界的最外层完全依赖最内层。
+// 现在：每次 approvalSource:'user' 的 write/edit 执行（= 用户真的点了卡）由 main 自己记入本集合，
+// 任务边界（新目标确认）清空。auto 来源据此复核成员，与 plannedFilesStore 一起构成 main 可见事实。
+const taskTrustRef = new Set<string>()
+export function resetTaskTrust(): void {
+  taskTrustRef.clear()
+}
+function noteUserApprovedFile(
+  name: string,
+  args: Record<string, unknown>,
+  rootPath?: string,
+): void {
+  if (name !== 'write' && name !== 'edit') return
+  try {
+    taskTrustRef.add(taskTrustKey(resolvePath(args.path, { rootPath }), rootPath))
+  } catch {
+    /* 路径解析失败不记录——auto 来源会因不在集合内被拒（失败关闭） */
+  }
+}
+function taskTrustKey(target: string, rootPath?: string): string {
+  return rootPath
+    ? `${normalizeComparePath(rootPath)}::${normalizeComparePath(target)}`
+    : normalizeComparePath(target)
+}
 export function syncPlanConfirmed(v: boolean): void {
   planConfirmedRef = v
 }
@@ -1048,10 +1324,22 @@ export function initTools(): void {
       // 但原先直接注册、调用时不查注册表——用户在设置页停用 code-rag 后仍可检索。
       const decision = pluginRegistry.canInvoke('code-rag', 'search')
       if (!decision.allowed) return Promise.resolve({ ok: false, error: decision.reason })
-      return codeRag.search(
-        ctx?.rootPath ?? null,
-        String(args.query ?? ''),
-      ) as unknown as Promise<unknown>
+      // 2026-11-30 全量审计 P1-16：检索根必须通过**路径边界**校验，而不是原样采信。
+      // 原实现把 ctx.rootPath 直接交给 codeRag：无根 → null（空结果），但有根时
+      // 不做任何判定。检索没有逐次授权的交互面，所以调用方给什么就扫什么。
+      // 这里要求检索根落在当前工作区根内（有工作区时）；无工作区则保持旧语义（空结果提示）。
+      const root = ctx?.rootPath ?? null
+      if (!root) {
+        return Promise.resolve({ hits: [], note: '无项目' }) as unknown as Promise<unknown>
+      }
+      const workspaceRoot = workspace.getCurrentRoot()
+      if (workspaceRoot && !isPathInsideRoot(path.resolve(root), path.resolve(workspaceRoot))) {
+        return Promise.resolve({
+          hits: [],
+          note: '检索范围超出当前项目——已拒绝',
+        }) as unknown as Promise<unknown>
+      }
+      return codeRag.search(root, String(args.query ?? '')) as unknown as Promise<unknown>
     },
   })
   toolRegistry.register({
@@ -1119,6 +1407,22 @@ export function initTools(): void {
     execute: async (args) => {
       const dir = String(args.dir ?? '')
       if (!dir) return { ok: false, error: 'start-server: 缺少 dir（项目目录绝对路径）' }
+      // 2026-11-30 全量审计 P0-2：dir 原样作为 cwd，可传 $HOME 等任意目录。
+      // 服务只应在当前项目内启动——与 read/write 同一沙箱边界（realpath 含 symlink 逃逸）。
+      const root = workspace.getCurrentRoot()
+      if (!root) return { ok: false, error: 'start-server: 尚未打开项目——无法校验服务目录' }
+      if (!(await isInSandboxRealpath(dir, root))) {
+        logTimeline({
+          session: String(args.sessionId ?? root),
+          type: 'security.symlink_escape_blocked',
+          role: 'system',
+          detail: { path: dir, rootPath: root, tool: 'start-server' },
+        })
+        return {
+          ok: false,
+          error: `start-server: 目录不在项目内（${dir}）——服务只能在当前项目下启动`,
+        }
+      }
       return startServer(dir, args.command ? String(args.command) : undefined)
     },
   })
@@ -1175,6 +1479,12 @@ export function initTools(): void {
     requiresApproval: true,
     risk: 'high',
     execute: async (args, ctx) => {
+      // 2026-12-01 全量审计 D-24：**mcp-bridge 是 MCP 调用的总开关**。
+      // 原实现只按 `mcp:<server>` 单服务器扩展裁决，`mcp-bridge` 的「call」能力
+      // 没有任何消费方——设置页停用 mcp-bridge 对 MCP 调用毫无效果（装饰开关）。
+      // 现在入口先过总开关：停用即整类拒绝，单服务器扩展仍照常裁决。
+      const bridge = pluginRegistry.canInvoke('mcp-bridge', 'call')
+      if (!bridge.allowed) return { ok: false, error: bridge.reason }
       const action = String(args.action ?? 'call')
       if (action === 'list') {
         const result = await getMcpManager().refresh()

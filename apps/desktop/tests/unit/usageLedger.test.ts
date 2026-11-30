@@ -5,6 +5,7 @@ import {
   summarizeUsage,
   evaluateBudget,
   cacheOutcome,
+  isUsageUnknown,
   type PriceTable,
   type UsageEntry,
 } from '../../src/domain/usageLedger'
@@ -121,9 +122,13 @@ describe('UsageLedger（BC-12）', () => {
     ])
     expect(s.entries).toBe(2)
     expect(s.usageUnknownEntries).toBe(1)
-    // 只有第一条已知条目的 token 进入汇总（1M prompt + 500K completion + 100K reasoning）
+    // 只有第一条已知条目的 token 进入汇总
     expect(s.promptTokens).toBe(1_000_000)
-    expect(s.totalTokens).toBe(1_600_000)
+    // 2026-11-30 全量审计 P1-7：reasoning 是 completion 的**子集**（两家 Provider 的计费口径
+    // 都是如此），totalTokens 不得再加一次——原实现 1M+500K+100K=1.6M 把推理 token 数了两遍。
+    expect(s.completionTokens).toBe(500_000)
+    expect(s.reasoningTokens).toBe(100_000) // 单独维度仍保留（UI 展示「推理 N」）
+    expect(s.totalTokens).toBe(1_500_000)
   })
 
   it('全未知：token 汇总为 0 但 usageUnknownEntries 如实计数（UI 据此显示「计量未知」）', () => {
@@ -139,5 +144,30 @@ describe('UsageLedger（BC-12）', () => {
     expect(s.entries).toBe(1)
     expect(s.usageUnknownEntries).toBe(1)
     expect(s.totalTokens).toBe(0)
+  })
+})
+
+// ============================================================================
+// 2026-11-30 全量审计 P1-7：usageUnknown 判定不得因 reasoning 缺失而误杀
+//
+// reasoning 来自 completion_tokens_details.reasoning_tokens——DeepSeek 专有，
+// 且 thinking=none 的辅助请求不返回。原判定把它也算进「未知」条件，于是
+// 真实返回了 prompt/completion 的响应被整条标 unknown 并从汇总剔除。
+// 本机实测：OpenAI-compatible 无 details、thinking=none 两种常见形态都命中。
+// ============================================================================
+describe('isUsageUnknown（P1-7）', () => {
+  it('整个 usage 缺失 → unknown', () => {
+    expect(isUsageUnknown(null)).toBe(true)
+  })
+
+  it('prompt 或 completion 缺失 → unknown（计费主轴）', () => {
+    expect(isUsageUnknown({ promptTokens: null, completionTokens: 10 })).toBe(true)
+    expect(isUsageUnknown({ promptTokens: 10, completionTokens: null })).toBe(true)
+  })
+
+  it('prompt/completion 齐全 → 已知（即使 reasoning 缺失）', () => {
+    // 这是 OpenAI-compatible / thinking=none 的真实形态
+    expect(isUsageUnknown({ promptTokens: 1200, completionTokens: 340 })).toBe(false)
+    expect(isUsageUnknown({ promptTokens: 0, completionTokens: 0 })).toBe(false)
   })
 })

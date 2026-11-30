@@ -1,7 +1,25 @@
 // applyDiff：统一 diff 解析 + 应用 + 快照回滚（05 交付包执行层 A1）
 // V1 支持：行级新增/删除/替换（统一 diff 格式）；复杂变更（重命名/二进制）返回不支持
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, unlinkSync, lstatSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+
+/**
+ * 2026-11-30 全量审计 P0-3：目标若是符号链接则拒绝——快照/回滚都**不得**跟随 symlink 写出根外。
+ *
+ * 原实现 `writeFileSync(bak, …)` 会跟随 symlink：不可信仓库里预置
+ * `x.txt.nf-bak -> ~/.bashrc`，用户/模型编辑 x.txt 就把项目内容写进任意可写路径
+ *（本机实测：受害文件被覆盖，symlink 保持原样）。写入边界的 assertNoSymlinkEscape
+ * 只校验**被写文件**，`.nf-bak` 这条旁路整条暴露。
+ *
+ * lstat 不跟随链接；ENOENT = 目标不存在（可安全创建）。
+ */
+function isSymlinkOrUnsafe(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink()
+  } catch {
+    return false // 不存在 → 可安全创建（父目录的真实性由写入边界另行负责）
+  }
+}
 
 export interface DiffChange {
   line: number // 目标行号（1-based——原始文件）
@@ -24,14 +42,14 @@ export function parseUnifiedDiff(diffText: string): DiffChange[] {
       inHunk = true
       continue
     }
-    if (!inHunk) continue
-    if (line.startsWith('---') || line.startsWith('+++')) continue
+    if (!inHunk) continue // hunk 之前的 `---`/`+++` 文件头——直接跳过
     if (line.startsWith('+')) {
       changes.push({ line: targetLine, type: 'add', content: line.slice(1) })
       targetLine++
     } else if (line.startsWith('-')) {
       changes.push({ line: targetLine, type: 'del', content: '' })
-      // 删除不推进目标行（下一行仍在该行号）
+      // 删除不推进**目标**行号（同一目标位置依次删除）；连续删除的排序由
+      // applyDiffToFile 的 groupedDel 处理（见该函数注释）
     } else if (line.startsWith(' ')) {
       targetLine++ // 上下文行——推进
     } else if (line.trim() === '') {
@@ -67,15 +85,21 @@ export function applyDiffToFile(
   for (const ln of sorted) {
     const group = byLine.get(ln)!
     // 同一行：del + add = replace；仅 add = 插入；仅 del = 删除
-    const hasDel = group.some((c) => c.type === 'del')
+    //
+    // 2026-11-30 全量审计 P0-4：`del` 计数必须整体消费。
+    // 解析器把连续 N 个 `-` 行都记在同一 targetLine（删除不推进目标行号），
+    // 原实现每行只 `splice(ln-1, 1)` 一次 → 连续删除只删掉第一行，其余静默留下，
+    // 却仍返回 {ok:true}（实测删 b/c/d 只剩 b 被删）。
+    // 语义：同一目标行上的 delCount 个 del = 从该行起连续删除 delCount 行。
+    const delCount = group.filter((c) => c.type === 'del').length
     const adds = group.filter((c) => c.type === 'add')
-    if (hasDel && adds.length > 0) {
-      // replace：删除原行，插入新增
-      contentLines.splice(ln - 1, 1, ...adds.map((c) => c.content))
+    if (delCount > 0 && adds.length > 0) {
+      // replace：删除 delCount 行原内容，插入新增
+      contentLines.splice(ln - 1, delCount, ...adds.map((c) => c.content))
     } else if (adds.length > 0) {
       contentLines.splice(ln - 1, 0, ...adds.map((c) => c.content))
-    } else if (hasDel) {
-      contentLines.splice(ln - 1, 1)
+    } else if (delCount > 0) {
+      contentLines.splice(ln - 1, delCount)
     }
   }
 
@@ -95,10 +119,20 @@ export function snapshot(filePath: string): string | null {
   try {
     if (!existsSync(filePath)) return null
     const bak = filePath + '.nf-bak'
-    writeFileSync(bak, readFileSync(filePath, 'utf-8'), { mode: 0o600 })
+    // 2026-11-30 P0-3：目标为符号链接 → 拒绝（否则 writeFileSync 跟随链接写出根外）
+    if (isSymlinkOrUnsafe(bak)) return null
+    // 旧快照（普通文件）先删——保持原「每次写前覆盖快照」语义；随后用 wx 排他创建，
+    // 消除「检查与写入之间被换成链接」的窗口（TOCTOU）。
+    try {
+      unlinkSync(bak)
+    } catch {
+      /* 不存在——首次创建 */
+    }
+    writeFileSync(bak, readFileSync(filePath, 'utf-8'), { mode: 0o600, flag: 'wx' })
     snapshotPaths.add(bak)
     return bak
   } catch {
+    // 排他失败（竞态下被替换）或其它 I/O 错误——不做覆盖，调用方拿 null 不登记
     return null
   }
 }
@@ -138,6 +172,14 @@ export function revert(
   expect?: { afterHash: string | null },
 ): { ok: true } | { ok: false; error: string; conflict?: true } {
   const bak = filePath + '.nf-bak'
+  // 2026-11-30 P0-3：回滚也是写——目标或被写文件任一为符号链接即拒绝。
+  // 否则项目内一个 symlink 就能把「回滚」变成「向任意路径写内容」。
+  if (isSymlinkOrUnsafe(bak)) {
+    return { ok: false, error: `快照被替换为符号链接，拒绝回滚：${bak}` }
+  }
+  if (isSymlinkOrUnsafe(filePath)) {
+    return { ok: false, error: `目标文件是符号链接，拒绝回滚：${filePath}` }
+  }
   if (!existsSync(bak)) return { ok: false, error: `无快照可回滚: ${filePath}` }
   if (expect) {
     // 与整集回滚同一判据：当前内容哈希必须等于本变更集写下的 afterHash

@@ -11,6 +11,8 @@ import type { ConversationState } from '../domain/conversationState'
 type SetPending = ReturnType<typeof useConversationState>['setPending']
 
 export interface MessageStoreDeps {
+  /** 2026-11-30 P1-4：会话消息存档按项目根分键（原单一全局键会让新项目恢复出旧项目的确认位） */
+  rootPath?: string | null
   setPendingState: SetPending
   stateRef: RefObject<ConversationState>
   stateVersion: number
@@ -28,6 +30,7 @@ export interface MessageStore {
 }
 
 export function useMessageStore({
+  rootPath,
   setPendingState,
   stateRef,
   stateVersion,
@@ -47,7 +50,7 @@ export function useMessageStore({
   // S3（§8.2 E C5）：恢复后 pending 冻结立即生效——决策点内容快照（decisionContent）随消息恢复，
   // 卡重显旧内容（用户确认/修改后才更新——模型首轮只能响应用户对已有决策点的决策）
   useEffect(() => {
-    const snapshot = loadSessionSnapshot()
+    const snapshot = loadSessionSnapshot(rootPath)
     if (!snapshot) {
       setSessionReady(true)
       return
@@ -102,7 +105,7 @@ export function useMessageStore({
       : // A-009：决策点已清除（确认/拒绝后）→ 剥离历史消息上的过期快照（防恢复时命中旧卡）
         messages.map((m) => ({ ...m, decisionContent: undefined }))
     const serialized = serializeMessages(withSnapshot)
-    if (serialized.length > 0) saveSession(serialized, toTaskSnapshot(stateRef.current))
+    if (serialized.length > 0) saveSession(serialized, toTaskSnapshot(stateRef.current), rootPath)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, stateRef.current.decisionContent, stateVersion])
   return { messages, messagesRef, nextMsgId, setMessages, sessionReady }

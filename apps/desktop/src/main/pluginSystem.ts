@@ -374,14 +374,8 @@ export const BUILTIN_EXTENSIONS: Array<Omit<Plugin, 'active'>> = [
       { id: 'branches', name: 'git branches', description: '分支列表（只读）', risk: 'none' },
     ],
   },
-  {
-    name: 'stats',
-    version: '0.1.0',
-    kind: 'builtin',
-    capabilities: [
-      { id: 'summary', name: '用量统计', description: '会话 token/成本汇总', risk: 'none' },
-    ],
-  },
+  // 2026-12-01 全量审计 D-24：`stats` 扩展删除——它声明的 summary 能力没有任何消费方，
+  // 用量数据由 usage:summary IPC 直接提供；保留一个停用后毫无效果的开关只会误导用户。
   {
     name: 'language-server',
     version: '0.1.0',
@@ -392,12 +386,12 @@ export const BUILTIN_EXTENSIONS: Array<Omit<Plugin, 'active'>> = [
   },
 ]
 
-// 兼容旧导出（5 内置）——注册时使用 BUILTIN_EXTENSIONS 以携带能力描述
+// 兼容旧导出（内置清单）——注册时使用 BUILTIN_EXTENSIONS 以携带能力描述
 export const BUILTIN_PLUGINS: Array<{ name: string; version: string }> = BUILTIN_EXTENSIONS.map(
   ({ name, version }) => ({ name, version }),
 )
 
-// 注册 5 内置（启动时调用）
+// 注册内置扩展（启动时调用）
 export function initPlugins(): void {
   for (const p of BUILTIN_EXTENSIONS) pluginRegistry.register(p)
 }

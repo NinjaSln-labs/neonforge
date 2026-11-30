@@ -6,6 +6,7 @@ import {
   saveProblems,
   saveProblemsMain,
   updateProblemSnapshot,
+  reopenProblemForRerun,
   PROBLEMS_KEY,
   PROBLEMS_MAX,
 } from '../../src/renderer/problemStore'
@@ -174,5 +175,49 @@ describe('问题会话快照（基线 §21 断点续做深度——2026-08-02 �
     const updated = updateProblemSnapshot(old, { decisions: ['方案 A'] })
     expect(updated.snapshot?.goal).toBe('旧问题')
     expect(updated.snapshot?.decisions).toEqual(['方案 A'])
+  })
+
+  // 2026-11-30 全量审计 P1-10：同标题复跑必须改绑当前会话——
+  // 验收记录按 sessionId 存，沿用旧会话会让旧验收为这一轮的新交付背书（或反被拦住）。
+  describe('reopenProblemForRerun（P1-10）', () => {
+    const at = { updatedAt: '12:34', updatedAtIso: '2026-11-30T12:34:00.000Z' }
+
+    it('复跑 → sessionId 换成当前会话，不是旧会话', () => {
+      const old = { ...createProblem('做登录页', 'sess-old'), id: 'p42' }
+      const next = reopenProblemForRerun(old, { text: '做登录页', sessionId: 'sess-new', ...at })
+      expect(next.sessionId).toBe('sess-new')
+      expect(next.id).toBe('p42') // 同一问题实例（台账不新增）
+      expect(next.status).toBe('executing')
+    })
+
+    it('复跑 → 快照记录新目标且在待办末尾（保留既有待办，去重）', () => {
+      const old = {
+        ...createProblem('做登录页', 'sess-old'),
+        snapshot: {
+          goal: '做登录页',
+          decisions: [],
+          authorized: [],
+          pending: ['旧待办', '做登录页'],
+        },
+      }
+      const next = reopenProblemForRerun(old, { text: '做登录页', sessionId: 'sess-new', ...at })
+      expect(next.snapshot?.goal).toBe('做登录页')
+      expect(next.snapshot?.pending).toEqual(['旧待办', '做登录页'])
+    })
+
+    it('复跑无会话（旧数据）→ 不保留旧 sessionId（宁可无会话也不指向错误会话）', () => {
+      const old = { ...createProblem('做登录页', 'sess-old'), id: 'p43' }
+      const next = reopenProblemForRerun(old, { text: '做登录页', ...at })
+      expect(next.sessionId).toBeUndefined()
+    })
+
+    it('复跑 → updatedAtIso 更新（同步冲突按最新活动判定）', () => {
+      const old = {
+        ...createProblem('做登录页', 'sess-old'),
+        updatedAtIso: '2026-11-01T00:00:00.000Z',
+      }
+      const next = reopenProblemForRerun(old, { text: '做登录页', sessionId: 'sess-new', ...at })
+      expect(next.updatedAtIso).toBe('2026-11-30T12:34:00.000Z')
+    })
   })
 })

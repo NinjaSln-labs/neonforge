@@ -564,8 +564,9 @@ contextBridge.exposeInMainWorld('neonforge', {
   compaction: {
     compact: (
       history: Array<{ role: string; content: string | null; reasoning_content?: string }>,
+      sessionId?: string,
     ) =>
-      ipcRenderer.invoke('compaction:compact', { history }) as Promise<
+      ipcRenderer.invoke('compaction:compact', { history, sessionId }) as Promise<
         | {
             ok: true
             summary: string

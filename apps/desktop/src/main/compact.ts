@@ -4,6 +4,8 @@
 // （生产只用下面的 compaction.shouldCompact/compact），与 renderer 的 UI 提示文案重复——
 // 提示阈值/文案已收敛到 src/domain/compactionPolicy.ts（renderer 可直接导入）。
 
+import type { GatewayUsage } from './gateway.js'
+
 export const COMPACT_KEEP_RECENT = 20 // ticket 11 AC：保留最近 20 条原始消息
 export const COMPACT_MSG_LIMIT = 100 // ticket 11 AC：消息数 >100 触发
 export const COMPACT_CHARS_LIMIT = 200 * 1000 // ticket 11 AC：tokens >200K（字符估算近似）
@@ -17,10 +19,13 @@ export interface CompactionService {
     summarize: (
       k: string,
       h: CompactHistoryItem[],
-    ) => Promise<{ ok: true; summary: string } | { ok: false; error: string }>,
+    ) => Promise<
+      { ok: true; summary: string; usage?: GatewayUsage | null } | { ok: false; error: string }
+    >,
     history: CompactHistoryItem[],
   ): Promise<
-    { ok: true; summary: string; kept: CompactHistoryItem[] } | { ok: false; error: string }
+    | { ok: true; summary: string; kept: CompactHistoryItem[]; usage?: GatewayUsage | null }
+    | { ok: false; error: string }
   >
 }
 
@@ -48,6 +53,6 @@ export const compaction: CompactionService = {
     const kept = history.slice(-COMPACT_KEEP_RECENT)
     const res = await summarize(apiKey, toCompact)
     if (!res.ok) return res
-    return { ok: true, summary: res.summary, kept }
+    return { ok: true, summary: res.summary, kept, usage: res.usage }
   },
 }

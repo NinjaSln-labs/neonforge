@@ -7,6 +7,8 @@ import { getMcpManager } from './mcpManager.instance.js'
 import { killAllSubprocesses } from './tools.js'
 // 2026-08-06 设计层升级（服务生命周期独立）：服务进程退出清理（与 bash 子进程同路径）
 import { stopAllServices } from './serviceManager.js'
+// 2026-11-30 全量审计 P1-17：LSP 子进程退出清理（原退出路径不 disconnect——语言服务器成孤儿）
+import { lsp } from './lsp.js'
 import { TEST_HOOKS } from './testHooks.js'
 import { configStore } from './configStore.js'
 import { setTimelineUserData, drainTimelineDlq, drainTimelineOutbox } from './timelineLogger.js'
@@ -161,6 +163,7 @@ if (!gotTheLock) {
     killAllSubprocesses()
     stopAllServices() // 2026-08-06 服务生命周期独立：关窗清理服务进程
     getMcpManager().closeAll() // BC-13：MCP 外部进程随应用关闭清理
+    void lsp.disconnect() // P1-17：语言服务器同属子进程——原退出路径漏了这一类
     if (process.platform !== 'darwin') app.quit()
   })
 
@@ -170,6 +173,7 @@ if (!gotTheLock) {
     killAllSubprocesses()
     stopAllServices() // 2026-08-06 服务生命周期独立
     getMcpManager().closeAll() // BC-13：MCP 外部进程随应用关闭清理
+    void lsp.disconnect() // P1-17：LSP 进程退出清理（原退出无 disconnect——服务器留在后台）
   })
 
   // 2026-08-05：外部终止（SIGTERM——playwright close/系统关闭）不走 before-quit——兜底清理
@@ -177,6 +181,7 @@ if (!gotTheLock) {
     killAllSubprocesses()
     stopAllServices() // 2026-08-06 服务生命周期独立
     getMcpManager().closeAll()
+    void lsp.disconnect() // P1-17：同路径清理语言服务器
     process.exit(0)
   })
 }

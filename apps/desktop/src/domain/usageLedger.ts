@@ -22,6 +22,27 @@ export interface PriceTable {
 
 export const EMPTY_PRICE_TABLE: PriceTable = { version: 'unconfigured-v1', models: {} }
 
+/**
+ * 2026-11-30 全量审计 P1-7：判定「本次调用的计量是否未知」。
+ *
+ * 原实现（ipc.ts）把 `reasoningTokens === null` 也算作未知。但 reasoning 是
+ * `completion_tokens_details.reasoning_tokens`——**DeepSeek 专有**字段，且 preview/summarize
+ * 等辅助请求强制 `thinking=none` 时也不返回。于是真实返回了 prompt/completion 的响应
+ * 被整条标成「计量未知」并从汇总剔除：本机实测「OpenAI-compatible 无 details」与
+ * 「thinking=none」两种最常见的形态都命中（UI 还谎报「Provider 未返回 usage」）。
+ *
+ * 正确的判定：只有**整个 usage 缺失**，或 prompt/completion 这两个计费主轴缺失，才算未知。
+ * reasoning 缺失是「无该维度」，按 0 处理但不影响其它维度的真实性。
+ */
+export function isUsageUnknown(
+  u: {
+    promptTokens: number | null
+    completionTokens: number | null
+  } | null,
+): boolean {
+  return u === null || u.promptTokens === null || u.completionTokens === null
+}
+
 export interface UsageInput {
   id: string
   at: string
@@ -138,7 +159,10 @@ export function summarizeUsage(entries: readonly UsageEntry[]): UsageSummary {
     promptTokens,
     completionTokens,
     reasoningTokens,
-    totalTokens: promptTokens + completionTokens + reasoningTokens,
+    // 2026-11-30 全量审计 P1-7：reasoning 是 completion 的**子集**（Provider 计费口径），
+    // totalTokens 不得再加一次——原实现把推理 token 数了两遍。
+    // reasoningTokens 仍单独返回（UI 展示「推理 N」），只是不参与总量。
+    totalTokens: promptTokens + completionTokens,
     cost,
     unknownCostEntries,
     usageUnknownEntries,
