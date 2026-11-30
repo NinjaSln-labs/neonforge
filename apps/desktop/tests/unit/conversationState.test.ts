@@ -7,6 +7,7 @@ import {
   userDecided,
   noteUserTextReply,
   detectUnproductiveDialogue,
+  forcedClarifyUnderlying,
   approvalDecided,
   userConfirmed,
   userRejected,
@@ -223,6 +224,19 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     // ADR-006 注明 V2 会话快照范畴——当前拒绝路径安全（不会误推进新任务））
     const rejected = userRejected(s, 'goal', { kind: 'direction', text: '还是做原来的' })
     expect(rejected.goalConfirmed).toBe(false)
+    // 2026-12-01 全量审计 D-6：拒绝换目标必须同时清 planConfirmed。
+    // 构造「目标已确认 → 方案已确认」的干净前置，再走换目标提议被拒：
+    const planConfirmedState = userConfirmed(
+      setPending(s, 'plan', { proposal: plan([]), since: '2026-12-01' }),
+      'plan',
+    )
+    expect(planConfirmedState.planConfirmed).toBe(true) // 前置
+    const rejectedGoal = userDecided(planConfirmedState, 'goal', {
+      confirm: false,
+      reason: { kind: 'direction', text: '不做新目标' },
+    })
+    expect(rejectedGoal.goalConfirmed).toBe(false)
+    expect(rejectedGoal.planConfirmed).toBe(false) // 负对照：去掉修复 → true（畸形态）
   })
 
   it('#7 误弹防御：goal 已确认后无【目标确认】标记（正常复述/陈述）→ 不弹卡', () => {
@@ -1563,6 +1577,33 @@ describe('system_clarify 决策点（ADR-010）', () => {
     s = userDecided(s, 'goal', { confirm: false, reason: { kind: 'direction' } }) // streak 2
     s = setPending(s, 'goal')
     expect(detectUnproductiveDialogue(s)).toBe('forced-clarify')
+  })
+
+  // 2026-12-01 全量审计 D-7：强制澄清卡只能包装协商型决策点
+  it('D-7：forcedClarifyUnderlying 只产出协商型——approval 按 goal 包装', () => {
+    expect(forcedClarifyUnderlying('goal')).toBe('goal')
+    expect(forcedClarifyUnderlying('plan')).toBe('plan')
+    expect(forcedClarifyUnderlying('resolution')).toBe('resolution')
+    // 原实现把 approval 原样断言进 underlying → 快照恢复整份丢弃 + 强制卡代批授权
+    expect(forcedClarifyUnderlying('approval')).toBe('goal')
+    expect(forcedClarifyUnderlying('none')).toBe('goal')
+    expect(forcedClarifyUnderlying('system_clarify')).toBe('goal')
+  })
+
+  it('D-7：setPending 拒绝非法 underlying（快照恢复不会因它整份丢弃）', () => {
+    expect(() =>
+      setPending(initialState(), 'system_clarify', {
+        proposal: { underlying: 'approval', statement: 'x' } as never,
+        since: '2026-12-01',
+      }),
+    ).toThrow(/underlying/)
+    // 合法值照常写入（负对照的另一半：守卫不能把正常路径拦死）
+    const ok = setPending(initialState(), 'system_clarify', {
+      proposal: { underlying: 'plan', statement: 'x' },
+      since: '2026-12-01',
+    })
+    expect(ok.pending).toBe('system_clarify')
+    expect((ok.decisionContent?.proposal as { underlying: string }).underlying).toBe('plan')
   })
 })
 

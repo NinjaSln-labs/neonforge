@@ -6,6 +6,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react'
 import {
   decideProgressGuarantee,
   detectUnproductiveDialogue,
+  forcedClarifyUnderlying,
   isConsumedProposal,
   noteUserTextReply,
   shouldStopContinuation,
@@ -538,10 +539,10 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         console.log('[adr010] loop guard injected')
       } else if (dialogueVerdict === 'forced-clarify') {
         // 二级（强制澄清卡）：系统直接置 system_clarify 决策点（不经模型）——本回合不再调用模型
-        const curPending = stateRef.current.pending
-        const underlying = (
-          curPending === 'none' || curPending === 'system_clarify' ? 'goal' : curPending
-        ) as 'goal' | 'plan' | 'resolution'
+        // 2026-12-01 全量审计 D-7：underlying 由领域纯函数决定——approval 不能被包装
+        // （原实现直接把 pending 断言成协商点，授权等待期间会写入非法 underlying='approval'：
+        //  快照恢复整体丢弃 + 强制卡代批授权的回潮）。
+        const underlying = forcedClarifyUnderlying(stateRef.current.pending)
         const dc = stateRef.current.decisionContent
         const prop = dc?.proposal as { statement?: string; summary?: string } | undefined
         const statement = prop?.statement ?? prop?.summary ?? '当前任务决策点等待你的选择'

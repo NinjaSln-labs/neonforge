@@ -219,7 +219,16 @@ export function userDecided(
     }
   } else {
     const reason = decision.reason
-    if (point === 'goal') next.goalConfirmed = false
+    if (point === 'goal') {
+      next.goalConfirmed = false
+      // 2026-12-01 全量审计 D-6：拒绝换目标 = 回到目标澄清（ADR-006 裁定）——
+      // 方案确认位必须一起清。原实现只清 goalConfirmed，留下
+      // `goalConfirmed=false / planConfirmed=true` 的畸形态：sessionGate 先撞目标门，
+      // 用户重申原目标（goal 确认）又会把 planConfirmed 清成 false（任务边界），
+      // 于是「方案已确认」的事实实际上从未被使用，却在下一次 goal 确认前短暂压制
+      // plan 决策点派生（规则 2 的 !planConfirmed）——该组合在任何合法路径下都不可达。
+      next.planConfirmed = false
+    }
     if (point === 'plan') next.planConfirmed = false
     if (point === 'resolution') next.resolutionConfirmed = false
     // §4.1 C8：同一决策点连续拒绝计数（含 kind='modify'——修改=拒绝）——超限处理（AskToAct 澄清/人工接管）S3 消费
@@ -264,6 +273,26 @@ export function detectUnproductiveDialogue(
   if (repeated >= 3) return 'forced-clarify'
   if (repeated >= 2) return 'loop-guard'
   return null
+}
+
+/**
+ * 2026-12-01 全量审计 D-7：强制澄清卡只能包装**协商型**决策点（goal/plan/resolution）。
+ *
+ * 原实现（useChatEngine.ts）把当前 pending 直接断言成 `'goal' | 'plan' | 'resolution'`，
+ * 唯一调用点的真实取值域里还包含 `'approval'`——于是授权等待期间走到 forced-clarify 时
+ * 会写入 `underlying: 'approval'`：
+ *   ① taskSnapshot 的 parseSystemClarify 只接受 goal/plan/resolution → 快照恢复被整体丢弃
+ *      （用户丢掉了任务状态、已批准清单和确认位——跨重启最贵的一类损失）；
+ *   ② 强制卡的「确认执行」委派到 approval 没有含义，而它旁边的语义是方向确认——
+ *      把逐次授权当成方向确认正是 2026-11-24 审计明令禁止的「澄清卡代批授权」。
+ *
+ * 授权卡本身就是决策点（main 的授权门 + 卡片自身承载内容），不需要方向澄清；
+ * 因此强制卡对 approval 一律按 goal 包装（与 pending='none' 同语义：先对齐方向再往下走）。
+ * 导出供单测直接锁定（生产调用点只有一处）。
+ */
+export function forcedClarifyUnderlying(pending: PendingKind): 'goal' | 'plan' | 'resolution' {
+  if (pending === 'plan' || pending === 'resolution') return pending
+  return 'goal'
 }
 
 /** 授权决策（设计 §3.4 approvalDecided——允许清 pending；拒绝 + reason 登记拒绝记忆） */
@@ -314,6 +343,20 @@ export function setPending(
   kind: Exclude<PendingKind, 'none'>,
   content?: Omit<DecisionContent, 'kind'>,
 ): ConversationState {
+  // 2026-12-01 全量审计 D-7：system_clarify 的 underlying 只允许协商型决策点——
+  // 非法值写入会让快照恢复整份丢弃（taskSnapshot.parseSystemClarify）。在写入口就拒绝，
+  // 而不是等到恢复时才静默丢状态。
+  if (kind === 'system_clarify' && content) {
+    const underlying = (content.proposal as SystemClarifyProposal | undefined)?.underlying
+    if (
+      underlying !== undefined &&
+      underlying !== 'goal' &&
+      underlying !== 'plan' &&
+      underlying !== 'resolution'
+    ) {
+      throw new TypeError(`system_clarify 的 underlying 只能是 goal/plan/resolution：${underlying}`)
+    }
+  }
   // §4.1 C8 计数语义（S1.1 审计裁定）：模型重提议（新 content）属**同一决策点延续**——不重置计数
   // （否则「连续拒绝 3 次上限」因每次重提议清零而永远不触发——协商保护失效）；
   // 「随新提议重置」按 C2 语义 = 用户新意图（pending 期间新自由文本 → reject(direction)+新 GoalProposal）
