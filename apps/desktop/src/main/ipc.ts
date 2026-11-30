@@ -72,7 +72,7 @@ export function registerIpc(): void {
   setPluginTimelineSink((event) =>
     logTimeline({ type: event.type, role: event.role ?? 'system', detail: event.detail }),
   )
-  initPlugins() // 08：注册 5 内置插件（生命周期钩子）
+  initPlugins() // 08：注册内置扩展（生命周期钩子）
   registerLspTools(toolRegistry)
   // BC-02：权限规则跨重启恢复（deny > allow > ask；IPC 保存后同步 registry）
   toolRegistry.setRules(getPermissionRulesStore().load())

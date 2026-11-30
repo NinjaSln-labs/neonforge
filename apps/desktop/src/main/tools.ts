@@ -1479,6 +1479,12 @@ export function initTools(): void {
     requiresApproval: true,
     risk: 'high',
     execute: async (args, ctx) => {
+      // 2026-12-01 全量审计 D-24：**mcp-bridge 是 MCP 调用的总开关**。
+      // 原实现只按 `mcp:<server>` 单服务器扩展裁决，`mcp-bridge` 的「call」能力
+      // 没有任何消费方——设置页停用 mcp-bridge 对 MCP 调用毫无效果（装饰开关）。
+      // 现在入口先过总开关：停用即整类拒绝，单服务器扩展仍照常裁决。
+      const bridge = pluginRegistry.canInvoke('mcp-bridge', 'call')
+      if (!bridge.allowed) return { ok: false, error: bridge.reason }
       const action = String(args.action ?? 'call')
       if (action === 'list') {
         const result = await getMcpManager().refresh()

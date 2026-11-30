@@ -56,8 +56,9 @@ export default function SettingsPanel({
     void window.neonforge.plugins?.list?.().then(setPlugins)
   }, [])
   const pluginList =
+    // 2026-12-01 全量审计 D-24：stats 装饰扩展已删除（无消费方的空壳开关）
     plugins ??
-    ['code-rag', 'mcp-bridge', 'git', 'stats', 'language-server'].map((name) => ({
+    ['code-rag', 'mcp-bridge', 'git', 'language-server'].map((name) => ({
       name,
       active: true,
     }))
