@@ -448,16 +448,31 @@ function hasDangerousArgumentShape(seg: string): boolean {
       // 2026-11-17 审查修复：`1w file`（地址）与 `s/a/b/w file`（替换标志）都写文件——
       // 原正则只认段首/分号后的裸 `w`，漏掉地址前缀与 `/` 分隔的脚本形态。
       const writesFile = /(?:^|;|\s|\/|['"])\s*(?:\d+(?:,\d*)?)?\s*w\s+\S+/.test(joined)
-      return inPlace || writesFile
+      // 2026-11-30 全量审计 P0-1：**e（execute）与 -f（脚本文件）未覆盖**——
+      // 本机实测 `sed -n '1e touch /tmp/PWNED1' f` 创建了文件，而分类器判 readonly → bash 免授权执行。
+      // `e` 命令（地址或替换标志形态）执行任意 shell；`-f/--file` 从不可控文件读命令；
+      // `--debug` 亦会执行输入。三者一律 hazardous。
+      const executes = /(?:^|;|\s|\/|['"])\s*(?:\d+(?:,\d*)?)?\s*e(?:\s|$|['"])/.test(joined)
+      const scriptFlag = args.some(
+        (t) => t === '-f' || /^--file(?:=.*)?$/.test(t) || t === '--debug',
+      )
+      return inPlace || writesFile || executes || scriptFlag
     }
     case 'find':
       // -exec/-execdir 执行命令；-delete 删除；-fprint/-fprint0/-fprintf/-fls 写文件；-ok/-okdir 执行
       return args.some((t) =>
         /^(-exec|-execdir|-delete|-fprint|-fprint0|-fprintf|-fls|-ok|-okdir)$/.test(t),
       )
-    case 'awk':
+    case 'awk': {
       // system() 执行命令；print/printf 重定向到文件或管道到命令
-      return /system\s*\(|\bprint(?:f)?\s*(?:>|\|)/.test(joined)
+      const executes = /system\s*\(|\bprint(?:f)?\s*(?:>|\|)/.test(joined)
+      // 2026-11-30 全量审计 P0-1：`-f/--file` 从不可控脚本文件读命令；`getline` 可读任意文件/执行。
+      const scriptFlag = args.some(
+        (t) => t === '-f' || /^--file(?:=.*)?$/.test(t) || /^-E$/.test(t),
+      )
+      const getline = /\bgetline\b/.test(joined)
+      return executes || scriptFlag || getline
+    }
     case 'sort':
       // --compress-program 执行外部程序（原只拦 -o/--output）
       return args.some(
@@ -467,6 +482,26 @@ function hasDangerousArgumentShape(seg: string): boolean {
     case 'rg':
       return args.some((t) => /^--pre(?:=.*)?$/.test(t)) // --pre 执行外部命令
     case 'git': {
+      // 2026-11-30 全量审计 P0-1：**全局写/执行选项**未覆盖——
+      // 本机实测 `git log --output=/tmp/PWNED3.txt` 写入了文件，而只读子命令清单直接放行。
+      // 这些选项对任何子命令都有效，必须在子命令判定**之前**拦：
+      //   --output=<file> / -O<file>   写文件（log/diff/show 均有）
+      //   -c <k=v>                     注入配置（core.pager/core.fsmonitor/core.hooksPath 都是执行面）
+      //   --exec-path=<dir>            改变 git 查找子命令/辅助程序的路径
+      //   --upload-pack / --receive-pack  指定远端执行的程序
+      //   --config-env / --open-files-in-pager  同上类
+      const globalWrite = args.some(
+        (t) =>
+          /^-O/.test(t) ||
+          /^--output(?:=|$)/.test(t) ||
+          t === '-c' ||
+          /^--config-env(?:=|$)/.test(t) ||
+          /^--exec-path(?:=|$)/.test(t) ||
+          /^--upload-pack(?:=|$)/.test(t) ||
+          /^--receive-pack(?:=|$)/.test(t) ||
+          /^--open-files-in-pager(?:=|$)/.test(t),
+      )
+      if (globalWrite) return true
       const sub = args[0] ?? ''
       if (sub === 'branch') {
         // 创建/删除/重命名/复制/强制移动/设置上游都写引用；只读 = 查询标志（无位置参数）

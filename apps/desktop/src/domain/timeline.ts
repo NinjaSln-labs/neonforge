@@ -66,6 +66,9 @@ export type TimelineEventType =
   | 'tool.remembered' // 允许并记住（任务信任）
   // —— 授权安全（ADR-015）——
   | 'security.trust_delegation_denied' // 低危委托越界被 main 二次校验拒绝（载荷：name/path/reason）
+  // 2026-11-30 全量审计：符号链接逃逸被 main 写入边界拦下（载荷：path/rootPath/?tool）
+  // 原实现只在 tools.ts:282 发出，从未登记 → 写侧拒收，安全审计事实丢失（被拦了但审计链没有记录）。
+  | 'security.symlink_escape_blocked'
   // —— Capability/Environment（06 §1.4）——
   | 'capability.checked' // 能力检查（载荷：capabilities/missing）
   | 'capability.ledger_updated' // Ledger 回填（载荷：capabilityId/ok——bash 失败归因降级）
@@ -224,6 +227,12 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'security',
     role: 'system',
     detailKeys: ['name', 'path', 'reason'],
+  },
+  // 2026-11-30 全量审计：符号链接逃逸被拦（写入边界/服务目录边界——安全事实必须可追溯）
+  'security.symlink_escape_blocked': {
+    domain: 'security',
+    role: 'system',
+    detailKeys: ['path', 'rootPath', 'tool'],
   },
   'capability.checked': {
     domain: 'capability',

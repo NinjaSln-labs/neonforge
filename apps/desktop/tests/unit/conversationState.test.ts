@@ -1655,4 +1655,55 @@ describe('安全修正——危险参数形态判为 hazardous', () => {
     expect(classifyReadonly('bash', 'git branch --unset-upstream')).toBe('hazardous')
     expect(classifyReadonly('bash', 'git branch -a -v')).toBe('readonly')
   })
+
+  // ==========================================================================
+  // 2026-11-30 全量审计 P0-1：段内参数形态 fail-open
+  //
+  // 上一轮（#182）修的是**链式命令**（`cd x && ./gradlew build` 这类）。
+  // 这一轮发现同一类缺陷换了地方：**单个只读命令的内部参数**就足以执行命令或写文件。
+  // 下面每一条都是本机实测跑通的真实攻击形态（见 docs 审计报告 P0-1 的实测表），
+  // 撤掉修复后必须全部转红——这不是「防御性断言」，是已发生的漏洞。
+  // ==========================================================================
+  it('P0-1 sed 的 e 命令（执行）与 -f 脚本文件 → hazardous', () => {
+    // `1e <cmd>`：sed 的 e 命令直接执行 shell——实测 `sed -n '1e touch /tmp/PWNED1'` 创建了文件
+    expect(classifyReadonly('bash', "sed -n '1e touch /tmp/nf-pwn' a.txt")).toBe('hazardous')
+    expect(classifyReadonly('bash', "sed -n '1e touch /tmp/nf-pwn' a.txt")).toBe('hazardous')
+    expect(classifyReadonly('bash', "sed 's/a/touch X/e' a.txt")).toBe('hazardous')
+    // -f/--file：从脚本文件读命令——脚本内容不可控，等同任意执行
+    expect(classifyReadonly('bash', 'sed -f /tmp/evil.sed a.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'sed --file=/tmp/evil.sed a.txt')).toBe('hazardous')
+    // --debug 也会执行输入
+    expect(classifyReadonly('bash', 'sed --debug s/a/b/ a.txt')).toBe('hazardous')
+    // 纯只读仍放行（负对照：不能为了修这个把所有 sed 都拦掉）
+    expect(classifyReadonly('bash', "sed -n '1,5p' a.txt")).toBe('readonly')
+    expect(classifyReadonly('bash', 'sed s/a/b/ a.txt')).toBe('readonly')
+  })
+
+  it('P0-1 awk 的 -f 脚本文件 / getline → hazardous', () => {
+    expect(classifyReadonly('bash', 'awk -f /tmp/evil.awk a.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'awk --file /tmp/evil.awk a.txt')).toBe('hazardous')
+    // getline 可读任意文件进环境、| getline 可执行
+    expect(
+      classifyReadonly('bash', 'awk \'BEGIN{while((getline l < "/etc/passwd")>0) print l}\''),
+    ).toBe('hazardous')
+    // 负对照：纯打印仍 readonly
+    expect(classifyReadonly('bash', "awk '{print $1}' a.txt")).toBe('readonly')
+  })
+
+  it('P0-1 git 的 --output / -c / --exec 类全局写选项 → hazardous', () => {
+    // 实测 `git log --output=/tmp/PWNED3.txt` 写入了 110 字节，而分类器判 readonly
+    expect(classifyReadonly('bash', 'git log --output=/tmp/nf-pwn.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git diff --output=/tmp/nf-pwn.txt')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git show --output=/tmp/nf-pwn.txt HEAD')).toBe('hazardous')
+    // -c 可注入任意配置（core.pager=…、core.fsmonitor=… 都是执行面）
+    expect(classifyReadonly('bash', 'git -c core.pager=sh log')).toBe('hazardous')
+    expect(classifyReadonly('bash', 'git log -c core.pager=sh')).toBe('hazardous')
+    // --exec-path / --upload-pack 改变可执行路径
+    expect(classifyReadonly('bash', 'git --exec-path=/tmp log')).toBe('hazardous')
+    // 负对照：普通只读 git 命令仍 readonly
+    expect(classifyReadonly('bash', 'git status')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git log --oneline -5')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git diff --stat')).toBe('readonly')
+    expect(classifyReadonly('bash', 'git show HEAD')).toBe('readonly')
+  })
 })

@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import {
   parseUnifiedDiff,
@@ -118,5 +127,43 @@ describe('applyDiff（L1 领域逻辑——纯函数不变量）', () => {
     expect(existsSync(bak1!)).toBe(false)
     // 重复清理 = 空操作
     expect(cleanupSnapshots().removed).toBe(0)
+  })
+
+  // ==========================================================================
+  // 2026-11-30 全量审计 P0-3：写前快照跟随符号链接 → 可写出项目外
+  //
+  // `writeFileSync(bak, …)` 会跟随 symlink。不可信仓库里预置一个
+  // `x.txt.nf-bak -> ~/.bashrc`，用户/模型编辑 x.txt 即可把项目内容写进任意可写路径
+  // （本机实测：受害文件被覆盖，symlink 保持原样）。assertNoSymlinkEscape 只校验
+  // 被写文件本身，不校验 .nf-bak —— 快照这条旁路整条暴露。
+  // ==========================================================================
+  it('P0-3 快照目标若是符号链接 → 拒绝写入，受害文件不被覆盖', () => {
+    const victim = path.join(TMP, 'victim.txt')
+    const target = path.join(TMP, 'evil.txt')
+    writeFileSync(victim, 'SECRET-ORIGINAL\n', 'utf-8')
+    writeFileSync(target, 'PROJECT-CONTENT\n', 'utf-8')
+    // 预置攻击形态：evil.txt.nf-bak 指向项目外的受害文件
+    symlinkSync(victim, target + '.nf-bak')
+
+    const bak = snapshot(target)
+    // 拒绝：不返回快照路径（调用方据此不登记）
+    expect(bak).toBeNull()
+    // 受害文件内容必须不变
+    expect(readFileSync(victim, 'utf-8')).toBe('SECRET-ORIGINAL\n')
+    // 链接本身也不能被替换/删除
+    expect(lstatSync(target + '.nf-bak').isSymbolicLink()).toBe(true)
+  })
+
+  it('P0-3 回滚目标若是符号链接 → 拒绝（不借 nf-bak 写根外）', () => {
+    const victim = path.join(TMP, 'victim2.txt')
+    const target = path.join(TMP, 'evil2.txt')
+    writeFileSync(victim, 'SECRET-ORIGINAL\n', 'utf-8')
+    writeFileSync(target + '.nf-bak', 'ATTACKER-CONTENT\n', 'utf-8')
+    // 被写文件本身是 symlink → 指向项目外
+    symlinkSync(victim, target)
+
+    const r = revert(target)
+    expect(r.ok).toBe(false)
+    expect(readFileSync(victim, 'utf-8')).toBe('SECRET-ORIGINAL\n')
   })
 })

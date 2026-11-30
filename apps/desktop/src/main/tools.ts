@@ -30,6 +30,7 @@ import { webSearch, webFetch } from './webTools.js'
 import { isKillablePid, killProcessGroupBestEffort } from './processGuard.js'
 import { getChangeSetService } from './changeSetService.instance.js'
 import { gitRead } from './gitBridge.js'
+import { workspace } from './workspace.js'
 import { getMcpManager } from './mcpManager.instance.js'
 import { pluginRegistry } from './pluginSystem.js'
 
@@ -1119,6 +1120,22 @@ export function initTools(): void {
     execute: async (args) => {
       const dir = String(args.dir ?? '')
       if (!dir) return { ok: false, error: 'start-server: 缺少 dir（项目目录绝对路径）' }
+      // 2026-11-30 全量审计 P0-2：dir 原样作为 cwd，可传 $HOME 等任意目录。
+      // 服务只应在当前项目内启动——与 read/write 同一沙箱边界（realpath 含 symlink 逃逸）。
+      const root = workspace.getCurrentRoot()
+      if (!root) return { ok: false, error: 'start-server: 尚未打开项目——无法校验服务目录' }
+      if (!(await isInSandboxRealpath(dir, root))) {
+        logTimeline({
+          session: String(args.sessionId ?? root),
+          type: 'security.symlink_escape_blocked',
+          role: 'system',
+          detail: { path: dir, rootPath: root, tool: 'start-server' },
+        })
+        return {
+          ok: false,
+          error: `start-server: 目录不在项目内（${dir}）——服务只能在当前项目下启动`,
+        }
+      }
       return startServer(dir, args.command ? String(args.command) : undefined)
     },
   })

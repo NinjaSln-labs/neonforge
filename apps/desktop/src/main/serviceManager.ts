@@ -102,8 +102,19 @@ const SERVER_COMMAND_WHITELIST: Array<{ test: (c: string) => boolean; label: str
   { test: (c) => /^node .*(server|listen)/.test(c), label: 'node server' },
 ]
 
+// 2026-11-30 全量审计 P0-2：**shell 元字符一律拒绝**。
+// 原实现是纯前缀正则（`/^npx vite/`）而 spawn 用 `shell: true`，于是
+// `npx vite; touch /tmp/PWNED` 通过白名单并在 shell 里执行——该工具 requiresApproval:false，
+// 整条路径零授权。本机实测 5 例中 4 例绕过（`;` / `&&` / `|` / `node …; …`）。
+// 判定放在白名单**之前**：任何组合形态都不是「单一服务命令」，无需再看前缀。
+const SHELL_METACHAR_RE = /[;&|<>`$(){}\n\r\\]/
+
 export function isServerCommand(cmd: string): boolean {
-  return SERVER_COMMAND_WHITELIST.some((s) => s.test(cmd.trim()))
+  const c = cmd.trim()
+  if (!c) return false
+  // 元字符 / 反斜杠转义 / 命令替换 → 不是单一服务命令（fail-closed）
+  if (SHELL_METACHAR_RE.test(c)) return false
+  return SERVER_COMMAND_WHITELIST.some((s) => s.test(c))
 }
 
 // 2026-08-07 T3（regex-todo）：DEV_SERVER_RE/INSTALL_RE 从 tools.ts 移入——命令类型识别单源（服务命令判定一处）
