@@ -596,10 +596,9 @@ async function startSecondTask(wc, prompt) {
       // 重置计数（第二回合的指标单独看）
       state.doneCount = 0; state.chunkCount = 0; state.toolCalls = 0;
       window.__nfTask = state;
-      // .nf-session__new 这个 class 被「新问题 / 设置 / 启动页」复用——按可见文本精确取
-      const newBtn = [...document.querySelectorAll('button.nf-session__new')].find(
-        (b) => (b.textContent || '').trim() === '新问题',
-      );
+      // 2026-11-30：语义 class（原 .nf-session__new 被「新问题/设置/启动页」三按钮共用，
+      // 只能靠可见文本匹配；现在各按钮有自己的 class）。
+      const newBtn = document.querySelector('button.nf-session__new-problem');
       if (!newBtn) return { error: 'new-problem button missing' };
       newBtn.click();
       await sleep(600);
