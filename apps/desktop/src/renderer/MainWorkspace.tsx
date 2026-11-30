@@ -299,9 +299,18 @@ function TaskPanel({
                     <>
                       <button
                         type="button"
-                        onClick={() =>
-                          run(() => window.neonforge.queue.resume(sessionId!, entry.id))
-                        }
+                        onClick={() => {
+                          // 2026-11-30 全量审计 P1-9：「恢复」原实现只把 status 翻成 running，
+                          // 既不发送对话也不收口——条目占住唯一活跃位却什么都不做，只有手动点
+                          // 「完成」或「取消」能脱身（死按钮）。
+                          // 恢复的语义是「重新开始这条任务」：resume 成功后走与「开始」相同的
+                          // 启动路径（切回对话 + externalRequest 发送标题），由回合收口结算。
+                          if (!sessionId) return
+                          void window.neonforge.queue?.resume(sessionId, entry.id).then((r) => {
+                            applyResult(r)
+                            if (r?.ok) onStartTask(entry)
+                          })
+                        }}
                         disabled={Boolean(running)}
                       >
                         恢复
