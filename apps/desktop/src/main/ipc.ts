@@ -51,6 +51,8 @@ import {
   newlyClosedProblems,
   normalizeProblemLedger,
 } from '../domain/problemLedger.js'
+// 2026-11-30 全量审计 P1-13：timeline:log 采信 renderer 载荷——主进程权威事件按注册表拒收
+import { TIMELINE_EVENT_SPECS, type TimelineEventType } from '../domain/timeline.js'
 import {
   evaluateGate as evaluateAcceptanceGate,
   type AcceptanceSource,
@@ -899,6 +901,15 @@ export function registerIpc(): void {
   ipcMain.handle('timeline:log', (_e, evt: Parameters<typeof logTimeline>[0]) => {
     const valid = validateIpc(evt, IPC_SCHEMAS.timelineLogEvent)
     if (!valid.ok) return
+    // 2026-11-30 全量审计 P1-13：主进程权威事实类事件只允许 main 自己发。
+    // 原实现采信 renderer 给的 session/role/detail，渲染层可以伪造 problem.closed /
+    // tool.executing / usage.recorded 等审计事件，且与 main 真实发射点无法区分——
+    // 时间线是审计链，这等于让被审计方自己写审计日志。
+    // 判定依据是事件注册表里的 emitter 标记（domain/timeline.ts），不在这里维护第二份清单。
+    if (TIMELINE_EVENT_SPECS[evt.type as TimelineEventType]?.emitter === 'main') {
+      console.warn('[timeline] 拒绝渲染层伪造主进程事件', evt.type)
+      return { ok: false, error: 'main-authority-event' }
+    }
     return logTimeline(evt)
   })
   // 2026-08-15 DDD 重建：时间线查询（通用接入 A3——append 之外补 read）
