@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - 'apps/desktop/**'
+      - 'evals/**'
       - 'docs/**'
       - '*.md'
       - '.github/workflows/qa.yml'
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/**'
+      - 'evals/**'
       - 'docs/**'
       - '*.md'
       - '.github/workflows/qa.yml'
@@ -67,6 +69,21 @@ jobs:
           "src/**/*.{ts,tsx}" "tests/**/*.{ts,tsx}" "*.mjs" "*.config.*" "eslint.config.js"
           "../../docs/**/*.md" "../../*.md"
           "../../.prettierrc.json" "../../lefthook.yml" "../../.github/workflows/qa.yml"
+
+      # eval 脚本门禁（2026-11-30）：evals/ 不在 ESLint 覆盖范围（lint 在 apps/desktop 下跑），
+      # 线上真跑的评测脚本此前只靠人工。这里做两件不需要网关的检查：
+      #   ① 语法（node --check）——脚本坏了真跑才发现太晚
+      #   ② Prettier——与仓库其余 JS 同格式
+      # 不进真实模型任务（需要网关凭据，CI 无）。
+      - name: eval 脚本（语法 + 格式）
+        working-directory: .
+        run: |
+          fail=0
+          for f in $(find evals -name '*.cjs' -o -name '*.mjs'); do
+            node --check "$f" || fail=1
+          done
+          node apps/desktop/node_modules/prettier/bin/prettier.cjs --check "evals/**/*.{cjs,mjs,md}" || fail=1
+          exit $fail
 
       # L1 领域逻辑（确定性——CI 必跑）
       - name: L1 领域逻辑（Vitest）
