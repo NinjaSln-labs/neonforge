@@ -10,8 +10,10 @@ import {
   isConsumedProposal,
   noteUserTextReply,
   shouldStopContinuation,
+  type CompletionClaim,
   type ConversationState,
   type GoalProposal,
+  type PlanProposal,
   type SystemClarifyProposal,
 } from '../domain/conversationState'
 import { evaluateTurnProgress, isApprovalIntent, isConfirmIntent } from '../domain/agentLoop'
@@ -552,8 +554,15 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         const dc = stateRef.current.decisionContent
         const prop = dc?.proposal as { statement?: string; summary?: string } | undefined
         const statement = prop?.statement ?? prop?.summary ?? '当前任务决策点等待你的选择'
+        // 2026-12-01 全量审计 D-8：当前决策内容就是 system_clarify（旧卡在）时没有可包装的提议
+        const wrapped =
+          dc && dc.kind !== 'system_clarify'
+            ? (dc.proposal as GoalProposal | PlanProposal | CompletionClaim | undefined)
+            : undefined
         setPendingState('system_clarify', {
-          proposal: { underlying, statement },
+          // 2026-12-01 全量审计 D-8：随卡携带被包装的原始提议——确认 underlying=plan 时
+          // 清单要从它派生（否则用户确认了方案却得到空清单，所有写入被 sessionGate 拒绝）
+          proposal: { underlying, statement, ...(wrapped ? { wrapped } : {}) },
           since: new Date().toISOString(),
         })
         tlog('dialogue.forced_clarify', { underlying }, 'system')

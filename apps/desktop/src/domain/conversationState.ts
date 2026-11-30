@@ -98,6 +98,10 @@ export type DecisionKind = 'goal' | 'plan' | 'approval' | 'resolution' | 'system
 export interface SystemClarifyProposal {
   underlying: 'goal' | 'plan' | 'resolution'
   statement: string // 被阻塞决策点的摘要（目标 statement / 方案 summary / 完成声明 summary）
+  /** 2026-12-01 全量审计 D-8：被包装的原始提议（强制卡出现前 pending 上的决策内容快照）。
+   *  没有它，确认 underlying=plan 时 userDecided 拿不到 PlanProposal → 清单不派生
+   *  （文档承诺「方案确认后写入边界由清单决定」，却给了一个空清单）。 */
+  wrapped?: GoalProposal | PlanProposal | CompletionClaim
 }
 
 // ============================================================================
@@ -175,9 +179,19 @@ export function userDecided(
     if (!underlying) {
       throw new TypeError('system_clarify 决策缺少 underlying（快照缺失/损坏）')
     }
-    // 强制卡 = 升级梯度终点：点卡上「我要重新描述」是明确的新一轮协商——由调用方（强制卡按钮）
-    // 经 resetRejectStreak 重置；pending 期间的打字拒绝仍走 C2 累积（A-024 循环形态，不重置）
-    return userDecided(s, underlying, decision, rootPath)
+    // ADR-010：强制卡 = 升级梯度终点：点卡上「我要重新描述」是明确的新一轮协商——由调用方（强制卡按钮）
+    // 经 resetRejectStreak 重置；pending 期间的打字拒绝仍走 C2 累积（A-024 循环形态，不重置）。
+    // 2026-12-01 全量审计 D-8：被包装的原始提议随委派一并交给 underlying 分支——
+    // 否则确认 underlying=plan 时 dc.kind 仍是 system_clarify，清单派生分支命中不了，
+    // 用户确认了方案却得到空清单（sessionGate 随后拒绝所有 write/edit）。
+    const wrapped =
+      dc?.kind === 'system_clarify'
+        ? (dc.proposal as SystemClarifyProposal | undefined)?.wrapped
+        : undefined
+    const delegated = wrapped
+      ? { ...s, decisionContent: { kind: underlying, proposal: wrapped, since: dc!.since } }
+      : s
+    return userDecided(delegated, underlying, decision, rootPath)
   }
   const next: ConversationState = { ...s, pending: 'none', decisionContent: undefined }
   // ADR-010：任何用户决策都终结「无进展对话」状态——两类计数清零

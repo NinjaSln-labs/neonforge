@@ -1540,6 +1540,39 @@ describe('system_clarify 决策点（ADR-010）', () => {
     expect(s.pending).toBe('none')
     expect(s.pendingRepeatCount).toBe(0)
   })
+  // 2026-12-01 全量审计 D-8：强制卡确认 underlying=plan 时清单必须从**被包装的提议**派生。
+  // 原实现委派时 decisionContent 仍是 kind='system_clarify' → plan 分支的 dc.kind==='plan'
+  // 判定失败 → 空清单 → sessionGate 拒绝所有 write/edit（用户确认了方案却动不了手）
+  it('D-8：强制卡携带被包装提议 → 确认 underlying=plan 派生清单', () => {
+    let s = initialState()
+    s = userDecided(s, 'goal', { confirm: true })
+    const proposal: PlanProposal = {
+      summary: '重做页面',
+      // 无 rootPath 的调用路径：derivePlannedFiles 会跳过绝对路径（沙箱语义）——用相对路径
+      files: [{ path: 'index.html', reason: '入口' }],
+      assumptions: [],
+      verificationPlan: [],
+    }
+    s = setPending(s, 'system_clarify', {
+      proposal: { underlying: 'plan', statement: '重做页面', wrapped: proposal },
+      since: '2026-01-01',
+    })
+    s = userDecided(s, 'system_clarify', { confirm: true })
+    expect(s.planConfirmed).toBe(true)
+    // 负对照：去掉 wrapped 委派 → plannedFiles 为空 → 本断言红
+    expect([...s.plannedFiles]).toEqual(['index.html'])
+  })
+  it('D-8 负向：没有 wrapped 的旧快照委派后清单保持为空（不伪造提议）', () => {
+    let s = initialState()
+    s = userDecided(s, 'goal', { confirm: true })
+    s = setPending(s, 'system_clarify', {
+      proposal: { underlying: 'plan', statement: '重做页面' },
+      since: '2026-01-01',
+    })
+    s = userDecided(s, 'system_clarify', { confirm: true })
+    expect(s.planConfirmed).toBe(true)
+    expect(s.plannedFiles.size).toBe(0)
+  })
   it('拒绝不带 reason → throw（不变量 8）', () => {
     const s = clarifyState(initialState(), 'x')
     // @ts-expect-error 缺 reason
