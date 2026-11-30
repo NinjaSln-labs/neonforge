@@ -834,7 +834,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           sessionId,
         }) ?? Promise.resolve({ ok: false, error: 'tools 通道未就绪' })
       ).then((r) => {
-        const data = r.data as { file?: string; snapshot?: boolean } | undefined
+        const data = typeof r.data === 'object' && r.data ? r.data : undefined
         // 13 交付包联动：真实文件操作成功（write/edit 返回 file）→ 上报变更（产物区展示）
         if (r.ok && data?.file) onToolResult?.({ name: tc.name, file: data.file, ok: true })
         // 2026-08-14 S2：工具结果 → 状态机转换唯一入口（applyToolResult——进度/失败标志汇入状态）

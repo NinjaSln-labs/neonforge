@@ -617,7 +617,11 @@ export interface NeonForgeTools {
     },
   ) => Promise<{
     ok: boolean
-    data?: { file?: string; snapshot?: boolean } | unknown
+    // 2026-12-01 审计 P2：原为 `{file?;snapshot?} | unknown`——联合里的 unknown 吞掉
+    // 整个形状，类型等于没有。运行时两种形态：read/search 等返回文本（string），
+    // write/edit 返回 {file, snapshot}（落盘与回滚依据）。消费方 useChatStream /
+    // useToolApproval 两种都处理（typeof === 'string' 分支），据此显式列出。
+    data?: string | { file?: string; snapshot?: boolean }
     error?: string
     needApproval?: boolean
     policy?: boolean

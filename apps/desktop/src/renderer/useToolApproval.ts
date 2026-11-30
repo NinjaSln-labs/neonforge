@@ -146,7 +146,7 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
         sessionId,
       })
       .then((r) => {
-        const data = r.data as { file?: string; snapshot?: boolean } | undefined
+        const data = typeof r.data === 'object' && r.data ? r.data : undefined
         if (r.ok && data?.file) onToolResult?.({ name: tc.name, file: data.file, ok: true })
         applyTool({
           name: tc.name,
