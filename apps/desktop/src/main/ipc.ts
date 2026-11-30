@@ -21,6 +21,7 @@ import {
   cancelActiveCommand,
   syncPlanApprovedFromStore,
   syncPlanConfirmed,
+  resetTaskTrust,
   resolveDeliveryTarget,
 } from './tools.js'
 import { getPlannedFilesStore } from './plannedFilesStore.instance.js'
@@ -936,6 +937,9 @@ export function registerIpc(): void {
   ipcMain.handle('planned-files:reset', () => {
     const data = getPlannedFilesStore().reset()
     syncPlanApprovedFromStore()
+    // 2026-11-30 全量审计 P1-5：任务边界（新目标确认）同时清空 main 自己的任务信任集合——
+    // 否则上一任务里被用户显式批准过的文件会在下一任务继续享受 auto 放行。
+    resetTaskTrust()
     // UAT #6：任务边界清理写前快照（.nf-bak）——回滚语义随任务终结，备份不再残留工作区
     try {
       cleanupSnapshots()

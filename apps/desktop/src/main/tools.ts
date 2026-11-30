@@ -345,6 +345,43 @@ export async function delegationBoundaryViolation(
   return listed ? null : '目标不在已批准方案清单内'
 }
 
+/**
+ * 2026-11-30 全量审计 P1-5：自动来源（auto / 未标注来源的 approved）的写入边界复核。
+ *
+ * 与 delegationBoundaryViolation 的区别：委托是「清单内才放行」，这里是「清单内 ∪ 本任务内被用户
+ * 显式批准过」。任务信任集合由 main 自己在 `approvalSource:'user'` 执行时填充——不来自 renderer。
+ * 返回 null = 通过；否则返回拒绝原因。
+ */
+async function autoBoundaryViolation(
+  name: string,
+  args: Record<string, unknown>,
+  rootPath?: string,
+): Promise<string | null> {
+  if (name !== 'write' && name !== 'edit') return null
+  // 无 rootPath 时无法核验任何边界 → 失败关闭（旧客户端不留口子）
+  if (!rootPath) return '缺少项目根——自动批准只适用于项目内文件'
+  let target: string
+  try {
+    target = resolvePath(args.path, { rootPath })
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+  if (!(await isInSandboxRealpath(target, rootPath))) return '目标不在项目根内'
+  if (!isInSandbox(target, rootPath)) return '目标不在项目根内（字符串位于根外）'
+  if (taskTrustRef.has(taskTrustKey(target, rootPath))) return null
+  const planned = getPlannedFilesStore().loadPlan()
+  if (!planned.planConfirmed && !planned.approved) return '方案尚未确认（计划清单未生效）'
+  const targetKey = normalizeComparePath(target)
+  const listed = planned.files.some((raw) => {
+    try {
+      return normalizeComparePath(resolvePath(raw, { rootPath })) === targetKey
+    } catch {
+      return normalizeComparePath(raw) === targetKey
+    }
+  })
+  return listed ? null : '目标不在已批准方案清单内'
+}
+
 export interface Tool {
   name: string
   source: 'core' | 'lsp' | 'extension'
@@ -456,6 +493,42 @@ class ToolRegistry {
         error: `「${name}」按权限规则需要逐次授权——approved=true 后执行`,
       }
     }
+    // 2026-11-30 全量审计 P1-5：自动来源的写入必须由**主进程可见的事实**正当化
+    // （方案清单 / 本任务内用户显式批准过的文件）。原实现只信 renderer 的 approved 布尔，
+    // edit 更是在 main 完全没有门控——安全边界的最外层依赖最内层。
+    // 排除项：user = 用户逐次点了授权卡；delegate 走下方更严的委托校验（清单内才放行）。
+    // 未标注来源按自动来源处理——旧客户端不能靠省略字段绕过。
+    if (
+      (name === 'write' || name === 'edit') &&
+      opts.approved &&
+      opts.approvalSource !== 'user' &&
+      opts.approvalSource !== 'delegate'
+    ) {
+      let violation: string | null
+      try {
+        violation = await autoBoundaryViolation(name, args, opts.rootPath)
+      } catch (e) {
+        violation = `路径无法校验：${e instanceof Error ? e.message : String(e)}`
+      }
+      if (violation) {
+        logTimeline({
+          session: opts.sessionId ?? opts.rootPath ?? undefined,
+          type: 'security.auto_approval_boundary_denied',
+          role: 'system',
+          detail: {
+            name,
+            path: String(args.path ?? ''),
+            source: opts.approvalSource ?? 'unlabeled',
+            reason: violation,
+          },
+        })
+        return {
+          ok: false,
+          needApproval: true,
+          error: `自动批准越界：${violation}——请逐次授权后执行`,
+        }
+      }
+    }
     // ADR-015：低危委托执行边界二次校验——清单外/根外/非文件动作不执行（回授权卡）
     if (opts.approvalSource === 'delegate') {
       let violation: string | null
@@ -537,6 +610,11 @@ class ToolRegistry {
     if (blocked) return blocked
     const tool = this.tools.get(name)
     if (!tool) return { ok: false, error: `未知工具：${name}` }
+    // 2026-11-30 全量审计 P1-5：用户显式批准（点了授权卡）是 main 能自己观察到的事实——
+    // 记入任务信任集合，供后续 auto 来源复核成员（任务边界由 resetTaskTrust 清空）。
+    if (opts.approved && opts.approvalSource === 'user') {
+      noteUserApprovedFile(name, args, opts.rootPath)
+    }
     try {
       const data = await tool.execute(args, {
         rootPath: opts.rootPath,
@@ -1007,6 +1085,32 @@ import { getTrustPolicyStore } from './trustPolicyStore.instance.js'
 let filesApprovedRef = false
 // #6 真机 2026-08-31（复验轮）：方案确认布尔镜像（renderer confirm('plan') 同步——approve-files 硬序门）
 let planConfirmedRef = false
+// 2026-11-30 全量审计 P1-5：**主进程自己的任务信任集合**。
+// 原实现里「用户批准过这个文件」只存在于 renderer 的 taskTrustRef；main 只拿到一个无路径含义的
+// approved=true + approvalSource:'auto'，无从复核 → 安全边界的最外层完全依赖最内层。
+// 现在：每次 approvalSource:'user' 的 write/edit 执行（= 用户真的点了卡）由 main 自己记入本集合，
+// 任务边界（新目标确认）清空。auto 来源据此复核成员，与 plannedFilesStore 一起构成 main 可见事实。
+const taskTrustRef = new Set<string>()
+export function resetTaskTrust(): void {
+  taskTrustRef.clear()
+}
+function noteUserApprovedFile(
+  name: string,
+  args: Record<string, unknown>,
+  rootPath?: string,
+): void {
+  if (name !== 'write' && name !== 'edit') return
+  try {
+    taskTrustRef.add(taskTrustKey(resolvePath(args.path, { rootPath }), rootPath))
+  } catch {
+    /* 路径解析失败不记录——auto 来源会因不在集合内被拒（失败关闭） */
+  }
+}
+function taskTrustKey(target: string, rootPath?: string): string {
+  return rootPath
+    ? `${normalizeComparePath(rootPath)}::${normalizeComparePath(target)}`
+    : normalizeComparePath(target)
+}
 export function syncPlanConfirmed(v: boolean): void {
   planConfirmedRef = v
 }

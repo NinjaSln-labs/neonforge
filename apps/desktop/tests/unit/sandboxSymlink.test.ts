@@ -50,10 +50,12 @@ describe('沙箱符号链接（P1-10）', () => {
   })
 
   it('write/edit：即使 approved=true 也拒绝符号链接逃逸', async () => {
+    // 2026-11-30 P1-5：带 user 来源（模拟用户点了授权卡）——本用例断言的是符号链接边界，
+    // 不是自动批准边界；不加来源会被 autoBoundaryViolation 先拦（错误文案不同）。
     const write = await toolRegistry.execute(
       'write',
       { path: 'link.txt', content: 'PWNED' },
-      { rootPath: root, approved: true },
+      { rootPath: root, approved: true, approvalSource: 'user' },
     )
     expect(write.ok).toBe(false)
     expect(write.error).toMatch(/符号链接/)
@@ -62,7 +64,7 @@ describe('沙箱符号链接（P1-10）', () => {
     const writeDir = await toolRegistry.execute(
       'write',
       { path: 'escape/new.txt', content: 'PWNED' },
-      { rootPath: root, approved: true },
+      { rootPath: root, approved: true, approvalSource: 'user' },
     )
     expect(writeDir.ok).toBe(false)
     expect(writeDir.error).toMatch(/符号链接/)
@@ -70,7 +72,7 @@ describe('沙箱符号链接（P1-10）', () => {
     const dangling = await toolRegistry.execute(
       'write',
       { path: 'dangling.txt', content: 'PWNED' },
-      { rootPath: root, approved: true },
+      { rootPath: root, approved: true, approvalSource: 'user' },
     )
     expect(dangling.ok).toBe(false)
     expect(dangling.error).toMatch(/符号链接/)

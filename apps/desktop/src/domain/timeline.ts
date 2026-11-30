@@ -69,6 +69,9 @@ export type TimelineEventType =
   // 2026-11-30 全量审计：符号链接逃逸被 main 写入边界拦下（载荷：path/rootPath/?tool）
   // 原实现只在 tools.ts:282 发出，从未登记 → 写侧拒收，安全审计事实丢失（被拦了但审计链没有记录）。
   | 'security.symlink_escape_blocked'
+  // 2026-11-30 全量审计 P1-5：自动批准（auto/未标注来源）的写入越出主进程可见边界被拦
+  // （载荷：name/path/source/reason）——原实现只信 renderer 布尔，edit 在 main 无任何门控
+  | 'security.auto_approval_boundary_denied'
   // —— Capability/Environment（06 §1.4）——
   | 'capability.checked' // 能力检查（载荷：capabilities/missing）
   | 'capability.ledger_updated' // Ledger 回填（载荷：capabilityId/ok——bash 失败归因降级）
@@ -233,6 +236,12 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'security',
     role: 'system',
     detailKeys: ['path', 'rootPath', 'tool'],
+  },
+  // 2026-11-30 全量审计 P1-5：自动批准越界的审计事实（谁、哪条路径、什么来源、为何被拒）
+  'security.auto_approval_boundary_denied': {
+    domain: 'security',
+    role: 'system',
+    detailKeys: ['name', 'path', 'source', 'reason'],
   },
   'capability.checked': {
     domain: 'capability',

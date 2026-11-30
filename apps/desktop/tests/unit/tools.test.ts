@@ -231,10 +231,12 @@ describe('ToolRegistry 真实执行安全闭环（L3 授权 + 先备份后写 + 
   it('write：授权后写文件 + 写前快照 .nf-bak + 回滚恢复原样', async () => {
     const file = path.join(TMP, 'b.txt')
     writeFileSync(file, 'old-content\n', 'utf-8')
+    // 2026-11-30 P1-5：真实授权卡路径一定带 approvalSource:'user'（useToolApproval）；
+    // 未标注来源现按自动批准处理，会被主进程边界复核拦下。
     const r = await toolRegistry.execute(
       'write',
       { path: file, content: 'new-content\n' },
-      { approved: true },
+      { approved: true, approvalSource: 'user' },
     )
     expect(r.ok).toBe(true)
     expect(readFileSync(file, 'utf-8')).toBe('new-content\n')
@@ -250,7 +252,7 @@ describe('ToolRegistry 真实执行安全闭环（L3 授权 + 先备份后写 + 
     const r = await toolRegistry.execute(
       'edit',
       { path: file, old: 'beta', new: 'BETA' },
-      { approved: true },
+      { approved: true, approvalSource: 'user' },
     )
     expect(r.ok).toBe(true)
     expect(readFileSync(file, 'utf-8')).toBe('alpha\nBETA\n')
