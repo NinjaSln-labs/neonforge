@@ -112,8 +112,10 @@ export function waitForUrl(
 
 // 服务类命令白名单（设计层：不是命令字符串匹配——是「命令选择」；模型不能任意命令起服务）
 const SERVER_COMMAND_WHITELIST: Array<{ test: (c: string) => boolean; label: string }> = [
-  { test: (c) => /^npx vite/.test(c), label: 'npx vite' },
-  { test: (c) => /^vite( |$)/.test(c), label: 'vite' },
+  // 2026-12-01 审计 P2：`npx vite build` 会被 `/^npx vite/` 放进来当服务启动——
+  // 一次性构建命令被 startServer 接管后 waitForUrl 空等 15s 再报启动超时。
+  { test: (c) => /^npx vite(?!\s+(build|test|bench|optimize)\b)/.test(c), label: 'npx vite' },
+  { test: (c) => /^vite( |$)/.test(c) && !VITE_ONE_SHOT_RE.test(c), label: 'vite' },
   {
     test: (c) => /^npm run (dev|start|serve|preview)/.test(c),
     label: 'npm run dev/start/serve/preview',
@@ -145,7 +147,12 @@ export function isServerCommand(cmd: string): boolean {
 // 未被识别为服务命令 → 30s 普通超时杀进程组 → 服务死（用户浏览器无法访问——取证 P1-2）
 const SERVER_CMD_LOOSE_RE =
   /(npm|pnpm|yarn) run (dev|start|serve|preview)|vite( |$)|next dev|react-scripts start|node .*(server|listen)|python[0-9.]* -m http\.server|\bhttp-server( |$)|php -S |ruby -run -e httpd/
+// 2026-12-01 审计 P2：`vite build` / `vite test` 是一次性命令，不是开发服务器。
+// 宽松正则原样匹配 `vite( |$)` 会把它们当服务：bash 超时不杀进程（进程被当成
+// 长驻服务一直挂着）、端口保护被误触发。服务形态只有「裸 vite」或 `vite --…` / `vite preview`。
+const VITE_ONE_SHOT_RE = /\bvite\s+(build|test|bench|optimize)\b/
 export function isServerLikeCommand(cmd: string): boolean {
+  if (VITE_ONE_SHOT_RE.test(cmd)) return false
   return SERVER_CMD_LOOSE_RE.test(cmd)
 }
 
@@ -175,10 +182,26 @@ export function abortInflightStarts(): void {
 }
 
 // 启动开发服务器（rootPath 已有服务 → 直接返回；否则起进程并等地址）
-export async function startServer(
-  rootPath: string,
-  command?: string,
-): Promise<{ ok: true; data: { url: string; port: number } } | { ok: false; error: string }> {
+// 2026-12-01 审计 P2：同一 rootPath 的并发启动被串行化。原实现在「检查 services 表」
+// 与「写入 services 表」之间隔着可能长达 30s 的 `waitForUrl`——两次调用各起一个进程，
+// 后写的覆盖先写的：前者变成无人引用的孤儿进程（端口也和 allocatePort 的登记对不上）。
+// 现在第二个调用复用在途的启动 Promise，得到与第一个调用相同的结果。
+const startingServers = new Map<string, Promise<StartServerResult>>()
+
+export type StartServerResult =
+  { ok: true; data: { url: string; port: number } } | { ok: false; error: string }
+
+export function startServer(rootPath: string, command?: string): Promise<StartServerResult> {
+  const inflight = startingServers.get(rootPath)
+  if (inflight) return inflight
+  const p = doStartServer(rootPath, command).finally(() => {
+    startingServers.delete(rootPath)
+  })
+  startingServers.set(rootPath, p)
+  return p
+}
+
+async function doStartServer(rootPath: string, command?: string): Promise<StartServerResult> {
   const existing = services.get(rootPath)
   if (existing) {
     // 2026-11-30 全量审计 P1-17：**先确认进程还活着**再复用地址。

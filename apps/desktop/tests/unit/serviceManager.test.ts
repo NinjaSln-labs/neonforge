@@ -79,6 +79,23 @@ describe('ServiceManager 服务管理（2026-08-06 设计层升级）', () => {
     expect(isServerLikeCommand('')).toBe(false)
   })
 
+  // 2026-12-01 审计 P2：vite 的一次性子命令不是开发服务器。
+  // 负对照：去掉 VITE_ONE_SHOT_RE → 下列 false 断言红（build 被当服务，bash 超时不杀进程）。
+  it('P2：vite build/test 是一次性命令——不当服务（不套用长驻超时/端口保护）', () => {
+    expect(isServerLikeCommand('vite build')).toBe(false)
+    expect(isServerLikeCommand('npx vite build')).toBe(false)
+    expect(isServerLikeCommand('cd app && vite build --mode production')).toBe(false)
+    expect(isServerLikeCommand('vite test --run')).toBe(false)
+    // 真服务形态仍为 true（不能修死）
+    expect(isServerLikeCommand('vite')).toBe(true)
+    expect(isServerLikeCommand('vite --port 5190')).toBe(true)
+    expect(isServerLikeCommand('vite preview')).toBe(true)
+    expect(isServerLikeCommand('npx vite')).toBe(true)
+    // 严格白名单同样拒绝一次性命令（startServer 不再等 15s 超时）
+    expect(isServerCommand('npx vite build')).toBe(false)
+    expect(isServerCommand('vite build')).toBe(false)
+  })
+
   it('isInstallCommand：安装命令识别（120s 超时类型感知）', () => {
     expect(isInstallCommand('npm install')).toBe(true)
     expect(isInstallCommand('npm i')).toBe(true)

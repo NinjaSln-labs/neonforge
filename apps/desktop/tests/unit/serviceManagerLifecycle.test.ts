@@ -160,4 +160,19 @@ describe('P1-17 ServiceManager 生命周期', () => {
     expect(data.note).toContain('启动中')
     expect(__serviceManagerTestHooks.getEntry('/tmp/nf-p117')).toBeDefined()
   })
+
+  // ── 2026-12-01 审计 P2：并发 start-server 只起一个进程 ──────────────
+  it('同一 rootPath 的并发 startServer 复用同一个在途启动（不各起一个进程）', async () => {
+    const { startServer } = await import('../../src/main/serviceManager')
+    const root = '/tmp/nf-p2-concurrent'
+    // 非服务命令：两条调用都会在 spawn 之前返回错误——但第二次必须是**同一个 Promise**，
+    // 证明它没有走过「检查 services 表 → spawn → 写 services 表」这条独立路径。
+    // 负对照：去掉 startingServers 复用 → p1 !== p2，第二次调用各自执行校验逻辑。
+    const p1 = startServer(root, 'rm -rf /')
+    const p2 = startServer(root, 'rm -rf /')
+    expect(p1).toBe(p2)
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toEqual(r2)
+    expect(r1.ok).toBe(false)
+  })
 })

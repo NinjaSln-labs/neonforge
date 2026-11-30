@@ -41,4 +41,10 @@ describe('resolveSandboxPath——双重嵌套剥离（P1-6）', () => {
     const written = resolveSandboxPath(ROOT, 'style.css')
     expect(registered).toBe(written)
   })
+  it('P2：Windows 盘符/UNC 绝对路径 → 原样（不再被当相对路径拼到 rootPath 后）', () => {
+    // 负对照：去掉 isWindowsAbsolute 分支 → 下面三条都会变成 `${ROOT}/C:\…` 之类的畸形路径
+    expect(resolveSandboxPath(ROOT, 'C:\\proj\\a.js')).toBe('C:\\proj\\a.js')
+    expect(resolveSandboxPath(ROOT, 'D:/proj/a.js')).toBe('D:/proj/a.js')
+    expect(resolveSandboxPath(ROOT, '\\\\server\\share\\a.js')).toBe('\\\\server\\share\\a.js')
+  })
 })
