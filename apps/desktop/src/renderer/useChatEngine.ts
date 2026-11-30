@@ -515,7 +515,13 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         'assistant',
       )
       // ADR-010：无进展对话四级梯度（UAT-Sim A-024/A-025）——T1/T2 计数已在 setPendingState/message_sent 累积
-      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current)
+      // 2026-12-01 全量审计 D-12：**T4 总回合软上限必须接上真实回合数**。
+      // 原实现只传 state（turnCount 恒为 0）→ T4 分支永不触发；长任务链条到
+      // runChat 的 `depth > 40` 保护时**静默停摆**（只把 working 置回「就绪」，用户和模型
+      // 都不知道为什么停）。depth 是本任务链已发生的模型回合数（maybeContinue 每轮 +1），
+      // 正是 T4 要的「数量级」；传进去后第 40 回合由领域层给出 forced-clarify，
+      // 弹强制澄清卡把决定权交给用户，而不是悄悄结束。
+      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current, depth)
       console.log(
         '[adr010] verdict=' +
           dialogueVerdict +
