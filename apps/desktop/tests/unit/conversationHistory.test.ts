@@ -1,7 +1,34 @@
 // P1-05 阶段 4a：buildHistory 纯函数测试（工具轮回填/流式中消息过滤/reasoning_content）。
 import { describe, expect, it } from 'vitest'
 import type { Msg } from '../../src/renderer/ConversationPanel'
-import { buildHistory } from '../../src/renderer/conversationHistory'
+import { buildHistory, hasUnresolvedApproval } from '../../src/renderer/conversationHistory'
+
+// 2026-12-01 全量审计 D-23：压缩会先把消息拍平成 CompactHistoryItem（无 toolCalls），
+// 再把 kept 部分重写成纯文本消息——待授权卡若落在被压缩区间就从 UI 和状态里消失，
+// 对账 effect 随即静默清掉 pending='approval'。压缩前必须先判定「有无未决授权」。
+describe('hasUnresolvedApproval（压缩前置判定——D-23）', () => {
+  const writeCard = (status: 'need-approval' | 'file-approval' | 'done' | 'error'): Msg => ({
+    role: 'assistant',
+    content: '',
+    status: 'done',
+    toolCalls: [{ name: 'write', args: { path: '/test/a.ts' }, status }],
+  })
+
+  it('未决授权卡（need-approval / file-approval）→ true', () => {
+    expect(hasUnresolvedApproval([writeCard('need-approval')])).toBe(true)
+    expect(hasUnresolvedApproval([writeCard('file-approval')])).toBe(true)
+  })
+
+  it('已处理/无工具消息 → false', () => {
+    expect(hasUnresolvedApproval([writeCard('done'), writeCard('error')])).toBe(false)
+    expect(hasUnresolvedApproval([{ role: 'user', content: 'hi', status: 'done' }])).toBe(false)
+    expect(hasUnresolvedApproval([])).toBe(false)
+  })
+
+  it('只要有一条未决就 true（旧消息上的悬挂卡同样算）', () => {
+    expect(hasUnresolvedApproval([writeCard('done'), writeCard('need-approval')])).toBe(true)
+  })
+})
 
 describe('buildHistory（对话历史构建）', () => {
   const messages: Msg[] = [

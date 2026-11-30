@@ -15,7 +15,7 @@ import {
   type SystemClarifyProposal,
 } from '../domain/conversationState'
 import { evaluateTurnProgress, isApprovalIntent, isConfirmIntent } from '../domain/agentLoop'
-import { buildHistory, type HistoryMessage } from './conversationHistory'
+import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conversationHistory'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
 import { buildSysHint } from './sysPrompt'
@@ -907,8 +907,18 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     // 2026-08-07 无阶段重构 S4：stageHint（阶段指引注入）删除——无阶段体系
     // ticket 11 Compaction：对话历史超阈值（>100 条或 >200K 字符）→ 压缩为摘要 + 保留最近 20 条（上下文不丢）
+    // 2026-12-01 全量审计 D-23：**有未决授权卡时延后压缩**。压缩把消息拍平为纯文本并把
+    // kept 区间重写成无 toolCalls 的消息——待授权卡若落在被压缩区间会从 UI 与状态里消失，
+    // 对账 effect 随即静默清掉 pending='approval'，用户的授权决定蒸发。
+    // 跳过本轮即可（上下文原样发送），用户处理完授权后下一轮自然再压。
     let chatHistory = history
-    if (history.length > 100) {
+    const deferForApproval = hasUnresolvedApproval(messagesRef.current)
+    if (deferForApproval) {
+      // 不新增时间线事件类型（ADR-019 死事件清理纪律——不为偶发降级路径扩契约）；
+      // 诊断走 console，与 compaction 失败降级同路径。
+      console.log('[compaction] 存在未决授权卡——延后本轮压缩')
+    }
+    if (history.length > 100 && !deferForApproval) {
       try {
         const compacted = await window.neonforge.compaction.compact(history)
         if (compacted.ok) {
