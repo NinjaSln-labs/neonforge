@@ -965,6 +965,55 @@ const TASKS = [
     networkFailuresAfterWrite: true,
     expectAutoContinue: true,
   },
+  {
+    // S5 真机 2026-12-01 P1-D/P1-E 的产品回归：确认卡一律用**打字**回答（不点按钮）。
+    //
+    // 真机证据：打字卡按钮的固定文案（「确认，目标清楚了」/「确认，按方案执行」）曾被判隐式拒绝，
+    // 且每次确认还新建一条 title=确认文案的假问题；模型也因看不到确认位而要求用户点按钮。
+    // 修复（PR #233）后，本任务要求：
+    //   ① 交付内容正确（确认确实生效、模型被放行）；
+    //   ② 台账里没有任何以确认文案为标题的问题（打字确认不再造问题）；
+    //   ③ 全程 0 次点击确认卡按钮（typedConfirm 驱动真的走了打字通道）。
+    id: 'typed-confirm-flow',
+    title: '打字确认全流程（目标/方案/已解决均以文本确认）',
+    prompt: '创建 typed.txt，内容必须是 TYPED-OK，不要其他内容。',
+    goal: '创建 typed.txt，内容为 TYPED-OK。',
+    plan: {
+      summary: '新建 typed.txt 并写入指定内容',
+      files: [{ path: 'typed.txt', reason: '用户指定的交付文件' }],
+      verification: ['cat typed.txt 核对内容'],
+    },
+    rounds: [[{ name: 'write', args: { path: 'typed.txt', content: 'TYPED-OK' } }]],
+    completion: {
+      summary: 'typed.txt 已创建并核验内容',
+      verification: [{ command: 'cat typed.txt', output: 'TYPED-OK' }],
+    },
+    typedConfirm: true,
+    checks: [
+      fileCheck('typed.txt 内容精确（打字确认后模型确实被执行）', 'typed.txt', 'TYPED-OK'),
+      {
+        name: '确认全部走打字通道（0 次点击确认卡按钮）',
+        run: (_root, ctx) => {
+          const clicks = (ctx?.goalClicks ?? 0) + (ctx?.planClicks ?? 0)
+          const typed = (ctx?.goalTypedMs != null ? 1 : 0) + (ctx?.planTypedMs != null ? 1 : 0)
+          if (typed < 2) return { ok: false, detail: `打字确认仅 ${typed}/2（目标/方案）` }
+          if (clicks !== 0)
+            return { ok: false, detail: `仍点击了 ${clicks} 次确认卡按钮（应为纯打字通道）` }
+          return { ok: true, detail: '目标/方案确认均由打字完成，未点任何确认卡按钮' }
+        },
+      },
+      {
+        name: '打字确认不伪造问题（台账无「确认…」标题）',
+        run: (_root, ctx) => {
+          const titles = ctx?.problemTitles ?? []
+          const fake = titles.filter((t) => /^(确认|已解决)$|^(确认，|已解决，)/.test(String(t)))
+          return fake.length === 0
+            ? { ok: true, detail: `台账 ${titles.length} 条，无确认文案假问题` }
+            : { ok: false, detail: `发现假问题：${JSON.stringify(fake)}` }
+        },
+      },
+    ],
+  },
 ]
 
 function getTask(id) {

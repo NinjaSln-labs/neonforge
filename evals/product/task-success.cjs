@@ -684,6 +684,47 @@ async function nudge(wc, text) {
   )
 }
 
+/**
+ * S5 P1-D 回归（2026-12-01）：以**打字**回答当前确认卡。
+ * 与 nudge 的区别：确认卡出现时输入框在 `.nf-chat__input textarea`（nudge 用的 `.nf-chat__field`
+ * 是另一处无卡行动的占位），且不因「停止按钮仍在」而放弃——卡片已出现时状态栏可能短暂滞后。
+ */
+async function typeConfirm(wc, text) {
+  return wc.executeJavaScript(
+    `(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ta =
+        document.querySelector('.nf-chat__input textarea') ||
+        document.querySelector('.nf-chat__field textarea');
+      if (!ta) return false;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, ${JSON.stringify(text)});
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(50);
+      ta.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+      );
+      await sleep(120);
+      return true;
+    })()`,
+    true,
+  )
+}
+
+/** 等待指定确认按钮从界面消失（打字确认生效的直接证据）；返回是否消失。 */
+async function waitCardGone(wc, selector, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const present = await wc.executeJavaScript(
+      `!!document.querySelector(${JSON.stringify(selector)})`,
+      true,
+    )
+    if (!present) return true
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  return false
+}
+
 async function clickSelector(wc, selector) {
   return wc.executeJavaScript(
     `(() => {
@@ -746,6 +787,11 @@ async function driveToResolution(wc) {
   let clarifyAnswers = 0
   let goalRejectedOnce = false
   let planRejectedOnce = false
+  // S5 2026-12-01 P1-D/P1-E：typedConfirm 任务用**打字**回答确认卡（卡按钮的固定文案），
+  // 走用户最自然的文本确认通道——真机曾因此被判隐式拒绝（seq 29/31、92/94）。
+  // 只消费一次每类卡（打字后卡片消失即视为已确认；若未消失说明仍被判拒绝，由检查项兜底）。
+  let typedGoalDone = false
+  let typedPlanDone = false
   const deadline = t0 + TIMEOUT_MS
   let lastUi = null
   let idleMs = 0
@@ -780,6 +826,22 @@ async function driveToResolution(wc) {
       }
     } else if (ui.goal) {
       if (stages.goalCardMs === null) stages.goalCardMs = at
+      // typedConfirm：用打字代替点卡（文本 = 卡按钮自己的固定文案「确认，目标清楚了」）
+      if (task.typedConfirm && !typedGoalDone && !task.rejection) {
+        const typed = await typeConfirm(wc, '确认，目标清楚了')
+        if (typed) {
+          typedGoalDone = true
+          goalClicked = true
+          stages.goalTypedMs = at
+          // 等卡片因确认而消失再继续——否则下一轮循环仍看到卡，会再点按钮（goalClicks:2）。
+          const gone = await waitCardGone(wc, '[aria-label="确认目标"] .nf-confirmcard__btn--ok')
+          if (!gone) {
+            // 打字没让卡消失 = 确认被判别的路径（P1-D 回归现场）——如实记为失败信号
+            stages.goalTypedNoEffect = true
+          }
+          continue
+        }
+      }
       const selector =
         task.rejection === 'goal' && !goalRejectedOnce
           ? '[aria-label="确认目标"] .nf-confirmcard__btn--no'
@@ -807,6 +869,21 @@ async function driveToResolution(wc) {
       }
     } else if (ui.plan) {
       if (stages.planCardMs === null) stages.planCardMs = at
+      // typedConfirm：用打字代替点卡（文本 = 卡按钮自己的固定文案「确认，按方案执行」）
+      if (task.typedConfirm && !typedPlanDone && !task.rejection) {
+        const typed = await typeConfirm(wc, '确认，按方案执行')
+        if (typed) {
+          typedPlanDone = true
+          planClicked = true
+          stages.planTypedMs = at
+          const gone = await waitCardGone(
+            wc,
+            '[aria-label="确认执行方案"] .nf-confirmcard__btn--ok',
+          )
+          if (!gone) stages.planTypedNoEffect = true
+          continue
+        }
+      }
       const selector =
         task.rejection === 'plan' && !planRejectedOnce
           ? '[aria-label="确认执行方案"] .nf-confirmcard__btn--no'
@@ -856,6 +933,15 @@ async function driveToResolution(wc) {
       }
     } else if (ui.resolution) {
       if (stages.resolutionCardMs === null) stages.resolutionCardMs = at
+      // typedConfirm：已解决卡也用打字「已解决」（sysPrompt ⑮ 引导词；真机 seq 198 已验证）
+      if (task.typedConfirm && !task.rejectResolutionOnce) {
+        const typed = await typeConfirm(wc, '已解决')
+        if (typed) {
+          stages.resolutionTypedMs = at
+          resolutionClicked = true
+          break
+        }
+      }
       // rejectResolutionOnce：首个已解决卡点「还要改」（resolution 拒绝路径）；否则确认。
       const selector =
         task.rejectResolutionOnce && !resolutionRejectedOnce
@@ -1029,6 +1115,8 @@ function collectDelegateAudit() {
     toolFailures: 0,
     serviceErrors: 0,
     autoContinues: 0,
+    // S5 P1-D 回归：台账问题标题（打字确认曾被误记为问题，title=确认文案）
+    problemTitles: [],
   }
   let names = []
   try {
@@ -1052,7 +1140,12 @@ function collectDelegateAudit() {
         continue
       }
       const detail = evt?.detail ?? {}
-      if (evt?.type === 'tool.executing' && detail.approvalSource === 'delegate') {
+      if (
+        (evt?.type === 'problem.created' || evt?.type === 'problem.rerun') &&
+        typeof detail.title === 'string'
+      ) {
+        audit.problemTitles.push(detail.title)
+      } else if (evt?.type === 'tool.executing' && detail.approvalSource === 'delegate') {
         audit.delegateExecutions++
       } else if (
         evt?.type === 'tool.executing' &&
@@ -1171,6 +1264,12 @@ async function run() {
     planRejects: driven?.stages?.planRejects ?? 0,
     approvalRejects: driven?.stages?.approvalRejects ?? 0,
     forcedClicks: driven?.stages?.forcedClicks ?? 0,
+    // S5 P1-D 回归：打字确认通道证据（打字时刻 + 点卡次数——typedConfirm 任务要求纯打字）
+    goalClicks: driven?.stages?.goalClicks ?? 0,
+    planClicks: driven?.stages?.planClicks ?? 0,
+    goalTypedMs: driven?.stages?.goalTypedMs ?? null,
+    planTypedMs: driven?.stages?.planTypedMs ?? null,
+    resolutionTypedMs: driven?.stages?.resolutionTypedMs ?? null,
     secondUi: secondDriven?.ui ?? null,
     secondStages: secondDriven?.stages ?? null,
     // 多回合任务需要知道总共建了几个项目目录
