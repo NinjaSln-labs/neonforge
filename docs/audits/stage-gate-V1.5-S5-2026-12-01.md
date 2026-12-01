@@ -200,3 +200,25 @@ seq 63 `task.goal_confirmed`（`goalConfirmed=true`，seq 73 打点确认）之�
 
 L1 1198/100 文件；L3 132 passed · 3 skipped（一次 errorBoundary 并发 flake，静默复跑通过）；
 三 tsc CLEAN；ESLint 0 error；Prettier clean。
+
+### 9.6 真实模型验证（PR #234，squash `fefa821`）
+
+Mac 上 safeStorage Key 重装丢失（§9.5 遗留），改用 Linux 侧真实网关（`127.0.0.1:3425`）跑产品探针，
+把「打字确认」做成一等驱动方式（`task.typedConfirm` + `typeConfirm()` + `waitCardGone()`）：
+
+| 运行                                             | 结果                                                          |
+| ------------------------------------------------ | ------------------------------------------------------------- |
+| 新任务 `typed-confirm-flow`（mock）              | PASS 3/3（4s）                                                |
+| **负对照：修复前源码 + 新探针**                  | **FAIL**——打字被判拒绝、假问题、181s 卡死、`typed.txt` 未生成 |
+| 修复后源码（mock）                               | PASS 3/3                                                      |
+| **真实模型 `--mode real`（typed-confirm-flow）** | **PASS 3/3（32s）**                                           |
+| 真实模型长程回归（csv / refactor / 双任务隔离）  | 3/3 PASS（86s / 122s / 148s）                                 |
+| 全量 mock 探针 `--repeat 2`                      | **46/46**（原 44 + 新任务 ×2，0 失败）                        |
+
+负对照是本条修复的关键证据：**修复前的源码在新探针下准确复现了真机现场的全部三个症状**
+（确认被判拒绝 / 假问题 / 任务卡死），修复后同一探针 4 秒走完全流程。
+
+三项检查（`typed-confirm-flow`）：
+① 交付内容正确（确认确实生效、模型被放行）；
+② 全程 0 次点击确认卡按钮（纯打字通道）；
+③ 台账无「确认…」标题（不伪造问题）。
