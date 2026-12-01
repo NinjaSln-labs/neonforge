@@ -120,6 +120,7 @@ if (!gotTheLock) {
     // 2026-11-24 审计（Electron 加固）：产品是本地工作台，渲染进程无需打开新窗口/跳站外 URL——
     // 一律拒绝（外链交给系统浏览器由用户判断）；应用内导航只允许开发服务器或打包渲染页。
     win.webContents.setWindowOpenHandler(({ url }) => {
+      // 外链交给系统浏览器；打不开（无默认浏览器/被拦截）不阻断应用——用户仍可复制链接
       if (/^https?:\/\//.test(url)) void shell.openExternal(url).catch(() => {})
       return { action: 'deny' }
     })
@@ -129,6 +130,7 @@ if (!gotTheLock) {
         : /^file:\/\//.test(url)
       if (!allowed) {
         event.preventDefault()
+        // 外链交给系统浏览器；打不开（无默认浏览器/被拦截）不阻断应用——用户仍可复制链接
         if (/^https?:\/\//.test(url)) void shell.openExternal(url).catch(() => {})
       }
     })

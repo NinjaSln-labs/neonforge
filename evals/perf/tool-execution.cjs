@@ -138,6 +138,14 @@ async function run() {
       path.resolve(__dirname, '../../apps/desktop/dist/main/tools.js'),
     ).href
     const mod = await import(toolsUrl)
+    // 2026-12-02：生产启动路径是 registerIpc()（其首行 initPlugins()）→ initTools()。
+    // 本探针原先只调 initTools()，code-rag 扩展从未注册 → search 每次都以
+    // 「未知扩展：code-rag」失败（性能门 23/23 假失败）。补上扩展注册，测的才是生产路径。
+    const pluginsUrl = pathToFileURL(
+      path.resolve(__dirname, '../../apps/desktop/dist/main/pluginSystem.js'),
+    ).href
+    const plugins = await import(pluginsUrl)
+    plugins.initPlugins()
     mod.initTools()
     const registry = mod.toolRegistry
     const opts = {

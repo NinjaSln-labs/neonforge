@@ -1124,7 +1124,9 @@ export function cancelActiveCommand(): { ok: true } | { ok: false; error: string
   killProcessGroupBestEffort(activeProc.proc.pid)
   try {
     activeProc.proc.kill('SIGKILL')
-  } catch {}
+  } catch {
+    /* 进程可能已自行退出（ESRCH）——kill 失败与「已停止」结果等价，无需上报 */
+  }
   activeProc = null
   return { ok: true }
 }

@@ -5,6 +5,8 @@ import { TEST_HOOKS } from './testHooks.js'
 import { configStore } from './configStore.js'
 // V1.5 S1 Task 1.3：协议工具接入模型工具面（schema 单源——domain/protocolTools.ts）
 import { PROTOCOL_TOOL_DEFS } from '../domain/protocolTools.js'
+// 2026-12-02：工具面按扩展可用性过滤（search 属 code-rag 扩展——停用/未注册时不应暴露给模型）
+import { pluginRegistry } from './pluginSystem.js'
 import {
   type ModelTier,
   type ProviderDescriptor,
@@ -528,6 +530,30 @@ export const TOOL_DEFS = [
   })),
 ]
 
+/** 工具名 → 必须可用的扩展（缺省 = 核心工具，不受扩展状态影响）。
+ * 2026-12-02：`search` 的能力由 code-rag 扩展提供（tools.ts 调用前查 canInvoke）。
+ * 原 TOOL_DEFS 静态——扩展被停用/未注册时模型仍看到 search，调用必败并反复重试。
+ * 只在**扩展确实可用**时把它列进工具面；核心工具与协议工具不受影响。 */
+const TOOL_EXTENSION_REQUIREMENTS: Record<string, { extension: string; capability: string }> = {
+  search: { extension: 'code-rag', capability: 'search' },
+}
+
+/**
+ * 构造本次请求的工具面（TOOL_DEFS 按扩展可用性过滤）。
+ * 无扩展要求的工具始终保留；有要求但扩展不可用的剔除——模型不该看到注定失败的工具。
+ */
+export function buildToolDefs(): typeof TOOL_DEFS {
+  return TOOL_DEFS.filter((def) => {
+    const req = TOOL_EXTENSION_REQUIREMENTS[def.function.name]
+    if (!req) return true
+    // 用只读查询（getExtension）而不是 canInvoke——后者会写 extension.invocation_denied 事件，
+    // 工具面构造是高频路径，探测不该产生拒绝噪声。
+    const info = pluginRegistry.getExtension(req.extension)
+    if (!info || !info.active) return false
+    return info.capabilities.some((c) => c.id === req.capability)
+  })
+}
+
 export class DeepSeekGateway {
   private router = new ModelRouter()
   /** provider → 已解析上游档位（validate/首次请求时灌入） */
@@ -794,7 +820,7 @@ export class DeepSeekGateway {
         ...modelParams(opts.providerId, upstream, opts.tools ? 'none' : (opts.level ?? 'basic')),
         messages: opts.messages,
         stream: true,
-        ...(opts.tools ? { tools: TOOL_DEFS, tool_choice: DEEPSEEK_TOOL_CHOICE } : {}),
+        ...(opts.tools ? { tools: buildToolDefs(), tool_choice: DEEPSEEK_TOOL_CHOICE } : {}),
         // BC-12：仅声明支持的接入方请求流式 usage；不支持的接入方不发送，避免 400
         ...(provider.streamUsage ? { stream_options: { include_usage: true } } : {}),
       },
