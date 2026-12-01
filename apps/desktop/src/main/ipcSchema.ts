@@ -1,5 +1,7 @@
 // IPC 运行时契约校验（P1-04 基础设施）：preload/types/main 三方漂移时 fail-fast。
 // 轻量 schema 子集（不引入 zod）——字符串/数字/布尔/对象/数组/枚举/可选字段；未知字段忽略。
+import { isPlainObject } from '../domain/guards.js'
+
 export type IpcSchema =
   | {
       type: 'string'
@@ -22,10 +24,6 @@ export type IpcSchema =
   | { type: 'any' }
 
 export type IpcValidationResult = { ok: true } | { ok: false; error: string }
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function validateAt(value: unknown, schema: IpcSchema, path: string): IpcValidationResult {
   switch (schema.type) {

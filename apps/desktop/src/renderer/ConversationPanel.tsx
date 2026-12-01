@@ -14,6 +14,7 @@ import { cleanContent, stripMarkdown } from './textClean'
 import { fmtToolArgs, fmtToolResult, hasProtoCall } from './conversationFormat'
 import { GoalConfirmCard, PlanConfirmCard, ResolutionConfirmCard } from './DecisionCards'
 import { ConversationComposer } from './ConversationComposer'
+import type { SendFn } from './sendOptions'
 // P1-05 阶段 4b/4c：流式事件与应用层轮次编排（历史构建/错误分类/系统提示词随 hook 内聚）
 import { createApplyChunk } from './useChatStream'
 import { useChatEngine } from './useChatEngine'
@@ -241,16 +242,7 @@ export default function ConversationPanel({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // 2026-08-04 体验修复（用户实测：启动页输入句预填多余）：initialPrompt 进入工作区自动发送——说了就直接开始
   // （区别于 externalRequest「预填+自动发送」复跑语义；initialPrompt 只用于启动页首句）
-  const sendRef = useRef<
-    (opts?: {
-      silent?: boolean
-      text?: string
-      queued?: boolean
-      clarification?: boolean
-      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
-      fromCard?: boolean
-    }) => Promise<void>
-  >(async () => {})
+  const sendRef = useRef<SendFn>(async () => {})
   // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
   const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
   // P1-3-4（2026-11-30）：文本确认 → 卡按钮同源回调（props 只能在 hook 之后读取——ref 迟绑定）

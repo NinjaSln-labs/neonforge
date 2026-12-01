@@ -21,6 +21,7 @@ import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conv
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
 import { buildSysHint } from './sysPrompt'
+import type { SendFn } from './sendOptions'
 import { isSystemNudgeText, systemNudgeKind } from './systemNudge'
 import { classifyChatError, type ChatErrorType } from './errorClassify'
 
@@ -63,16 +64,7 @@ export interface ChatEngineDeps {
   reject: Reject
   rootPath?: string | null
   /** externalRequest / verifyThenResolve / applyChunk 共享的发送入口引用 */
-  sendRef: RefObject<
-    (opts?: {
-      silent?: boolean
-      text?: string
-      queued?: boolean
-      clarification?: boolean
-      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
-      fromCard?: boolean
-    }) => Promise<void>
-  >
+  sendRef: RefObject<SendFn>
   sessionId: string
   /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1）。
    *  可选：运行中切换任务时由面板 ref 提供最新值。 */
