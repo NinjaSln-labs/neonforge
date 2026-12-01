@@ -326,6 +326,10 @@ export default function SettingsPanel({
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelBusy, setModelBusy] = useState(false)
   const [modelMsg, setModelMsg] = useState<string | null>(null)
+  // 2026-12-01：接入端点覆盖（本机网关/自建代理）——输入框草稿 + 已保存值
+  const [baseUrlDraft, setBaseUrlDraft] = useState('')
+  const [baseUrlSaved, setBaseUrlSaved] = useState<string | null>(null)
+  const [baseUrlMsg, setBaseUrlMsg] = useState<string | null>(null)
   // 2026-12-01 审计 P2：busy 用引用计数而不是布尔——loadModels 与 changeModel 共享
   // 同一个 UI 可用性标志，但各自的 finally 都会 setModelBusy(false)。原实现里第一次
   // 请求返回就把按钮解锁（第二次还在途），用户连点会并发切换模型，最终生效的是
@@ -357,6 +361,10 @@ export default function SettingsPanel({
   }
   useEffect(() => {
     void window.neonforge.gateway?.activeModel?.().then((m) => setActiveModel(m ?? null))
+    void window.neonforge.config.getBaseUrl?.().then((u) => {
+      setBaseUrlSaved(u ?? null)
+      setBaseUrlDraft(u ?? '')
+    })
     loadModels()
     // 仅挂载时拉一次（loadModels 是组件内闭包，加入依赖会在每次渲染重跑）
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -641,6 +649,31 @@ export default function SettingsPanel({
             刷新列表
           </button>
         </div>
+        {/* 2026-12-01：接入端点可配置——填本机网关/自建代理（OpenAI 兼容根）；留空用接入方默认 */}
+        <div className="nf-settings__row">
+          <input
+            type="text"
+            className="nf-settings__input"
+            aria-label="接入端点（留空使用默认）"
+            placeholder="接入端点（留空使用默认）——如 http://127.0.0.1:3425/v1"
+            value={baseUrlDraft}
+            onChange={(e) => setBaseUrlDraft(e.target.value)}
+            onBlur={() => {
+              if (baseUrlDraft.trim() === (baseUrlSaved ?? '')) return
+              void window.neonforge.config.setBaseUrl?.(baseUrlDraft.trim() || null).then((r) => {
+                if (r?.ok) {
+                  setBaseUrlSaved(r.url ?? null)
+                  setBaseUrlMsg(r.url ? '已保存端点——刷新列表后生效' : '已恢复默认端点')
+                  loadModels()
+                } else {
+                  setBaseUrlMsg(r?.error ?? '端点保存失败')
+                }
+              })
+            }}
+            disabled={modelBusy}
+          />
+        </div>
+        {baseUrlMsg ? <p className="nf-settings__export-msg">{baseUrlMsg}</p> : null}
         {modelMsg ? <p className="nf-settings__export-msg">{modelMsg}</p> : null}
       </div>
 

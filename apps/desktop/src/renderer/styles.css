@@ -1490,6 +1490,18 @@ models*/model-btn/hint/
   border-radius: var(--nf-radius-sm);
   font-size: 12px;
 }
+/* 2026-12-01：接入端点输入（与 select 同视觉，整行宽度） */
+.nf-settings__input {
+  flex: 1;
+  min-width: 240px;
+  max-width: 100%;
+  padding: 6px 8px;
+  background: var(--nf-bg-panel);
+  color: var(--nf-text);
+  border: 1px solid var(--nf-border);
+  border-radius: var(--nf-radius-sm);
+  font-size: 12px;
+}
 /* 2026-08-04：对话记录导出 */
 .nf-settings__export {
   background: none;

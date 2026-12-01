@@ -393,6 +393,13 @@ export const IPC_SCHEMAS = {
     },
     required: ['modelId'],
   },
+  configBaseUrl: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', maxLength: 500, nullable: true },
+    },
+    required: ['url'],
+  },
   problemsSave: {
     type: 'object',
     properties: {
