@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { findPlanProposalInCurrentTurn } from '../../src/renderer/useChatStream'
 import type { PlanProposal } from '../../src/domain/conversationState'
+import type { ToolCallMsg } from '../../src/renderer/ConversationPanel'
 
 // S5 真机 2026-12-01 P1-A：占位执行确认卡的历史方案复用必须限定在当前任务边界内。
 // 原实现从整个历史回搜 propose_plan——新任务里 write/bash 被方案门拦下时，把**上一任务**的
@@ -13,9 +14,10 @@ const mkPlan = (summary: string): PlanProposal => ({
   verificationPlan: [],
 })
 
-const planCall = (summary: string) => ({
+const planCall = (summary: string): ToolCallMsg => ({
   name: 'propose_plan',
   args: { summary, files: [{ path: 'index.html' }] },
+  status: 'done',
 })
 
 describe('findPlanProposalInCurrentTurn（P1-A——任务边界内的方案复用）', () => {
@@ -35,7 +37,10 @@ describe('findPlanProposalInCurrentTurn（P1-A——任务边界内的方案复�
       // 新任务的用户消息——边界
       { role: 'user' as const, toolCalls: [] },
       // 本任务：模型调 bash 被拦（没有 propose_plan）
-      { role: 'assistant' as const, toolCalls: [{ name: 'bash', args: { command: 'ls' } }] },
+      {
+        role: 'assistant' as const,
+        toolCalls: [{ name: 'bash', args: { command: 'ls' }, status: 'done' } as ToolCallMsg],
+      },
     ]
     const reused = findPlanProposalInCurrentTurn(messages, (args) =>
       String((args as { summary?: string }).summary ?? '').includes('方案')
