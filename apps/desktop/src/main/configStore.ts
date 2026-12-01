@@ -120,6 +120,10 @@ interface NeonForgeConfig {
   providerId?: ProviderId
   /** 手填上游模型 id（无 /models 或列表无 DeepSeek 时） */
   modelId?: string
+  /** 2026-12-01：接入端点覆盖（OpenAI 兼容根，无尾斜杠）。
+   *  设置后替代接入方 descriptor 的 baseURL——用于指向本机网关/自建代理等；
+   *  模型仍按 deepseek 家族过滤。空 = 使用 descriptor 默认端点。 */
+  baseURLOverride?: string
   /** 允许外网检索（web_search / web_fetch） */
   webAccessEnabled?: boolean
   /** 最近一次外网探测是否通过（无覆盖端点时 web_search 依赖） */
@@ -210,6 +214,44 @@ export class ConfigStore {
   getModelId(): string | null {
     const m = this.config.modelId?.trim()
     return m || null
+  }
+
+  /** 接入端点覆盖（无 / 非法则 null——调用方回退 descriptor 默认） */
+  getBaseURLOverride(): string | null {
+    const raw = this.config.baseURLOverride?.trim()
+    if (!raw) return null
+    try {
+      const u = new URL(raw)
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+      return raw.replace(/\/+$/, '')
+    } catch {
+      return null
+    }
+  }
+
+  /** 保存端点覆盖（空串/null = 清除）。非法 URL 不修改配置并返回 null（调用方报错）。 */
+  setBaseURLOverride(url: string | null): string | null {
+    const next: NeonForgeConfig = { ...this.config }
+    const raw = url?.trim() ?? ''
+    if (!raw) {
+      delete next.baseURLOverride
+      this.config = next
+      this.persist()
+      return null
+    }
+    const normalized = raw.replace(/\/+$/, '')
+    // 2026-12-01：非法输入（非 http(s) 绝对地址）不得覆盖已有配置——
+    // 原实现落在 persist 之后，等于「填错一次就把端点清空」。
+    try {
+      const u = new URL(normalized)
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    } catch {
+      return null
+    }
+    next.baseURLOverride = normalized
+    this.config = next
+    this.persist()
+    return this.getBaseURLOverride()
   }
 
   // 返回解密后的 key：环境变量/凭据文件优先；其次 safeStorage 解密；再次明文 fallback。

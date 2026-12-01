@@ -175,6 +175,18 @@ export function registerIpc(): void {
   ipcMain.handle('config:key-status', () => configStore.getApiKeyStatus())
   ipcMain.handle('config:get-provider', () => configStore.getProviderId())
   ipcMain.handle('config:get-model', () => configStore.getModelId())
+  // 2026-12-01：接入端点可配置（本机网关/自建代理）——空 = 用接入方默认端点
+  ipcMain.handle('config:get-base-url', () => configStore.getBaseURLOverride())
+  ipcMain.handle('config:set-base-url', (_e, opts: unknown) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.configBaseUrl)
+    if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+    const { url } = opts as { url: string | null }
+    const saved = configStore.setBaseURLOverride(url)
+    if (url && url.trim() && saved === null) {
+      return { ok: false, error: '端点必须是 http(s) 绝对地址' }
+    }
+    return { ok: true, url: saved }
+  })
   ipcMain.handle(
     'config:set-key',
     (_e, key: string, providerId?: string, modelId?: string | null) => {

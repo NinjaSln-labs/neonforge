@@ -51,6 +51,14 @@ contextBridge.exposeInMainWorld('neonforge', {
     clearKey: () => ipcRenderer.invoke('config:clear-key'),
     listProviders: () => ipcRenderer.invoke('config:list-providers'),
     getModel: () => ipcRenderer.invoke('config:get-model'),
+    // 2026-12-01：接入端点覆盖（本机网关/自建代理）——null = 使用接入方默认端点
+    getBaseUrl: () => ipcRenderer.invoke('config:get-base-url') as Promise<string | null>,
+    setBaseUrl: (url: string | null) =>
+      ipcRenderer.invoke('config:set-base-url', { url }) as Promise<{
+        ok: boolean
+        url?: string | null
+        error?: string
+      }>,
     getWebAccess: () => ipcRenderer.invoke('config:get-web-access'),
     setWebAccess: (patch: {
       enabled?: boolean

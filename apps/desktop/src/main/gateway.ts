@@ -2,10 +2,12 @@
 // 网络侧收敛在 Main Process（A0 §6 裁决 D-M8）；renderer 经 IPC 调用
 
 import { TEST_HOOKS } from './testHooks.js'
+import { configStore } from './configStore.js'
 // V1.5 S1 Task 1.3：协议工具接入模型工具面（schema 单源——domain/protocolTools.ts）
 import { PROTOCOL_TOOL_DEFS } from '../domain/protocolTools.js'
 import {
   type ModelTier,
+  type ProviderDescriptor,
   type ProviderId,
   type ThinkingLevel,
   DEEPSEEK_TOOL_CHOICE,
@@ -28,6 +30,14 @@ import {
 
 export type { ModelTier, ThinkingLevel, ProviderId }
 export type { DeepSeekThinkingParams } from './providers/index.js'
+
+/** 2026-12-01：接入端点可配置——用户设置 baseURLOverride 时替代 descriptor 默认端点
+ *  （指向本机网关/自建代理等）。模型仍按 deepseek 家族过滤，行为不变。 */
+function providerEndpoints(providerId: ProviderId): ProviderDescriptor & { baseURL: string } {
+  const p = getProvider(providerId)
+  const override = configStore.getBaseURLOverride()
+  return override ? { ...p, baseURL: override } : p
+}
 export { toDeepSeekParams, extractReasoningText, REASONING_FIELDS }
 
 // 2026-08-07 T1 根因补强（regex-todo）：网关错误结构化透传——原 streamChat throw 文本
@@ -540,7 +550,7 @@ export class DeepSeekGateway {
      *  UI 于是把用户往「手动填模型 ID」引，而真正该做的是检查网络。 */
     listError?: string
   }> {
-    const { baseURL } = getProvider(providerId)
+    const { baseURL } = providerEndpoints(providerId)
     let ids: string[] = []
     let listed = false
     let listError: string | undefined
@@ -614,7 +624,7 @@ export class DeepSeekGateway {
     const leaf = upstream.includes('/') ? upstream.slice(upstream.lastIndexOf('/') + 1) : upstream
     return {
       providerId,
-      providerLabel: getProvider(providerId).label,
+      providerLabel: providerEndpoints(providerId).label,
       upstream,
       shortName: leaf,
     }
@@ -653,7 +663,7 @@ export class DeepSeekGateway {
           models: available,
         }
       }
-      const { baseURL } = getProvider(providerId)
+      const { baseURL } = providerEndpoints(providerId)
       const selected = resolveSelectedModel(providerId, { modelId, tier: 'flash' }, resolved)
       const res = await postChatCompletions(
         baseURL,
@@ -761,7 +771,7 @@ export class DeepSeekGateway {
       await this.refreshModels(opts.providerId, apiKey, opts.manualModelId)
     }
     const upstream = this.modelForTier(opts.providerId, tier, opts.manualModelId)
-    const provider = getProvider(opts.providerId)
+    const provider = providerEndpoints(opts.providerId)
     const { baseURL } = provider
     console.log(
       '[gateway] stream start provider=' +
@@ -913,7 +923,7 @@ export class DeepSeekGateway {
       if (!this.resolvedModels.has(providerId)) {
         await this.refreshModels(providerId, apiKey, manualModelId)
       }
-      const { baseURL } = getProvider(providerId)
+      const { baseURL } = providerEndpoints(providerId)
       const upstream = this.modelForTier(providerId, 'flash', manualModelId)
       const res = await postChatCompletions(
         baseURL,
@@ -954,7 +964,7 @@ export class DeepSeekGateway {
       if (!this.resolvedModels.has(providerId)) {
         await this.refreshModels(providerId, apiKey, manualModelId)
       }
-      const { baseURL } = getProvider(providerId)
+      const { baseURL } = providerEndpoints(providerId)
       const upstream = this.modelForTier(providerId, 'flash', manualModelId)
       const res = await postChatCompletions(
         baseURL,

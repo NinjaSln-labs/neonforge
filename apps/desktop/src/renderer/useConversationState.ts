@@ -162,7 +162,11 @@ export function useConversationState(opts?: UseConversationStateOpts) {
      * 因 `!resolutionConfirmed` 不渲染 → 无法点、又冻结续聊 → 死锁。
      * 语义：又一次完成声明 = 又一个可确认的解决点（与 goal 确认后允许再提议方案同构）。
      */
-    reopenResolution: () => transition((s) => ({ ...s, resolutionConfirmed: false })),
+    reopenResolution: () =>
+      transition((s) => ({ ...s, resolutionConfirmed: false }), {
+        action: 'system',
+        point: 'resolution',
+      }),
     // 规划幂等标记（clearTrust 任务边界——D2 同步 main 在组件层）
     setFilesApproved: (v: boolean) => transition((s) => ({ ...s, filesApproved: v })),
     // D3（ADR-005）：启动恢复——main plannedFilesStore 权威状态 → 本地镜像（批准事实跨重启）；

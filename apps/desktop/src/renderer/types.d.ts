@@ -25,6 +25,11 @@ export interface NeonForgeBridge {
     setKey: (key: string, providerId?: string, modelId?: string | null) => Promise<void>
     clearKey: () => Promise<void>
     getModel?: () => Promise<string | null>
+    /** 2026-12-01：接入端点覆盖（本机网关/自建代理）——null = 接入方默认端点 */
+    getBaseUrl?: () => Promise<string | null>
+    setBaseUrl?: (
+      url: string | null,
+    ) => Promise<{ ok: boolean; url?: string | null; error?: string }>
     getWebAccess?: () => Promise<{
       enabled: boolean
       probeOk: boolean

@@ -1176,7 +1176,15 @@ export default function ConversationPanel({
                           于是写入在「方案尚未确认」的状态下执行了（绕过 pending 门）。
                           现在：pending 必须是 'none' 或 'approval'（后者=这张卡本身就是当前决策点）。
                           决策点由领域层派生（deriveDecisionPoint），这里只做一致性过滤。 */}
-                      {goalConfirmed &&
+                      {/* S5 真机 2026-12-01 P1-B：**只读工具**（read 等——isSideEffectAction=false）
+                          的授权请求不得被 goalConfirmed 门挡掉。原条件对所有工具统一要求
+                          goalConfirmed——目标尚未确认时模型读根外文件（main 侧 L3 要求逐次授权）
+                          会进入 need-approval，但卡不渲染：状态栏提示「有操作待你批准」，对话区
+                          却无卡可点，模型停等授权，回合永久卡死（真机实测 >3 min）。
+                          只读访问不产生副作用，不受「目标确认」语义保护；副作用工具（write/edit/
+                          bash/外网 GET）仍保持 goalConfirmed 守卫（P1-21：防方案未确认时绕过 pending 门）。 */}
+                      {(goalConfirmed ||
+                        !isSideEffectAction(tc.name, String(tc.args?.command ?? ''))) &&
                         tc.status === 'need-approval' &&
                         (stateRef.current.pending === 'none' ||
                           stateRef.current.pending === 'approval') && (
