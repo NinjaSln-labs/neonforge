@@ -81,3 +81,22 @@ describe('ADR-010/A-024：sysPrompt 硬约束', () => {
     expect(hint.content).toContain('禁止把 read/write/open/edit 等工具调用名填进 verification')
   })
 })
+
+// S5 真机 2026-12-01 P1-E：确认位状态注入——模型此前完全看不到 goalConfirmed/planConfirmed，
+// 真机 seq 63（goalConfirmed=true）后模型仍回「请在确认卡点一下按钮」（seq 75）。
+// 规则⑳ 原文案「用户文本回复永远不构成结构化确认」也与实现矛盾（useChatEngine 的
+// isConfirmIntent 分流会把文本确认当成确认）——两处一并锁死。
+describe('buildSysHint 确认位注入 + ⑳ 与文本确认实现一致（S5 P1-E）', () => {
+  it('confirmHint 注入到系统提示（默认空串不注入——既有调用不受影响）', () => {
+    const withHint = buildSysHint('', '', '', '【确认位】目标已确认、方案未确认。')
+    expect(withHint.content).toContain('【确认位】目标已确认、方案未确认。')
+    const without = buildSysHint('', '', '')
+    expect(without.content).not.toContain('【确认位】')
+  })
+  it('⑳ 不再声称「文本回复永远不构成确认」（与 isConfirmIntent 文本确认通道一致）', () => {
+    const c = buildSysHint('', '', '').content
+    expect(c).not.toContain('用户文本回复永远不构成结构化确认')
+    expect(c).toContain('两条等价通道') // 卡按钮 + 文本确认
+    expect(c).toContain('不要在用户已确认后重复要求点按钮')
+  })
+})
