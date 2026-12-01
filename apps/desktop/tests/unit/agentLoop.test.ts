@@ -397,12 +397,34 @@ describe('isConfirmIntent（确认语义判定——条件式/将来时排除）
     expect(isConfirmIntent('继续')).toBe(true)
     expect(isConfirmIntent('动手吧')).toBe(true)
   })
+  // S5 真机 2026-12-01：sysPrompt ⑮ 引导用户在解决卡待确认时回「已解决」——
+  // 该词自 2026-08-30 P2-4 入表，但一直没有单测锁定（真机验收里也属未验证项）。
+  it('「已解决」/「解决了」→ 确认（S5 打字闭环通道——sysPrompt ⑮ 引导词）', () => {
+    expect(isConfirmIntent('已解决')).toBe(true)
+    expect(isConfirmIntent('解决了')).toBe(true)
+    expect(isConfirmIntent('已解决！')).toBe(true)
+    expect(isConfirmIntent('已解决，谢谢')).toBe(false) // 带附加内容不是纯确认词——走隐式拒绝/新意图
+    expect(isConfirmIntent('还没解决')).toBe(false) // 否定
+  })
   it('含确认子串但带条件/顺序前缀 → 不确认（#6 真机取证：先…再确认执行）', () => {
     expect(isConfirmIntent('先给我文件清单，我看了再确认执行')).toBe(false)
     expect(isConfirmIntent('先看看方案，确认后再动手')).toBe(false)
     expect(isConfirmIntent('等我看完文件清单再确认')).toBe(false)
     expect(isConfirmIntent('我看一下再确认')).toBe(false)
     expect(isConfirmIntent('先确认一下方案')).toBe(false)
+  })
+  // S5 真机 2026-12-01 P1-D：卡片按钮的固定文案（fromCard）不在词表——
+  // 用户照抄/手打同一句话（「确认，按方案执行」）时被判隐式拒绝
+  // （真机 seq 92/94：task.plan_rejected + decision.reject(direction=「确认，按方案执行」)）。
+  // 按钮路径靠 fromCard 跳过分流，但打字路径必须被词表识别——两条通道语义必须一致。
+  it('卡片按钮固定文案 → 打字通道同样确认（P1-D：卡文案 = 最自然的打字确认）', () => {
+    expect(isConfirmIntent('确认，目标清楚了')).toBe(true)
+    expect(isConfirmIntent('确认，按方案执行')).toBe(true)
+    expect(isConfirmIntent('确认，继续')).toBe(true)
+  })
+  it('卡文案 + 附加内容 → 不确认（保持「纯确认词」语义）', () => {
+    expect(isConfirmIntent('确认，目标清楚了，但我还要加个登录页')).toBe(false)
+    expect(isConfirmIntent('确认，按方案执行吧，速度快点')).toBe(false)
   })
   it('否定语义 → 不确认', () => {
     expect(isConfirmIntent('先别确认')).toBe(false)

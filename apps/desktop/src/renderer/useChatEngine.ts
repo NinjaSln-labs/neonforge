@@ -179,6 +179,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   // 这里自动重试一次（每会话一次，防与空响应互相喂养的死循环）。
   const autoRetriedEmptyRef = useRef(false)
   const retryFailedTurnRef = useRef<(() => Promise<void>) | null>(null)
+  // S5 真机 2026-12-01 P1-D：本次打字消息是否已被识别为「确认当前决策点/批准授权卡」——
+  // 确认语义与卡按钮同源，不得再被 onUserMessage 当成新问题记入台账（真机 seq 32/95/201）。
+  const textConfirmRef = useRef(false)
   // 消息写入必须同步维护 messagesRef：finishError/maybeContinue/retry 在 React effect 之前读取 ref，
   // 仅 setMessages 会让 ref 慢一拍 → 失败路径用陈旧列表覆盖刚追加的用户/streaming 消息（计数丢失根因）
   const commitMessages = (next: Msg[]) => {
@@ -446,8 +449,26 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       lastUserMsg && /[一-鿿]/.test(String(lastUserMsg.content ?? ''))
         ? '用中文回复用户（避免英文夹杂；工具名/代码/技术名词可保留原文；**即使工具结果/代码是英文，回复用户也保持中文**——不要中途切换成英文）'
         : '用与用户消息相同的语言回复'
+    // S5 真机 2026-12-01 P1-E：确认位状态注入——模型此前只能在自由文本里猜用户是否已确认
+    // （真机 seq 63 goalConfirmed=true 后仍回「请在确认卡点一下按钮」）。读 stateRef 权威状态
+    // （runChat 已用同一 ref 做 forceTool 判定——同源，无闭包滞后）。
+    const st = stateRef.current
+    const confirmParts: string[] = []
+    confirmParts.push(
+      `当前状态：目标${st.goalConfirmed ? '已确认' : '未确认'}、方案${st.planConfirmed ? '已确认' : '未确认'}、解决${st.resolutionConfirmed ? '已确认' : '未确认'}。`,
+    )
+    let confirmHint = `【确认位】${confirmParts.join('')}`
+    if (st.pending !== 'none') {
+      confirmHint += `当前有一个待用户决策的「${st.pending}」决策点——用户点确认卡按钮或用文本确认（「行/确认/按这个方案/已解决」等）都会让它确认；用户表达确认意图后**不要**再要求其点按钮。`
+    } else if (st.goalConfirmed && !st.planConfirmed) {
+      confirmHint +=
+        '目标已确认但方案未确认——下一步应调用 propose_plan 提交执行方案（不要直接写文件：会被门拦下）。'
+    } else if (st.goalConfirmed && st.planConfirmed && !st.resolutionConfirmed) {
+      confirmHint +=
+        '目标与方案均已确认——可以执行工具；写完请用只读命令自检后调用 report_completion。'
+    }
     // 2026-08-15 Q6：系统提示词外置（sysPrompt.ts——原 4812 字符模板内嵌组件）
-    const sysHint = buildSysHint(envHint, planHint, langRule)
+    const sysHint = buildSysHint(envHint, planHint, langRule, confirmHint)
     try {
       // 2026-08-06 调研驱动根治「只说不做」（官方 issue #1376 + 文档 + 实测三源交叉验证——工具模式 thinking disabled 下 required 可用）：
       // S5（§6 S5 + §3.3——唯一推进判定器）：decideProgressGuarantee 替代 decideTurnPolicy——
@@ -808,6 +829,10 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
             // 原实现只调 confirm() → 打字确认换目标时上一任务的「已记住路径」继续放行。
             // （confirm() 自身已跑领域转换 + onTaskBoundary/onPlanConfirmed——这里补组件层回调）
             // decisionContent 在 confirm 里会被清空——先取快照。
+            // S5 真机 2026-12-01 P1-D：文本确认是「对当前决策点的确认」而不是新任务描述——
+            // 下游 onUserMessage 不得把它当新问题（真机 seq 32/95/201：点/打字确认各造一条
+            // title=「确认…」的假问题）。语义与 fromCard 同源，用 textConfirmRef 传递本次判定。
+            textConfirmRef.current = true
             const dc = stateRef.current.decisionContent
             const effective =
               pendingKind === 'system_clarify'
@@ -836,6 +861,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
           // （真实用户打字「行/批准」——确认卡时代只处理按钮批准遗漏文本批准）
           // 2026-11-24 审计：文本批准与「允许全部」走同一门——只批低危文件操作（写/改）；
           // bash 等高危调用必须逐项点卡（与卡片「高危永远单独确认」一致）。
+          textConfirmRef.current = true
           const lastMsg = messagesRef.current[messagesRef.current.length - 1]
           if (lastMsg?.role === 'assistant' && lastMsg.toolCalls?.length) {
             getApproveAllToolCalls()(lastMsg.toolCalls)
@@ -845,7 +871,11 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       // 13 复跑入口：上报用户输入（真实交付包 rerunPrompt 用）
       // 2026-11-30 P1-2：确认卡按钮的固定文案不是用户新输入——不上报（否则每张卡造一条假问题、
       // 并把 rerunPrompt 覆盖成「确认，目标清楚了」）
-      if (!opts?.fromCard) onUserMessage?.(text)
+      // S5 真机 2026-12-01 P1-D：打字确认（textConfirmRef）与卡按钮同语义——同样不上报；
+      // 判定后即复位，避免影响后续真实输入。
+      const wasTextConfirm = textConfirmRef.current
+      textConfirmRef.current = false
+      if (!opts?.fromCard && !wasTextConfirm) onUserMessage?.(text)
       // 2026-08-04：对话日志（自动记录用户消息——与 assistant done 互补成完整对话）；2026-08-08 会话归属
       tlog('conversation.message_sent', { content: text }, 'user')
       // ADR-010 T2：pending 存在期间的用户文本回复计数（用户在试图用文字确认——A-024 主动检测）
