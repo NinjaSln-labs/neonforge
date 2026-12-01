@@ -186,6 +186,7 @@ function TaskPanel({
         >
           <input
             type="text"
+            aria-label="添加待办任务"
             value={draft}
             placeholder="添加任务（描述你想完成的事）"
             onChange={(e) => setDraft(e.target.value)}
