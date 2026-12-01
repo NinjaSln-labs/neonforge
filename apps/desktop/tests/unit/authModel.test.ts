@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   toolRisk,
-  toolLevel,
   buildAuthHint,
   canMergeApprove,
   canTaskTrust,
@@ -23,11 +22,7 @@ describe('authModel 授权执行模型（ticket 14）', () => {
     expect(toolRisk('find_definition')).toBe('none')
   })
 
-  it('toolLevel：只读=L1，操作=L3（L2 建议为模型文本无工具）', () => {
-    expect(toolLevel('read')).toBe('L1')
-    expect(toolLevel('write')).toBe('L3')
-    expect(toolLevel('bash')).toBe('L3')
-  })
+  // 2026-12-02：toolLevel 的测试随该导出删除（它只被测试调用，生产授权路径用 toolRisk/buildAuthHint）。
 
   // 2026-08-03 v31 B1：授权卡术语人类化——去内部「L3」用「需要授权 · 操作」（非技术用户优先）
   it('buildAuthHint：write/edit 明示「需要授权·写入文件」+ 影响路径 + 备份提示', () => {

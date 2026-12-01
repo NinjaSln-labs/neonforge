@@ -1355,12 +1355,8 @@ export function isConsumedProposal(
 // S5：forceToolInput 已删除（decideTurnPolicy 语义并入 decideProgressGuarantee——§6 S5 唯一推进判定器；
 // 状态空间由 stateRef 直读 + projectFiles 传参，不再经 TurnPolicyInput 中转）
 
-// 进展判定（缝隙 2：有副作用的工具成功执行 = 任务推进）
-export function isProgressing(
-  toolResults: Array<{ name: string; ok: boolean; command?: string }>,
-): boolean {
-  return toolResults.some((r) => r.ok && isSideEffectAction(r.name, r.command))
-}
+// 2026-12-02：isProgressing 已删除——语义内联在 evaluateTurnProgress.sideEffectSucceeded（agentLoop），
+// 原导出只有测试在用，属被取代后遗留的孤儿 API。
 
 // 续聊停止判定（问题 A 2026-08-15：maybeContinue 停止条件与 canExecute **同源**——状态机 pending 非 none 即停）
 // V1.5-S4（2026-11-24 审计批次 9）：移除文本标记兼容壳 pendingCardToShow——决策点只由 deriveDecisionPoint

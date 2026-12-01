@@ -16,10 +16,7 @@ export function toolRisk(name: string): ToolRisk {
   return 'none'
 }
 
-// 工具 → 信任等级（授权模型映射）
-export function toolLevel(name: string): 'L1' | 'L3' {
-  return toolRisk(name) === 'none' ? 'L1' : 'L3'
-}
+// 2026-12-02：toolLevel 已删除——只有测试在调用（授权提示走 buildAuthHint/toolRisk），属无消费方的导出。
 
 // 授权卡文案：等级 + 影响（写哪个文件/执行什么命令）+ 提示（写前已备份可还原）
 // 2026-08-03 v31 B1：去内部术语「L3」；v35：note 人类化（「快照 .nf-bak」→「备份原文件」——技术词隐藏）
