@@ -30,6 +30,37 @@ import { autoApprovalSource } from './authModel'
 import type { TrustMode } from '../domain/trustMode'
 import { fmtToolResult } from './conversationFormat'
 
+/**
+ * S5 真机 2026-12-01 P1-A：占位执行确认卡的**历史方案复用**边界。
+ *
+ * 只允许复用「最后一条用户消息之后」的 propose_plan——上一任务的方案不得冒充本任务的方案
+ * （真机实证：新任务「起服务」被方案门拦下后，弹出了上一任务「改页面标题」的方案卡）。
+ * 边界内找不到 → null（只置空占位卡——既有设计：write 被拦的用户放行通道），不拿历史方案凑数。
+ */
+export function findPlanProposalInCurrentTurn(
+  messages: Array<Pick<Msg, 'role' | 'toolCalls'>>,
+  probe: (args: Record<string, unknown>) => PlanProposal | null,
+): PlanProposal | null {
+  let boundary = -1
+  for (let k = messages.length - 1; k >= 0; k--) {
+    if (messages[k].role === 'user') {
+      boundary = k
+      break
+    }
+  }
+  // 没有用户消息 = 不是任何回合内的提议（例如组件刚挂载/恢复中的残留历史）——不复用
+  if (boundary === -1) return null
+  for (let k = messages.length - 1; k > boundary; k--) {
+    const mm = messages[k]
+    if (mm.role !== 'assistant') continue
+    const call = (mm.toolCalls ?? []).find((c) => c.name === 'propose_plan')
+    if (!call) continue
+    const reused = probe(call.args)
+    if (reused) return reused
+  }
+  return null
+}
+
 type SetPending = ReturnType<typeof useConversationState>['setPending']
 type ApplyTool = ReturnType<typeof useConversationState>['applyTool']
 
@@ -357,24 +388,19 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       // setPendingState）。不再从文本解析 proposals、不再回搜文本【执行方案】——占位卡内容若需要，
       // 只从历史 propose_plan **工具调用 args** 复用（结构化来源，经 decideProtocolToolCall 规范化）。
       if (cardToShow === 'plan' && stateRef.current.pending === 'none') {
-        let reused: PlanProposal | undefined
-        for (let k = messages.length - 1; k >= 0; k--) {
-          const mm = messages[k]
-          if (mm.role !== 'assistant') continue
-          const call = (mm.toolCalls ?? []).find((c) => c.name === 'propose_plan')
-          if (!call) continue
+        // 2026-12-01 S5 真机 P1-A：复用限定在当前任务边界内（见 findPlanProposalInCurrentTurn）。
+        const reused = findPlanProposalInCurrentTurn(messages, (args) => {
           // 仅借规范化能力：以「目标已确认、方案未确认」探针态调用（不落状态）
           const probe = decideProtocolToolCall(
             { ...stateRef.current, goalConfirmed: true, planConfirmed: false },
             'propose_plan',
-            call.args,
+            args,
             new Date().toISOString(),
           )
-          if (probe.action === 'pending' && probe.kind === 'plan') {
-            reused = probe.content.proposal as PlanProposal
-            break
-          }
-        }
+          return probe.action === 'pending' && probe.kind === 'plan'
+            ? (probe.content.proposal as PlanProposal)
+            : null
+        })
         setPendingState('plan', {
           ...(reused ? { proposal: reused } : {}),
           since: new Date().toISOString(),

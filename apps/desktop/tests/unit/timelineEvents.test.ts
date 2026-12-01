@@ -43,6 +43,40 @@ describe('deriveStateEvents（转换 diff → 领域事件）', () => {
     ).toContain('task.resolution_rejected')
   })
 
+  // S5 真机 2026-12-01 D-1：系统重开解决确认位（reopenResolution——第二次完成声明前）
+  // 不是用户拒绝。原实现无 cause，true→false 被误判成 task.resolution_rejected，
+  // 时间线上出现「用户拒绝过解决」的假事实（真机 3 次全为误报）。
+  it('系统重开 resolution（cause=system）不派发 task.resolution_rejected', () => {
+    let s = userConfirmed(initialState(), 'goal')
+    s = userConfirmed(s, 'plan')
+    s = userConfirmed(s, 'resolution')
+    const reopened = { ...s, resolutionConfirmed: false }
+    // 无 cause（纯 diff）：既有误报路径——现状锁定（不改变既有语义）
+    expect(deriveStateEvents(s, reopened).map((e) => e.type)).toContain('task.resolution_rejected')
+    // 系统 cause：不得派发拒绝事件
+    const types = deriveStateEvents(s, reopened, {
+      action: 'system',
+      point: 'resolution',
+    }).map((e) => e.type)
+    expect(types).not.toContain('task.resolution_rejected')
+  })
+
+  // 同 D-1 的对称面：system cause 也不得把 goal/plan 的确认位回落误报成拒绝
+  it('系统 cause 下 goal/plan 确认位回落同样不算拒绝', () => {
+    let s = userConfirmed(initialState(), 'goal')
+    s = userConfirmed(s, 'plan')
+    const resetPlan = { ...s, planConfirmed: false }
+    const p1 = deriveStateEvents(s, resetPlan, { action: 'system', point: 'plan' }).map(
+      (e) => e.type,
+    )
+    expect(p1).not.toContain('task.plan_rejected')
+    const resetGoal = { ...s, goalConfirmed: false }
+    const p2 = deriveStateEvents(s, resetGoal, { action: 'system', point: 'goal' }).map(
+      (e) => e.type,
+    )
+    expect(p2).not.toContain('task.goal_rejected')
+  })
+
   it('pending 置位/清除 → session.pending_set/cleared（含 kind）', () => {
     const s = initialState()
     const pending = setPending(s, 'goal')

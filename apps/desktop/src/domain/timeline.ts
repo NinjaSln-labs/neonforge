@@ -545,7 +545,7 @@ export interface DerivedStateEvent {
 /** 转换原因（应用层在唯一写入口传入——确认/拒绝不能只靠确认位 diff 推断：
  * goal 重确认时 goalConfirmed 已为 true，确认位无「上升」；而任务边界重置会让确认位掉落。 */
 export interface StateTransitionCause {
-  action: 'confirm' | 'reject'
+  action: 'confirm' | 'reject' | 'system'
   point: 'goal' | 'plan' | 'resolution' | 'approval' | 'system_clarify'
 }
 
@@ -569,6 +569,10 @@ export function deriveStateEvents(
   const planJustConfirmed = !prev.planConfirmed && next.planConfirmed
   const resolutionJustConfirmed = !prev.resolutionConfirmed && next.resolutionConfirmed
   const confirmCause = cause?.action === 'confirm' ? cause.point : undefined
+  // S5 真机 2026-12-01 D-1：「系统操作导致的确认位回落」不是用户拒绝。reopenResolution
+  // （第二次完成声明前重新打开解决确认）会把 resolutionConfirmed 置 false——原实现无 cause，
+  // 此处的 true→false 被误判成用户拒绝，时间线上出现「用户拒绝过解决」的假事实。
+  const systemReset = cause?.action === 'system'
   const rejectCause =
     cause?.action === 'reject' && TASK_DECISION_POINTS.has(cause.point)
       ? (cause.point as 'goal' | 'plan' | 'resolution')
@@ -604,7 +608,7 @@ export function deriveStateEvents(
     })
   }
   if (!prev.goalConfirmed && next.goalConfirmed) pushConfirmation('goal')
-  if (prev.goalConfirmed && !next.goalConfirmed && !confirmCause) {
+  if (prev.goalConfirmed && !next.goalConfirmed && !confirmCause && !systemReset) {
     pushRejection('goal')
   }
   if (!prev.planConfirmed && next.planConfirmed) pushConfirmation('plan')
@@ -612,6 +616,7 @@ export function deriveStateEvents(
     prev.planConfirmed &&
     !next.planConfirmed &&
     !confirmCause &&
+    !systemReset &&
     !goalJustConfirmed &&
     !resolutionJustConfirmed
   ) {
@@ -622,6 +627,7 @@ export function deriveStateEvents(
     prev.resolutionConfirmed &&
     !next.resolutionConfirmed &&
     !confirmCause &&
+    !systemReset &&
     !goalJustConfirmed &&
     !planJustConfirmed
   ) {
