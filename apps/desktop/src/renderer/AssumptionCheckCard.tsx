@@ -64,6 +64,7 @@ export function AssumptionCheckCard({
           <input
             className="nf-assumptioncheck__input"
             type="text"
+            aria-label={`假设 ${i + 1} 的补充或修正`}
             placeholder="补充或修正（可选）"
             value={corrections[i] ?? ''}
             disabled={locked}
