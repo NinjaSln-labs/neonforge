@@ -26,7 +26,6 @@ import {
   decideProgressGuarantee,
   derivePlannedFiles,
   plannedComplete,
-  isProgressing,
   isSideEffectAction,
   isLocalhostCommand,
   shouldStopContinuation,
@@ -1116,18 +1115,8 @@ describe('继承锁定——plannedComplete / decideProgressGuarantee（缝隙 3
   })
 })
 
-describe('继承锁定——isProgressing（缝隙 2）', () => {
-  it('有副作用工具成功 = 进展（bash 安装/验证成功不再算停滞）', () => {
-    expect(isProgressing([{ name: 'bash', ok: true, command: 'npm install three' }])).toBe(true)
-    expect(isProgressing([{ name: 'write', ok: true }])).toBe(true)
-  })
-
-  it('只读成功不算进展（防换文件假装进展——坑 81）', () => {
-    expect(isProgressing([{ name: 'read', ok: true }])).toBe(false)
-    expect(isProgressing([{ name: 'bash', ok: true, command: 'ls -la' }])).toBe(false)
-    expect(isProgressing([])).toBe(false)
-  })
-})
+// 2026-12-02：isProgressing 的测试随该导出一并删除——同一语义由
+// agentLoop.test.ts「副作用工具成功 = 进展（sideEffectSucceeded）」覆盖。
 
 // V1.5-S4（2026-11-24 审计批次 9）：文本标记兼容壳 pendingCardToShow 已退役——决策点只由
 // deriveDecisionPoint（结构化提议/动作属性/用户主动请求）派生，停止续聊只看领域 pending 与授权卡信号。
