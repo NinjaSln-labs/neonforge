@@ -13,6 +13,7 @@
 // 注意：JSON 解析失败的重试语义（「JSON 解析失败——重试 1 次后仍失败」）由调用方处理，本模块只做参数级校验。
 
 import { isLikelyPath, splitPathReason } from './planProposalParser.js'
+import { isPlainObject } from './guards.js'
 import type {
   Assumption,
   AssumptionSource,
@@ -235,10 +236,6 @@ export const PROTOCOL_TOOL_NAMES: ReadonlySet<string> = new Set(
 // ============================================================================
 
 export type ProtocolArgsValidationResult = { ok: true } | { ok: false; errors: string[] }
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
 
 /** 校验可选的字符串数组字段（存在时必须为 string[]） */
 function checkStringArray(args: Record<string, unknown>, key: string, errors: string[]): void {

@@ -25,6 +25,7 @@ import { PROTOCOL_TOOL_NAMES, decideProtocolToolCall } from '../domain/protocolT
 import { detectProposed } from '../domain/timeline'
 import type { Assumption } from '../domain/conversationState'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
+import type { SendFn } from './sendOptions'
 import type { useConversationState } from './useConversationState'
 import { autoApprovalSource } from './authModel'
 import type { TrustMode } from '../domain/trustMode'
@@ -87,16 +88,7 @@ export interface ApplyChunkDeps {
   /** ADR-014：模型自报来源不可信——按本会话真实澄清/点选证据降级未命中来源 */
   sanitizeAssumptions: (assumptions: Assumption[]) => Assumption[]
   rootPath?: string | null
-  sendRef: RefObject<
-    (opts?: {
-      silent?: boolean
-      text?: string
-      queued?: boolean
-      clarification?: boolean
-      /** 确认卡按钮的固定文案（不是用户新输入——不建问题/不覆盖 rerunPrompt） */
-      fromCard?: boolean
-    }) => Promise<void>
-  >
+  sendRef: RefObject<SendFn>
   sessionId: string
   setMessages: Dispatch<SetStateAction<Msg[]>>
   setPendingState: SetPending

@@ -1,6 +1,7 @@
 // A1 Task 聚合跨重启快照（GitHub #11 / ADR-013）：ConversationState ↔ 纯 JSON 值。
 // 领域层单源序列化：Set → string[]；恢复时严格校验（损坏快照返回 null，不阻断启动）。
 // 持久化位置由 renderer sessionStore 与消息存档同一记录原子写入（compaction 基准一致）。
+import { isPlainObject as isRecord, isStringArray } from './guards.js'
 import {
   type Assumption,
   type AssumptionSource,
@@ -71,10 +72,6 @@ const ASSUMPTION_SOURCES: readonly AssumptionSource[] = [
   'user_choice',
   'clarification',
 ]
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v) && typeof v === 'object' && !Array.isArray(v)
-const isStringArray = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.every((x) => typeof x === 'string')
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
 /** 当前任务状态 → 可持久化快照（字段全集；不丢失任何 A1 状态）。 */

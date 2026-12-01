@@ -12,9 +12,8 @@ import {
   readSync,
   renameSync,
   rmSync,
-  writeSync,
 } from 'node:fs'
-import { syncDirBestEffort } from './fsDurability.js'
+import { appendLineDurable, syncDirBestEffort, writeAllText } from './fsDurability.js'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -50,18 +49,7 @@ export interface OutboxDrainResult {
   error?: string
 }
 
-/** 尽力 fsync 目录（rename/rm 后确保目录项落盘；Windows 不支持目录 fsync 时忽略）。 */
-
-/** 追加一行并 fsync（崩溃/断电时已入队事件不丢）。 */
-function appendLineDurable(filePath: string, line: string): void {
-  const fd = openSync(filePath, 'a', 0o600)
-  try {
-    writeSync(fd, line)
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
+// 2026-12-01：appendLineDurable 收敛到 fsDurability（统一短写防护——大事件行不再可能半条落盘）
 
 /** 上次崩溃若留下未换行的半行，先补换行，避免下一条事件与该半行黏连后被整体丢弃。
  * 2026-12-01 审计 P2：export 给 timelineLogger 共用（原只有 outbox 自己有这句防御）。 */
@@ -145,7 +133,7 @@ export class TimelineOutbox {
     const tmp = `${this.filePath}.tmp`
     const fd = openSync(tmp, 'w', 0o600)
     try {
-      writeSync(fd, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+      writeAllText(fd, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
       fsyncSync(fd)
     } finally {
       closeSync(fd)

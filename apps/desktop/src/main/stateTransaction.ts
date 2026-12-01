@@ -14,9 +14,8 @@ import {
   rmSync,
   statSync,
   truncateSync,
-  writeSync,
 } from 'node:fs'
-import { syncDirBestEffort } from './fsDurability.js'
+import { appendLineDurable, syncDirBestEffort, writeAllText } from './fsDurability.js'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { OutboxEvent } from './timelineOutbox.js'
@@ -77,17 +76,6 @@ function diskNewerThan(target: string, at: string): boolean {
   }
 }
 
-/** writeSync 可能短写（ENOSPC 等）——循环写满，否则 WAL/状态文件会被静默截断。 */
-function writeAll(fd: number, data: string): void {
-  const buf = Buffer.from(data)
-  let offset = 0
-  while (offset < buf.length) {
-    const written = writeSync(fd, buf, offset, buf.length - offset)
-    if (written <= 0) throw new Error('写入未完成（短写）')
-    offset += written
-  }
-}
-
 /** 上次崩溃若留下未换行的半条事务（未完成提交），截掉该尾部再追加——避免与新记录黏连。 */
 function dropIncompleteTail(filePath: string): void {
   if (!existsSync(filePath)) return
@@ -98,16 +86,6 @@ function dropIncompleteTail(filePath: string): void {
   truncateSync(filePath, lastNewline >= 0 ? lastNewline + 1 : 0)
 }
 
-function appendLineDurable(filePath: string, line: string): void {
-  const fd = openSync(filePath, 'a', 0o600)
-  try {
-    writeAll(fd, line)
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
 /** 原子写单个状态文件（tmp + fsync + rename + 目录同步）。抛错由调用方决定保留/重试。
  * 2026-11-17 审查修复：临时名随机 + O_EXCL——防止预置 symlink 把写重定向到项目外。 */
 export function writeStateFile(filePath: string, content: string): void {
@@ -116,7 +94,7 @@ export function writeStateFile(filePath: string, content: string): void {
   const tmp = `${filePath}.tx-tmp-${randomUUID()}`
   const fd = openSync(tmp, 'wx', 0o600)
   try {
-    writeAll(fd, content)
+    writeAllText(fd, content)
     fsyncSync(fd)
   } finally {
     closeSync(fd)
@@ -200,7 +178,7 @@ export class StateTransactionLog {
     const tmp = `${this.filePath}.tmp-${randomUUID()}`
     const fd = openSync(tmp, 'wx', 0o600)
     try {
-      writeAll(fd, records.map((r) => JSON.stringify(r)).join('\n') + '\n')
+      writeAllText(fd, records.map((r) => JSON.stringify(r)).join('\n') + '\n')
       fsyncSync(fd)
     } finally {
       closeSync(fd)
