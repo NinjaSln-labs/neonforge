@@ -90,12 +90,31 @@ FAIL tools.search.failureCount  23  == 0
 - CI 首跑教训：4 项检查全部 `runner exited 1`、0–23 ms 内失败——`npm ci` 没下载 Electron 二进制
   （35 s 内完成、无下载日志），探针执行 `dist/electron` 立即崩溃。修复：显式 `node node_modules/electron/install.js`，
   并把门禁的 stderr 保留策略从「末 4 行」改为「首行 + 末 3 行」（原来 `Cannot find module` 首行被吃掉）。
+  同时补 `npx playwright install --with-deps chromium`（stream-long 走 Vite + Chromium，runner 无浏览器缓存）。
+
+### 第二轮 CI 运行（修完环境后）
+
+**3/4 通过**——startup / first-token / stream-long 全绿，连渲染器长流在 CI 上也过了
+（tail/head 1.018 / 1.099，远低于 1.5；说明「随消息数劣化」的回归信号在 2 核 runner 上同样可测）。
+唯一失败 `tools.read.p95 = 441.9 ms`（限值 40）。两层根因：
+
+1. **CI 放宽名单靠 `metric.path` 白名单**——`tools.*.p95` 漏标，绝对量指标没被放宽。
+   这种「靠字符串匹配判断语义」的设计新增指标必漏，改为**每条指标显式 `absolute: true`**（白名单删除）。
+2. **20 样本时 p95 实际等于 max**（索引 `floor(0.95×20)=19` 是排序后最后一个）——单个冷启动离群值
+   直接决定 p95，指标失去统计意义。改为 `--iterations 30`（p95 变第 29 名）+ `--warmup 5`。
+
+> 教训：**样本量不足时 p95 退化成 max**——门禁指标必须先确认分位数的索引不是末位，
+> 否则一个冷启动值就能把门禁变成随机红灯。
 
 ## 本轮验证
 
 | 项                 | 结果                                         |
 | ------------------ | -------------------------------------------- |
 | 门禁（本机 Linux） | **PASS 4/4**，连跑 3 次 21.8 / 23.4 / 23.8 s |
+| 门禁（CI Linux）   | 3/4 通过；tools p95 修复后待复跑             |
+| L1                 | 1201 passed（101 文件）                      |
+| L3 interaction     | 133 passed / 3 skipped                       |
+| ESLint             | 0 errors（7 个既有 warning）                 |
 | L1                 | 1201 passed（101 文件）                      |
 | L3 interaction     | 133 passed / 3 skipped                       |
 | ESLint             | 0 errors（7 个既有 warning）                 |
