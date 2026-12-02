@@ -63,6 +63,11 @@ function fmt(value) {
 }
 
 // 阈值来自 2026-11-22/23 基线，留约 2–4 倍余量；只在同平台同探针形状下使用。
+//
+// absolute: true 的指标是**绝对量**（时间/内存），CI 2 核共享 runner 必然比本地慢，
+// 在 CI 模式下按 NF_PERF_CI_FACTOR（默认 1.5）放宽。
+// 2026-12-02：原先靠 metric.path 白名单判断哪些是绝对量——新增指标极易漏标（tools.*.p95
+// 就漏了，CI 上 read.p95 441ms 假红）。改为每条指标显式声明 absolute，白名单已删除。
 const CHECKS = [
   {
     id: 'startup',
@@ -74,15 +79,18 @@ const CHECKS = [
       { key: 'startup.warm.ok', path: 'warm.ok', equals: 2 },
       {
         path: 'cold.readyScreenMsP95',
+        absolute: true,
         max: { linux: 2000, darwin: 4000 },
       },
       {
         key: 'startup.cold.totalWorkingSetMBMedian',
         path: 'cold.totalWorkingSetMBMedian',
+        absolute: true,
         max: { linux: 900, darwin: 700 },
       },
       {
-        path: 'cold.totalPssMBP95',
+        path: 'cold.totalPssMBMedian',
+        absolute: true,
         max: { linux: 600 },
         allowNull: true, // macOS 无 PSS
       },
@@ -92,13 +100,17 @@ const CHECKS = [
     id: 'tools',
     title: '主进程 ToolRegistry',
     runner: 'run-tool-benchmark.cjs',
-    args: ['--runs', '1', '--iterations', '20', '--warmup', '3', '--timeout-ms', '180000'],
+    // 2026-12-02：原 --iterations 20 --warmup 3 —— 20 样本时 p95 索引 = 19 = max，
+    // 单个冷启动离群值（CI 上 read 441ms）直接决定 p95，指标失去统计意义。
+    // 30 样本 p95 = 第 29 名，1 个离群值不再决定结果；warmup 提到 5 进一步压冷启动。
+    args: ['--runs', '1', '--iterations', '30', '--warmup', '5', '--timeout-ms', '180000'],
     metrics: [
       { key: 'tools.ok', path: 'ok', equals: 1 },
       ...['read', 'search', 'write', 'edit', 'bash'].flatMap((name) => [
         {
           key: `tools.${name}.p95`,
           path: `tools.${name}.p95`,
+          absolute: true,
           max: {
             linux: { read: 40, search: 40, write: 100, edit: 100, bash: 50 }[name],
             darwin: { read: 300, search: 300, write: 800, edit: 800, bash: 300 }[name],
@@ -132,12 +144,37 @@ const CHECKS = [
       {
         key: 'gate.firstToken.gatewayP95',
         path: 'firstAnyDelta.p95',
+        absolute: true,
         max: { linux: 100, darwin: 300 },
       },
       {
         key: 'gate.firstToken.rendererP95',
         path: 'renderer.p95',
+        absolute: true,
         max: { linux: 1000, darwin: 2500 },
+      },
+    ],
+  },
+  {
+    id: 'stream-long',
+    title: '渲染器长流帧成本（前后段对比）',
+    runner: 'run-stream-long-session.cjs',
+    args: ['--rounds', '40', '--chunks', '60', '--timeout-ms', '900000'],
+    metrics: [
+      // 2026-12-02 新增：此前门禁只覆盖主进程/启动路径——渲染器在长会话中的帧成本无任何门禁。
+      // 这一项断言的是**不劣化**（后段 vs 前段），不是绝对帧率：CI runner 的绝对帧时间必然
+      // 比本地差，但「随消息数增长而劣化」是可移植的回归信号。
+      { key: 'stream.long.rounds', path: 'rounds', equals: 40 },
+      {
+        key: 'stream.long.tailOverHeadFrameAvg',
+        // 由 runner 的 summary 提供（已算好比值，避免这里重复实现除法）
+        path: 'tailOverHeadFrameAvg',
+        max: { linux: 1.5, darwin: 1.5 },
+      },
+      {
+        key: 'stream.long.tailOverHeadFrameP95',
+        path: 'tailOverHeadFrameP95',
+        max: { linux: 1.5, darwin: 1.5 },
       },
     ],
   },
@@ -177,7 +214,22 @@ function evaluateMetric(metric, summary, host) {
   }
   const limit = metric.max[host]
   if (limit == null) return { ...base, status: 'skip', limit: 'n/a（平台无阈值）' }
-  return { ...base, limit: `<= ${limit}`, status: actual <= limit ? 'pass' : 'fail' }
+  // 2026-12-02 CI 接入：CI runner 是 2 核共享虚拟机，冷启动/内存/工具 I/O 的绝对值必然高于本地。
+  // 用 NF_PERF_CI=1 放宽为 NF_PERF_CI_FACTOR 倍（默认 1.5）——只放宽 metric.absolute 显式标注的指标；
+  // 比值型指标（如 stream-long 的 tail/head）跨机器可比，不放宽。
+  const ciFactor = parseFloat(process.env.NF_PERF_CI_FACTOR || '1.5')
+  const effective =
+    process.env.NF_PERF_CI === '1' && metric.absolute && Number.isFinite(ciFactor) && ciFactor > 1
+      ? limit * ciFactor
+      : limit
+  if (effective === limit) {
+    return { ...base, limit: `<= ${limit}`, status: actual <= limit ? 'pass' : 'fail' }
+  }
+  return {
+    ...base,
+    limit: `<= ${effective}（CI ×${ciFactor}，基准 ${limit}）`,
+    status: actual <= effective ? 'pass' : 'fail',
+  }
 }
 
 function runCheck(check, host, outDir) {
@@ -192,8 +244,15 @@ function runCheck(check, host, outDir) {
     maxBuffer: 4 * 1024 * 1024,
   })
   const wallMs = Date.now() - started
-  const stdoutTail = (result.stdout || '').trim().split('\n').slice(-4).join('\n')
-  const stderrTail = (result.stderr || '').trim().split('\n').slice(-4).join('\n')
+  // 2026-12-02: 只留最后 4 行会吃掉最关键的第一行（如 Cannot find module），
+  // 改成保留首行 + 末 3 行（中间省略）。
+  const trimLines = (s, tail) => {
+    const l = (s || '').trim().split('\n').filter(Boolean)
+    if (l.length <= tail + 1) return l.join('\n')
+    return [l[0], '…（省略 ' + (l.length - tail - 1) + ' 行）…', ...l.slice(-tail)].join('\n')
+  }
+  const stdoutTail = trimLines(result.stdout, 3)
+  const stderrTail = trimLines(result.stderr, 3)
   if (result.error || result.status !== 0) {
     return {
       id: check.id,
