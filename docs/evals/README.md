@@ -39,6 +39,8 @@
 - [2026-11-22 产品级首 token 延迟基线（WSL2+xvfb 与单一 macOS 目标机）](baselines/2026-11-22-product-first-token-baseline.md)
 - [2026-11-22 远端 DeepSeek 首 token 延迟基线](baselines/2026-11-22-remote-provider-first-token-baseline.md)
 - [2026-11-23 长会话内存与事件循环基线（WSL2+xvfb 与单一 macOS 目标机）](baselines/2026-11-23-long-session-memory-baseline.md)
+- [2026-12-02 长会话内存复测（30 分钟，含基线 commit 同条件对照跑）](baselines/2026-12-02-long-session-memory-recheck.md)
+- [2026-12-02 产品级首 token 复测（mock 与真实本机 Magpie）](baselines/2026-12-02-first-token-recheck.md)
 - [2026-11-23 性能回归门（初版，WSL2+xvfb 与单一 macOS 目标机）](perf-regression-gate-2026-11-23.md)
 - [2026-12-02 性能回归门复测（search 假失败根因 + 冷启动持平）](perf-regression-gate-2026-12-02.md)
 - [2026-11-23 产品级任务成功率基线（固定剧本 22 任务：正向写入/编辑 + 顺序违规恢复 + 4 条拒绝路径（目标/方案/授权/已解决返工） + strict/delegated 信任模式 + 允许并记住 + bash 产出对账 + mock-only 证据不足回填/工具失败恢复/根外写入约束/网络瞬态与断网恢复，WSL2+xvfb 与单一 macOS 目标机）](baselines/2026-11-23-product-task-success-baseline.md)
