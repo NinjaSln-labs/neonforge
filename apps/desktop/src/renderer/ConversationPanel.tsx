@@ -646,7 +646,6 @@ export default function ConversationPanel({
     setMessages,
     tlog,
     fmtToolResult,
-    trustPath,
     rootPath,
     trustMode,
     sessionId,

@@ -36,10 +36,44 @@
 
 第一、二次真跑各暴露一个真产品缺陷，均已修复并有测试锁定：
 
-| 症状                               | 根因                                                                                                                                 | 修复                                                                       |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| 601s 无任何反馈，对话停死          | 模型返回 `done` 但无 content 也无 toolCalls；引擎遇 `calls.length===0` 直接 `releaseWorking`，UI 又因 `status='done'` 不渲染重试按钮 | 空响应置 `status='error'` + `maybeContinue` 自动重试一次（按用户回合配额） |
-| 目标未确认却弹方案卡，任务随后卡死 | write 被 gate 拦 → 翻译成 `userRequested='plan'` → `deriveDecisionPoint` 规则 5 兜底没查 `goalConfirmed`                             | 兜底在 `goalConfirmed` 前一律返回 `'none'`                                 |
+| 症状                                                          | 根因                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 修复                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 601s 无任何反馈，对话停死                                     | 模型返回 `done` 但无 content 也无 toolCalls；引擎遇 `calls.length===0` 直接 `releaseWorking`，UI 又因 `status='done'` 不渲染重试按钮                                                                                                                                                                                                                                                                                                                       | 空响应置 `status='error'` + `maybeContinue` 自动重试一次（按用户回合配额）                                                                                                                                                                                                                                                                                                                                                                             |
+| 目标未确认却弹方案卡，任务随后卡死                            | write 被 gate 拦 → 翻译成 `userRequested='plan'` → `deriveDecisionPoint` 规则 5 兜底没查 `goalConfirmed`                                                                                                                                                                                                                                                                                                                                                   | 兜底在 `goalConfirmed` 前一律返回 `'none'`                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 601s 停摆（`long-second-task-isolation`，2026-12-02 实测）    | **有文本但零工具调用**：产品刚催过模型（`execution.force_input`，强制模式）→ 模型回一句说明性的话（真机原文「Node 运行时可用（v24.18.0）…」，要写的 hello.js 一个字没写）→ `maybeContinue` 只区分「空响应」与「正常说完」，把这种「被催了却空谈」也当成回合结束直接释放。**另查明：`maybeContinue` 的 `releaseWorking` 路径绕过了 `useChatStream` 的 StuckDetector done 分支——真机 26 条 `assistant_done` 里 `stuck.escalated = 0`，既有停滞机制从未介入** | **补催曾被实现并真机验证 3/3 PASS，随后整体撤销**（理由见下「2026-12-03 补催撤销」）。当前状态：该缺陷**未修复**，既有 StuckDetector 在此路径不可达                                                                                                                                                                                                                                                                                                    |
+| 补催实现期间的两次真缺陷（已随撤销一并移除）                  | ① 判定把 `status:'streaming'` 的占位空消息当成「只回话不动手」（真机 5 连误报，content 恒空、assistant_start 后 40–200 ms）；② 补催的 silent send 走 `stopGeneration('silent')` 打断自己的在途流                                                                                                                                                                                                                                                           | 曾修：非 streaming + content 非空守卫、补催前 `releaseWorking()`、配额只在用户回合复位、`armed` 位。**均随补催整体撤销**（代码与 `forcedSpeechNudge.interaction.ts` 已删）                                                                                                                                                                                                                                                                             |
+| 940s 停摆（`long-second-task-isolation` 第 2 轮，2026-12-03） | 模型把 `world.js` 写到了**项目根** `NeonForge/`（不在当前任务目录），而批准清单里同一文件登记的是**任务目录内的绝对路径** → `diff:planned-not-produced` 连拒 3 次 → 已解决卡不可达。领域层已复现：相对形态靠末段匹配能覆盖，绝对形态恒 miss                                                                                                                                                                                                                | **已修复**（2026-12-03）：清单统一登记**根相对形态**——① `derivePlannedFiles` 把方案路径经 `resolveSandboxPath` + `isPathInsideRoot` 归一为相对路径（根外仍 fail-closed 跳过）；② `useToolApproval` 的 approve-files 批准改传 `f.path`（相对），不再 `trustPath` 绝对化（授权信任 `taskTrust` 仍用绝对形态，语义不同）。回归测试 `conversationState.test.ts`「2026-12-03 计划清单形态回归」锁住「两种输入形态 → 单一相对项」；负对照：撤归一 → 该测试红 |
+
+**2026-12-03 测试可信度更正（重要）**：
+
+- 此前 `--repeat 3` 的一轮 FAIL（940 s）+ 两轮 PASS **全部跑在 18:45 的旧构建上**——我 00:26 写进源码的补催修复根本没进二进制（`dist/` 未重建）。**两次 PASS 不能证明任何修复**。
+- 重建后 `--repeat 3` **3/3 PASS（83 s / 121 s / 130 s）**，时间线里 `forced_speech_nudge` 真实触发（每轮 1–2 次，content 为模型真话）。
+- **教训：真机跑之前先核对 `dist/` mtime 与源码 mtime**。长程探针不 rebuild，旧二进制跑出的结论会以「看起来很绿」的形式骗过所有人。
+
+**2026-12-03 补催撤销（重要裁定）**：
+
+- 补催的真机 3/3 PASS 成立，但它与既有 StuckDetector 在「只说不做」上职责重叠：`forcedSpeechNudge.interaction.ts` 的守卫与配额测试全绿，而 `S7-3b`（stuck 时序）被我引入的补催挤出既有轨道——补催每多跑一轮就消耗一次无进展计数，escalate / needs-human 的转人工兜底随之不可达。`S7-3b` 红是**真实语义冲突**，不是测试过时。
+- 尝试过的三条耦合方案（补催时重置 `consecutiveNoProgress`、`escalations>0` 才让位、整轮跳过计数）**都只把问题挪到下一个用例**，没有一条能让两套机制共存。
+- **裁定：撤销补催，保留路径修复。** 产品只保留一套「停滞干预」语义（StuckDetector）。601s 缺陷的残留问题（`maybeContinue` 路径绕过 stuck）**如实记录为未修复**，正确方向是把该路径接回 `detectStuck`，而不是另起并行机制。
+
+**2026-12-03 路径修复真机验证（新二进制）**：
+
+- 单跑：**PASS 105 s / 4/4**，时间线出现 `decision.resolved point=resolution action=confirm`（已解决卡成功弹出并确认——940 s 停摆的直接反证）。
+- 该轮 `completion.evidence_missing` 的 `missing` 为 `[]`，`diff:planned-not-produced` 未再出现。
+- 说明：本轮由 Magpie 本机端点（`127.0.0.1:3425`）驱动真模型，`human=false real-model-product-flow`。
+
+**2026-12-03 L3 盲区（如实记录，不留假测试）**：
+
+- `conversation.stream_cancelled` 的 `reason` 字段（silent vs user-stop）：mock 的 `streamChat` 原恒返回 `ok:true`，该分支在 L3 从未被执行；我补了 mock 的取消语义后仍**无法在 L3 稳定制造「silent 打断 → cancelled」**（补催已不再走 silent-stop，而协议对账路径需要真实证据门，mock 的 `completion.verify` 返回 null）。该测试已删除，**此字段当前只有真机时间线可验**。
+- **可确定复现的误报形态**：`forcedSpeechNudge.interaction.ts` 用「挂起的空流」确定性复现了真机 5 连误报（撤守卫 → 2 次空 content 补催）。
+
+**2026-12-02 诊断补充**：长程任务的三个「疑似缺陷」被实测证伪，如实记录以免后人重走：
+
+1. **连续读多文件不会误判停滞**——4 个任务全部 `stuck.escalated = 0`（`noProgressThreshold=2` 在真实长任务上不是问题）。
+2. **工具没有重复执行**——`tool.executing` 出现两次是「授权门拦下（approved=false）→ 弹卡 → 批准后真正执行（approved=true）」两阶段，各一条事件，不是执行两遍。
+3. **没有无限催跑**——`goal-exec-until-achieved` 0 次触发；9 次决策里 8 次是 `auto`。
+
+**观测缺口（已补）**：`escalate` 是**静默续聊**（`sendRef({silent:true})`）——UI 上不留任何痕迹，原探针的 `stages.nudges` 也统计不到。真相只在时间线事件里。现在 `task-success` 行带 `stuckEscalated` / `stuckNeedsHuman` 两个计数（从 `stuck.escalated` / `stuck.needs_human` 事件读），新增任务不要再假设「UI 看不见 = 没发生」。
 
 衡量指标里值得看的：`stages.nudges`（探针被迫推「先确认目标」的次数——修复后从 1 降到 0）、`lastUi.toolCallsSeen`（模型实际做了多少轮）、`actualMs`。
 
