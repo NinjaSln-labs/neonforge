@@ -19,7 +19,6 @@ export interface UseToolApprovalDeps {
     role?: 'user' | 'assistant' | 'system' | 'tool',
   ) => void
   fmtToolResult: (r: { ok: boolean; data?: unknown }) => string
-  trustPath: (p: unknown) => string
   rootPath?: string | null
   /** 2026-11-30 全量审计 P1-6：strict 档普通批准不绑定文件（逐次授权语义） */
   trustMode?: 'strict' | 'standard' | 'delegated'
@@ -61,7 +60,6 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
     setMessages,
     tlog,
     fmtToolResult,
-    trustPath,
     rootPath,
     trustMode,
     sessionId,
@@ -289,9 +287,13 @@ export function useToolApproval(deps: UseToolApprovalDeps) {
     tlog('card.resolved', { card: 'file-approval', action: 'approve' }, 'system')
     const files = (tc.args.files ?? []) as Array<{ path: string }>
     files.forEach((f) => addTrust({ path: f.path }))
-    grantPlan(files.map((f) => trustPath(f.path)))
+    // 2026-12-03（940s 停摆根因）：清单登记用**相对形态**（模型给的 f.path），不用 trustPath 的
+    // 绝对形态。两者混存会让同一文件有两种形态，而绝对形态一旦与真实产物目录不一致
+    // （模型把 world.js 写到项目根而非任务目录），verifyCompletion 的 diff 覆盖判定恒 miss →
+    // resolved 卡不可达。授权信任（taskTrust）仍用绝对形态——那是 write 门控用的，语义不同。
+    grantPlan(files.map((f) => f.path))
     // D3（ADR-005）：PlannedFiles 权威在 main——批准清单同步落盘（取代 tools.filesApproved）
-    void window.neonforge.plannedFiles?.add(files.map((f) => trustPath(f.path)))
+    void window.neonforge.plannedFiles?.add(files.map((f) => f.path))
     // 2026-11-17 审查修复：file-approval 也是授权结果——必须通知队列恢复（原只在 approveToolCall/reject 回调）
     onApprovalResolved?.('approved')
     patchToolCall(

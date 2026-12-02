@@ -1255,20 +1255,40 @@ export function derivePlannedFiles(
   proposal: PlanProposal,
   rootPath?: string | null,
 ): Set<string> {
+  // 2026-12-03（940s 停摆根因）：清单只登记**项目根相对形态**。原实现直接存 proposal 里的原样
+  // 路径（通常是 'world.js'），而 approve-files 批准时经 trustPath 绝对化成
+  // '/…/任务目录/world.js' 再追加——同一文件两种形态并存。模型若把产物写到项目根
+  // （'…/NeonForge/world.js'），绝对形态那一项永远 matchesPlannedPath 不上 →
+  // verifyCompletion 恒报 diff:planned-not-produced → 已解决卡不可达（真机 940 s 停摆）。
+  // 相对形态靠末段匹配天然覆盖根内任意位置，是唯一能跨「写到根 / 写到任务目录」的形态。
   const planned = new Set(s.plannedFiles)
+  const toLogical = (raw: string): string => {
+    const p = raw.trim()
+    if (!rootPath) return p
+    const abs = resolveSandboxPath(rootPath, p)
+    if (!isPathInsideRoot(abs, rootPath)) return ''
+    const normAbs = normalizeComparePath(abs)
+    const normRoot = normalizeComparePath(rootPath)
+    // 边界：src 就是项目根本身（无文件部分）→ 不是「一个文件」的合法计划项，跳过。
+    // 用 slice(normRoot.length) 取余下部分（前面已保证 isPathInsideRoot，长度差恒 >= 0），
+    // 再剥分隔符；若为空说明指向目录根，返回 ''。
+    const inside = normAbs.slice(normRoot.length).replace(/^\/+/, '')
+    return inside
+  }
   for (const f of proposal.files ?? []) {
     if (!f || typeof f.path !== 'string' || !f.path.trim()) continue
     const p = f.path.trim()
     if (rootPath) {
-      const abs = resolveSandboxPath(rootPath, p)
-      if (!isPathInsideRoot(abs, rootPath)) continue
+      const logical = toLogical(p)
+      if (!logical) continue // 根外 → 不并入（原有安全语义不变）
+      planned.add(logical)
     } else {
       const norm = normalizeComparePath(p)
       const absolute = norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)
       const escapesUp = norm === '..' || norm.startsWith('../')
       if (absolute || escapesUp) continue
+      planned.add(p)
     }
-    planned.add(p)
   }
   return planned
 }

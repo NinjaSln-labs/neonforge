@@ -589,8 +589,8 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
       since: 't',
     })
     const next2 = userDecided(s2, 'plan', { confirm: true }, '/test')
-    expect(next2.plannedFiles.has('/test/a.js')).toBe(true)
-    expect(next2.plannedFiles.has('/test/b.js')).toBe(true)
+    expect(next2.plannedFiles.has('/test/a.js')).toBe(true) // approvalGranted 既有项保留
+    expect(next2.plannedFiles.has('b.js')).toBe(true)
   })
 
   it('plan 确认时 plannedFiles 由 decisionContent.proposal 派生（不变量 6 承载——确认方案 → 派生清单）', () => {
@@ -602,8 +602,10 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
       since: 't1',
     })
     const next = userDecided(s, 'plan', { confirm: true }, '/test')
-    expect(next.plannedFiles.has('/test/a.js')).toBe(true)
-    expect(next.plannedFiles.has('/test/b.js')).toBe(true)
+    // 2026-12-03：清单只登记**根相对形态**（'a.js'）——绝对形态会让同一文件出现两种登记，
+    // 产物落在根内其它位置时覆盖判定恒 miss（真机 940 s 停摆）。见 derivePlannedFiles 注释。
+    expect(next.plannedFiles.has('a.js')).toBe(true)
+    expect(next.plannedFiles.has('b.js')).toBe(true)
     expect(next.plannedFiles.size).toBe(2)
   })
 
@@ -622,7 +624,7 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
       ]),
       '/test',
     )
-    expect(files.has('/test/a.js')).toBe(true)
+    expect(files.has('a.js')).toBe(true)
     expect(files.size).toBe(1) // 去重 + 空白过滤
     // 追加语义：已有清单 ∪ 新方案（不覆盖）
     const merged = derivePlannedFiles(
@@ -630,8 +632,8 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
       plan([{ path: '/test/a.js', reason: 'x' }]),
       '/test',
     )
-    expect(merged.has('/test/a.js')).toBe(true)
-    expect(merged.has('/test/b.js')).toBe(true)
+    expect(merged.has('a.js')).toBe(true)
+    expect(merged.has('/test/b.js')).toBe(true) // approvalGranted 的既有清单原样保留
     expect(merged.size).toBe(2)
   })
 
@@ -654,7 +656,7 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
       since: 't1',
     })
     const next = userDecided(s, 'plan', { confirm: true }, '/test')
-    expect(next.plannedFiles.has('/test/a.js')).toBe(true)
+    expect(next.plannedFiles.has('a.js')).toBe(true)
     expect(next.plannedFiles.size).toBe(1) // 根外两条都被过滤
     // 2026-11-24 审计终局：未传 rootPath 也不再全量并入——绝对/向上逃逸路径 fail-closed 跳过
     // （绝对路径在无根时无法判定是否根内，`/test/a.js` 也属于「无法判定」）
@@ -1768,5 +1770,40 @@ describe('安全修正——危险参数形态判为 hazardous', () => {
     expect(classifyReadonly('bash', 'git log --oneline -5')).toBe('readonly')
     expect(classifyReadonly('bash', 'git diff --stat')).toBe('readonly')
     expect(classifyReadonly('bash', 'git show HEAD')).toBe('readonly')
+  })
+})
+
+// 2026-12-03（真机 940 s 停摆回归）：模型把产物写到项目根、而批准清单里同一文件登记的是
+// 任务目录内的绝对路径 → diff:planned-not-produced 恒 miss → 已解决卡不可达。
+describe('2026-12-03 计划清单形态回归（产物写到根 vs 任务目录）', () => {
+  it('带 rootPath 派生 → 相对形态单一登记（不再混入绝对形态）', () => {
+    const files = derivePlannedFiles(
+      initialState(),
+      plan([
+        { path: 'world.js', reason: 'x' },
+        { path: '/test/task/world.js', reason: '同一文件的绝对形态' },
+      ]),
+      '/test/task',
+    )
+    // 两种输入形态都归一到 'world.js'——去重后只剩一项
+    expect([...files]).toEqual(['world.js'])
+  })
+
+  it('边界：方案路径就是项目根本身 → 不是合法文件项，跳过（不产生空串初项）', () => {
+    const files = derivePlannedFiles(
+      initialState(),
+      plan([{ path: '/test/task', reason: '根目录本身' }]),
+      '/test/task',
+    )
+    expect([...files]).toEqual([])
+  })
+
+  it('边界：子目录相对路径 → 保留子目录前缀（不被误截）', () => {
+    const files = derivePlannedFiles(
+      initialState(),
+      plan([{ path: '/test/task/sub/x.js', reason: '嵌套文件' }]),
+      '/test/task',
+    )
+    expect([...files]).toEqual(['sub/x.js'])
   })
 })

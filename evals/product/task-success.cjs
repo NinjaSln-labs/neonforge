@@ -1117,6 +1117,11 @@ function collectDelegateAudit() {
     autoContinues: 0,
     // S5 P1-D 回归：台账问题标题（打字确认曾被误记为问题，title=确认文案）
     problemTitles: [],
+    // 2026-12-02 长程观测缺口：escalate 是「静默续聊」（sendRef silent:true），UI 上不留痕迹，
+    // 只有 needs-human 会显示状态栏提示。因此 stages.nudges=0 **不代表没发生 escalate**——
+    // 只能从时间线事件读真相。这两个计数用于量长任务里模型被多轮打断的频率。
+    stuckEscalated: 0,
+    stuckNeedsHuman: 0,
   }
   let names = []
   try {
@@ -1157,6 +1162,11 @@ function collectDelegateAudit() {
         audit.autoFileExecutions++
       } else if (evt?.type === 'security.trust_delegation_denied') {
         audit.delegateDenials++
+      } else if (evt?.type === 'stuck.escalated') {
+        // 2026-12-02 长程观测：静默 escalate 的唯一可见证据（UI 无痕迹）。
+        audit.stuckEscalated++
+      } else if (evt?.type === 'stuck.needs_human') {
+        audit.stuckNeedsHuman++
       } else if (evt?.type === 'completion.evidence_missing') {
         audit.evidenceMissing++
       } else if (evt?.type === 'tool.failed' && detail.needApproval === true) {
@@ -1299,6 +1309,10 @@ async function run() {
     actualMs: msSinceStart(),
     stages: driven?.stages ?? (driveError && driveError.stages) ?? null,
     approvals: driven?.stages?.approvalClicks ?? 0,
+    // 2026-12-02 长程观测：静默 escalate 在 UI 里没有痕迹，只有时间线有——
+    // 不把这两个计数带出来，评测就看不到模型被多轮打断的频率。
+    stuckEscalated: audit.stuckEscalated,
+    stuckNeedsHuman: audit.stuckNeedsHuman,
     checks,
     projectDir,
     lastUi: driven?.ui ?? (driveError && driveError.ui) ?? null,
