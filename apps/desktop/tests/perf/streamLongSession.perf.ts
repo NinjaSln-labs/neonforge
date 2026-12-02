@@ -44,15 +44,29 @@ test('长会话中每块流式更新的帧成本（mock，非人类）', async (
     )
     await page.evaluate(
       ({ cs }) => {
-        const g = window as unknown as { __emit?: (c: unknown) => void; __perfFrames?: number[] }
+        const g = window as unknown as {
+          __emit?: (c: unknown) => void
+          __perfFrames?: number[]
+          __perfStop?: () => void
+        }
         if (!g.__emit) throw new Error('emit missing')
+        // 2026-12-02 修探针自身的缺陷：原写法只判 `if (g.__perfFrames)` 就自我递归，
+        // 这个条件永远为真——每轮遗留一个永不停止的 rAF 循环，40 轮后几十个循环同时跑。
+        // 会污染采样（同一帧被重复 push 多次）。改为显式 stop：下一轮开始前先停掉上一轮。
+        // 注意：不声称它是某次 160 s 慢运行的根因——那次实测证伪，是并发的遗留 vite 抢 CPU。
+        g.__perfStop?.()
         g.__perfFrames = []
+        let stopped = false
+        g.__perfStop = () => {
+          stopped = true
+        }
         let last = performance.now()
         const tick = () => {
+          if (stopped) return
           const now = performance.now()
           if (g.__perfFrames) g.__perfFrames.push(now - last)
           last = now
-          if (g.__perfFrames) requestAnimationFrame(tick)
+          requestAnimationFrame(tick)
         }
         requestAnimationFrame(tick)
         for (const c of cs) g.__emit(c)
