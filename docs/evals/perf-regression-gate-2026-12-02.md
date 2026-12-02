@@ -106,19 +106,30 @@ FAIL tools.search.failureCount  23  == 0
 > 教训：**样本量不足时 p95 退化成 max**——门禁指标必须先确认分位数的索引不是末位，
 > 否则一个冷启动值就能把门禁变成随机红灯。
 
+### 第三轮 CI 运行（修完 p95 后）：**4/4 全部通过**
+
+`perf-gate: completed success`。CI 实测数据：
+
+| 检查        | 耗时   | 关键指标                                                        |
+| ----------- | ------ | --------------------------------------------------------------- |
+| startup     | 7.0 s  | working set 628.7 MB（限 1350）、PSS 301.6 MB（限 900）         |
+| tools       | 2.0 s  | `read.p95` **4.57 ms**（限 60）——修前 441.9，证实是冷启动离群值 |
+| first-token | 3.5 s  | gateway p95 8.51 ms（限 150）、renderer p95 102.6 ms（限 1500） |
+| stream-long | 12.3 s | tail/head **1.011 / 1.118**（限 1.5）                           |
+
+`tools.bash.p95` 62.3 ms（限 75）是 CI 上最贴近阈值的项——2 核 runner 上 bash 进程启动成本高，
+后续观察是否需要在 CI 模式给 bash 单独的放宽系数。
+
 ## 本轮验证
 
-| 项                 | 结果                                         |
-| ------------------ | -------------------------------------------- |
-| 门禁（本机 Linux） | **PASS 4/4**，连跑 3 次 21.8 / 23.4 / 23.8 s |
-| 门禁（CI Linux）   | 3/4 通过；tools p95 修复后待复跑             |
-| L1                 | 1201 passed（101 文件）                      |
-| L3 interaction     | 133 passed / 3 skipped                       |
-| ESLint             | 0 errors（7 个既有 warning）                 |
-| L1                 | 1201 passed（101 文件）                      |
-| L3 interaction     | 133 passed / 3 skipped                       |
-| ESLint             | 0 errors（7 个既有 warning）                 |
-| Prettier           | 全部合规                                     |
-| 三份 tsconfig      | 默认 / main / tests 全部干净                 |
+| 项                 | 结果                                               |
+| ------------------ | -------------------------------------------------- |
+| 门禁（本机 Linux） | **PASS 4/4**，连跑 3 次 21.8 / 23.4 / 23.8 s       |
+| 门禁（CI Linux）   | **PASS 4/4**（run 46876172601，perf-gate success） |
+| L1                 | 1201 passed（101 文件）                            |
+| L3 interaction     | 133 passed / 3 skipped                             |
+| ESLint             | 0 errors（7 个既有 warning）                       |
+| Prettier           | 全部合规                                           |
+| 三份 tsconfig      | 默认 / main / tests 全部干净                       |
 
 全部 mock、`human=false`：不测真实用户节奏、不测网络/模型首 token。
