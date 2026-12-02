@@ -305,3 +305,4 @@
   - ~~`delegated` 的 standard 负控为手工临时改任务运行，未编码为运行器选项/负控任务。~~ 2026-11-24 已关闭（#158）：`--trust-override` + `--expect-fail` + `--expect-fail-check` 编码进运行器，standard 负控 3/3 EXPECTED-FAIL。
   - L5 视觉基线只在 macOS 刷新；WSL 不更新基线；L5 无 CI 承载。
   - 队列 `pause → resume` 曾记为语义缺口，2026-11-25 复核撤销：paused 经 `startTask` 恢复（UI「开始」），`resume` 只服务 blocked 自动恢复——测试对 paused 调 resume 抛错属 API 契约。
+  - **L3 选择器绑中文文案（2026-12-02 评估后决定不改，非未关闭缺口）**：L3 共 **394 处** `getByRole('button', { name: '…' })`，37 种文案，`确认目标`(142)/`确认执行`(119) 占 66%。评估结论：产品侧已有**稳定语义锚点**（三张确认卡 `role="group" aria-label="确认目标/确认执行方案/确认达成"` + `nf-confirmcard__btn--ok/--no`），测试现状虽绑文案，但**改文案会一次性红掉，属可发现的失败而非静默失效**；而机械替换 394 处引入的误改风险高于其可维护性收益。后续如要改，建议**按文件分批 + 每批跑全量 L3**，不要一次性替换。
