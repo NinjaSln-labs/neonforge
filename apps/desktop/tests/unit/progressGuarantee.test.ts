@@ -162,7 +162,6 @@ describe('S4 兜底探测调用点（协议工具轮不计确认后推进）', (
     const t = evaluateTurnProgress({
       toolCalls: [{ name: 'propose_goal', status: 'done' }],
       content: '',
-      prevReadFiles: new Set(),
     })
     expect(t.proposed).toBe(false)
     const r = decideProgressGuarantee(initialState(), guaranteeTurn(t))
@@ -174,7 +173,6 @@ describe('S4 兜底探测调用点（协议工具轮不计确认后推进）', (
     const t = evaluateTurnProgress({
       toolCalls: [{ name: 'propose_plan', status: 'done' }],
       content: '',
-      prevReadFiles: new Set(),
     })
     expect(t.proposed).toBe(false)
     const r = decideProgressGuarantee(confirmed(), guaranteeTurn(t))

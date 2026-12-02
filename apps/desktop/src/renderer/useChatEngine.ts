@@ -58,7 +58,6 @@ export interface ChatEngineDeps {
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
   /** 排队消息：文本 + 来源标记（fromCard 若不随队传递，出队时会被当成用户新输入 → 造假问题） */
   pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
-  prevReadFilesRef: RefObject<Set<string>>
   recentFilesExternal?: string[]
   confirm: Confirm
   reject: Reject
@@ -121,7 +120,6 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     onUserMessage,
     onWorkingChange,
     pendingSendRef,
-    prevReadFilesRef,
     recentFilesExternal,
     confirm,
     reject,
@@ -480,7 +478,6 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
             command: String((c.args as { command?: string } | undefined)?.command ?? ''),
           })) ?? [],
         content: lastContent,
-        prevReadFiles: prevReadFilesRef.current,
         plannedFiles: stateRef.current.plannedFiles,
         producedFiles: stateRef.current.producedFiles,
         projectFiles: new Set((recentFilesExternal ?? []).map((f) => trustPath(f))),

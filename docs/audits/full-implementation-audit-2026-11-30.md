@@ -400,7 +400,9 @@ P1-1 的负对照事故：首版用「新目标」驱动，负对照仍绿——
 | LSP 崩溃无重连                            | **已由 P1-17 修复**（exit → proc=null → isRunning false → 立即报「未连接」）                                                                                                                       | `2091c9e`   |
 | `timeline:log` 每轮监听器泄漏             | **现状无该缺陷**：审计行号 `ipc.ts:378-386` 指向的是 `problems:sync-status`；`timeline:log` 是 `ipcMain.handle`（每次注册一次，不是每轮）。grep 全仓无 `ipcMain.on` 且无逐轮 `timelineLogger` 订阅 | —           |
 | SSE buffer O(n²)                          | **现状无该缺陷**：`gateway.ts:814-817` 是 `split('\n')`+`pop()` 保留残段，每次按完整行消费，不重复扫描历史前缀；buffer 大小受单行约束                                                              | —           |
-| 死代码 `streamingRef.toolCalls` done 分支 | **未处理**：字段本身有 10+ 活跃读写点（流式构建、收口、证据核验），审计所指的「done 分支」是其中单个状态分支，需单独定位；改动风险高于收益，留待下一轮                                             | —           |
+| 死代码 `streamingRef.toolCalls` done 分支 | **2026-12-02 已收口**：定位为整组空操作（`length===0` 门内的 toolCalls 派生全部恒空）+ `readNewFile`/`prevReadFiles` 零消费方链——一并删除，测试改为行为断言（负对照有效）                          | —           |
 | 死代码 `types.d.ts` 的宽化类型            | 改实现：`data` 收窄为 `string \| {file?, snapshot?}`（运行时真实两形态），两处消费方去掉类型断言；`tsc` 收窄过程本身暴露了三处 `slice` 依赖 `unknown` 的读取                                       | `c1a8f50`   |
 
 P2/P3 小结：改实现 12 项 + 死代码删除 3 项（均有负对照，或提交说明里注明为何无法测），已由 P1 修复 1 项，现状非缺陷 2 项，留待 1 项（`streamingRef` done 分支——字段本身活跃，审计所指是其中单个状态分支，需单独定位）。
+
+**2026-12-02 收口**：留待的最后 1 项已定位并删除。定位结论比审计记录更集中——不是「done 分支里的某一处」，而是**整组**：done 块被 `streamingRef.current.toolCalls.length === 0` 门罩住，块内一切从 toolCalls 派生的逻辑（两个 `forEach`、`evaluateTurnProgress` 的 toolCalls 入参、两个 nudge 的 `toolNamesThisTurn`）恒为空操作；另外 `readNewFile` 在生产代码**零消费方**（`detectStuck` 从不读它），`prevReadFiles` 只为它服务且 renderer 侧的 `.add()` 从不触发（流式条目的 `file` 从未赋值）。一并删除并改测试为「read 不论新旧都不算进展」的行为断言；负对照：把 read 计入进展 → 该测试转红。行为不变（L1 1201 / 三份 tsconfig 干净）。

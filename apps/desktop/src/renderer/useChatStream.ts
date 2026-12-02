@@ -82,7 +82,6 @@ export interface ApplyChunkDeps {
   onWorkingChange?: (working: boolean) => void
   planRejectNudgedRef: RefObject<boolean>
   planWasRejectedRef: RefObject<boolean>
-  prevReadFilesRef: RefObject<Set<string>>
   recentFilesExternal?: string[]
   researchProposeNudgedRef: RefObject<boolean>
   /** ADR-014：模型自报来源不可信——按本会话真实澄清/点选证据降级未命中来源 */
@@ -125,7 +124,6 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
     onWorkingChange,
     planRejectNudgedRef,
     planWasRejectedRef,
-    prevReadFilesRef,
     recentFilesExternal,
     researchProposeNudgedRef,
     sanitizeAssumptions,
@@ -455,16 +453,18 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         stateRef.current.pending === 'none' &&
         streamingRef.current.toolCalls.length === 0
       ) {
-        // G-picky leaf C：拒方案后方案未确认时勿走 StuckDetector（会催 write，而 write 仍受 plan 门）——改催 propose_plan
+        // 2026-12-02 审计（留待项收口）：本门保证 toolCalls 恒为空——块内一切从 toolCalls 派生的
+        // 逻辑（toolNames 恒 []、两个 forEach 永不执行、evaluateTurnProgress 收到空数组）都是空操作，
+        // 已删除；只保留**不依赖 toolCalls** 的判定（two nudge 的输入改为显式空数组）。
+        // 工具轮本就不进入此块（注释见上方「工具轮不参与停滞检测」）。
         if (!stateRef.current.planConfirmed) {
-          const toolNames = streamingRef.current.toolCalls.map((c) => c.name)
           const rp = shouldNudgeProposeAfterPlanReject({
             goalConfirmed: stateRef.current.goalConfirmed,
             planConfirmed: stateRef.current.planConfirmed,
             pending: stateRef.current.pending,
             planWasRejected: planWasRejectedRef.current,
             alreadyNudged: planRejectNudgedRef.current,
-            toolNamesThisTurn: toolNames,
+            toolNamesThisTurn: [],
           })
           if (rp.nudge) {
             planRejectNudgedRef.current = true
@@ -477,13 +477,12 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           }
         } else {
           // G-picky leaf C：evidence_missing 后纯文本「做好了」→ StuckDetector 视 isDoneLike 不催工具；先催再 report
-          const toolNamesDone = streamingRef.current.toolCalls.map((c) => c.name)
           const evNudge = shouldNudgeReportAfterEvidenceMissing({
             planConfirmed: stateRef.current.planConfirmed,
             pending: stateRef.current.pending,
             evidenceWasMissing: evidenceGuideCountRef.current > 0,
             alreadyNudged: evidenceReportNudgedRef.current,
-            toolNamesThisTurn: toolNamesDone,
+            toolNamesThisTurn: [],
           })
           if (evNudge.nudge) {
             evidenceReportNudgedRef.current = true
@@ -496,19 +495,12 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           } else {
             // 2026-08-06 任务完成度：write/edit 成功标记产出（approve-files 规划文件 vs 已产出——deepcode unimplemented_files 借鉴）
             // 2026-08-14 S2：产出记录走状态机转换（applyToolResult——不可变更新）
-            streamingRef.current.toolCalls.forEach((c) => {
-              if ((c.name === 'write' || c.name === 'edit') && c.status === 'done' && c.file)
-                applyTool({ name: c.name, ok: true, file: c.file })
-            })
+            // 2026-12-02：原 forEach（从 streamingRef 读 done+file 再 applyTool）在此门内恒不执行；
+            // 真实产出记录已由工具结果回调里的 applyTool（useChatStream 下方 tools.execute 分支）完成，
+            // 且 applyToolResult 在结果时刻写入 producedFiles——与文件树 projectFiles 共同构成产出判定。
             const turn = evaluateTurnProgress({
-              toolCalls: streamingRef.current.toolCalls.map((c) => ({
-                name: c.name,
-                status: c.status,
-                file: c.file,
-                command: String(c.args?.command ?? ''),
-              })),
+              toolCalls: [],
               content,
-              prevReadFiles: prevReadFilesRef.current,
               plannedFiles: stateRef.current.plannedFiles,
               producedFiles: stateRef.current.producedFiles,
               // 2026-08-06 补充（用户「清单来源不只 approve-files」——③ projectFiles 项目文件树）：产出校验（规划文件出现在文件树=已产出）
@@ -516,9 +508,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
               // → projectFiles.has(f) 恒 false → 文件树权威分支失效 → plannedComplete 只靠 produced 记录）；trustPath 归一
               projectFiles: new Set((recentFilesExternal ?? []).map((f) => trustPath(f))),
             })
-            streamingRef.current.toolCalls.forEach((c) => {
-              if (c.name === 'read' && c.file) prevReadFilesRef.current.add(c.file)
-            })
+            // 2026-12-02：原「把流式 read 记入 prevReadFilesRef」同属空操作（见上）；prevReadFiles 链整条已删。
             const { state, event } = detectStuck({ turn, prev: stuckStateRef.current })
             stuckStateRef.current = state
             if (event?.type === 'escalate') {

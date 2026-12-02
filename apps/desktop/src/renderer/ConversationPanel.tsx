@@ -259,7 +259,6 @@ export default function ConversationPanel({
   const researchProposeNudgedRef = useRef(false)
   const planWasRejectedRef = useRef(false)
   const planRejectNudgedRef = useRef(false)
-  const prevReadFilesRef = useRef<Set<string>>(new Set())
   // S5：toolsAvailable 能力快照（require-advance 前提——工具不可用时逼「推进」不逼调工具；
   // 由 check-capability 结果更新；无检测记录默认 true——工具总是可用）
   const capReadyRef = useRef(true)
@@ -519,7 +518,6 @@ export default function ConversationPanel({
     onWorkingChange,
     planRejectNudgedRef,
     planWasRejectedRef,
-    prevReadFilesRef,
     recentFilesExternal,
     researchProposeNudgedRef,
     sanitizeAssumptions: (assumptions) =>
@@ -565,7 +563,6 @@ export default function ConversationPanel({
       onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
       taskIdRef,
       pendingSendRef,
-      prevReadFilesRef,
       recentFilesExternal,
       confirm,
       reject,
