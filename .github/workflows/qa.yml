@@ -150,6 +150,12 @@ jobs:
         working-directory: apps/desktop
         run: node node_modules/electron/install.js
 
+      # stream-long 检查走 Vite + Chromium（Playwright）；runner 无缓存，必须显式安装。
+      # Electron 侧（startup/tools/first-token）不用浏览器。
+      - name: Install Playwright browsers
+        working-directory: apps/desktop
+        run: npx playwright install --with-deps chromium
+
       # 性能探针直接加载 dist/main/main.js——与生产启动路径一致
       - name: Build
         working-directory: apps/desktop
