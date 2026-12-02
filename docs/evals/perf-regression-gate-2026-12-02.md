@@ -51,6 +51,55 @@ FAIL tools.search.failureCount  23  == 0
 
 ## 仍未做（如实记录）
 
-- 性能门**未接入 CI**：需要 xvfb + Electron 环境，且本仓已记录过并发导致假红的先例，
-  在 CI 里跑它需要先解决隔离问题（不在本轮范围内）。
+- ~~性能门**未接入 CI**~~ → **2026-12-02 已接入**，见下节。
 - 长会话内存、首 token 两项本轮未重测（探针未改动，仅 search 路径受影响）。
+
+---
+
+# 第二轮：接入 CI + 新增渲染器长流检查（2026-12-02，PR #243）
+
+## 先做的诊断：确认现有性能问题清单
+
+在动手接 CI 前，先把「怀疑的性能问题」逐项**实测证伪或证实**，避免拿猜测当需求：
+
+| 怀疑项                               | 实测结果                                                                     | 结论             |
+| ------------------------------------ | ---------------------------------------------------------------------------- | ---------------- |
+| 长会话内存 +116 MB PSS 回归          | 同日重建基线 commit 对照跑，曲线逐点重合                                     | **环境差异**     |
+| `saveSession` 全量序列化随消息数变慢 | 100 条消息序列化 ≈ 0.5 ms                                                    | 非瓶颈           |
+| 每 chunk 全量重渲染导致帧成本劣化    | 40 轮 × 60 块实测 16.5 → 16.8 ms（后/前 1.02），零长帧                       | **非回归**       |
+| timeline `outbox.drain()` 逐条重写   | 跑真实 `dist/main/timelineOutbox.js`：backlog 500 在**一次** writeAll 内清完 | 我此前的推断错误 |
+
+真实的、值得管的东西是**覆盖率缺口**：性能门只覆盖主进程/启动路径，渲染器长会话路径完全没门禁。
+这就是下节 `stream-long` 的由来。
+
+## 新增第 4 项检查：`stream-long`
+
+- 探针：`apps/desktop/tests/perf/streamLongSession.perf.ts`，mock bridge 下逐轮发送 60 块 × ~120 字符流，
+  采样「每块提交到下一帧」的帧成本，比较前 1/3 与后 1/3。
+- 断言是**不劣化**（后段/前段 ≤ 1.5 倍），不是绝对帧率——绝对帧时间跨机器不可比，比值可移植。
+- 首次接入时出现「门禁内 174 s / exit 1、单跑 10 s」的异常：根因是 runner 未指定测试文件，
+  `playwright.perf.config.ts` 的 `testDir: ./tests/perf` 把 `approval.perf.ts`（20 轮审批往返 ≈ 170 s）
+  一并跑掉。显式指定 `streamLongSession.perf.ts` 后，门禁总耗时 **174 s → 23 s**，帧指标不变。
+
+## CI 接入（`perf-gate` job）
+
+- `continue-on-error: true` —— **先观察 2–3 周积累 CI 分布，再决定是否变硬**。理由：本地 12 核与
+  CI 2 核共享 runner 的冷启动/内存绝对值不可比，直接硬门禁会天天假红，反而让人忽略真正回归。
+- CI 模式（`NF_PERF_CI=1`）绝对量阈值放宽 ×1.5（`NF_PERF_CI_FACTOR` 可调）；比值型指标不放宽。
+- 本地门禁成本：**约 23 s**（startup 6 + tools 2 + first-token 3 + stream-long 10–13）。
+- CI 首跑教训：4 项检查全部 `runner exited 1`、0–23 ms 内失败——`npm ci` 没下载 Electron 二进制
+  （35 s 内完成、无下载日志），探针执行 `dist/electron` 立即崩溃。修复：显式 `node node_modules/electron/install.js`，
+  并把门禁的 stderr 保留策略从「末 4 行」改为「首行 + 末 3 行」（原来 `Cannot find module` 首行被吃掉）。
+
+## 本轮验证
+
+| 项                 | 结果                                         |
+| ------------------ | -------------------------------------------- |
+| 门禁（本机 Linux） | **PASS 4/4**，连跑 3 次 21.8 / 23.4 / 23.8 s |
+| L1                 | 1201 passed（101 文件）                      |
+| L3 interaction     | 133 passed / 3 skipped                       |
+| ESLint             | 0 errors（7 个既有 warning）                 |
+| Prettier           | 全部合规                                     |
+| 三份 tsconfig      | 默认 / main / tests 全部干净                 |
+
+全部 mock、`human=false`：不测真实用户节奏、不测网络/模型首 token。
