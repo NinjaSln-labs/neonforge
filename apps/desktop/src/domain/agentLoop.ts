@@ -24,7 +24,9 @@ export interface TurnProgress {
   artifactProduced: boolean // write/edit 成功 = 真实产出（0-1 流程最可靠 progress 信号——与 artifactsReady 门控同源）
   sideEffectSucceeded: boolean // 2026-08-14 缝隙 2：副作用工具成功执行（bash 安装/验证）也算进展——
   // 原只有 artifactProduced——模型装依赖（npm install 成功）被当「无进展」→ escalate 打断合法链
-  readNewFile: boolean // read 了此前未读过的文件（新信息）——同文件重复 read = activity 非 progress
+  // 2026-12-02 删除 `readNewFile`/`prevReadFiles`：前者在生产代码零消费方（detectStuck 从不读它——
+  // 「read 新文件不算进展」是 2026-08-06 的刻意语义，见 detectStuck 注释），后者只为它服务，
+  // 且 renderer 的 `.add()` 从不触发（streamingRef 条目的 file 从未赋值）。行为不变。
   // 2026-08-06 补充（deepcode-hkuds 任务完成度借鉴——用户「文件清单很多地方有」）：approve-files 规划文件是否全部产出
   // 有剩余规划文件 = 任务未完成——模型无工具结束 = 停滞（escalate 强理由）；规划全产出 → 无工具结束 = 阶段完成（不 escalate）
   hasPlannedFiles: boolean // 是否有 approve-files 规划（开发阶段）
@@ -107,12 +109,11 @@ export function isDoneLike(t: string): boolean {
 export function evaluateTurnProgress(input: {
   toolCalls: ToolCallView[]
   content: string
-  prevReadFiles: Set<string>
   plannedFiles?: Set<string> // approve-files 规划文件清单（开发阶段——approvePlan 保存）
   producedFiles?: Set<string> // write/edit 成功累积的文件（任务完成度）
   projectFiles?: Set<string> // 2026-08-06 补充（用户「清单来源不只 approve-files」——③ projectFiles 项目文件树实时快照）：规划文件出现在文件树 = 已产出（比 write 记录可靠——回滚/删除则不在树中）
 }): TurnProgress {
-  const { toolCalls, content, prevReadFiles } = input
+  const { toolCalls, content } = input
   const t = (content ?? '').trim()
   const artifactProduced = toolCalls.some(
     (c) => (c.name === 'write' || c.name === 'edit') && c.status === 'done',
@@ -121,9 +122,6 @@ export function evaluateTurnProgress(input: {
   // 安装/验证阶段不再被 escalate 打断（同工具空转由 maybeContinue 重复检测兜底）
   const sideEffectSucceeded = toolCalls.some(
     (c) => c.status === 'done' && isSideEffectAction(c.name, c.command),
-  )
-  const readNewFile = toolCalls.some(
-    (c) => c.name === 'read' && c.file && !prevReadFiles.has(c.file),
   )
   const plannedFiles = input.plannedFiles
   const producedFiles = input.producedFiles
@@ -160,7 +158,6 @@ export function evaluateTurnProgress(input: {
   return {
     artifactProduced,
     sideEffectSucceeded,
-    readNewFile,
     hasPlannedFiles,
     hasRemainingPlanned,
     remainingCount,

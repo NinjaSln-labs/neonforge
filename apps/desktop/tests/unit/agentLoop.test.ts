@@ -15,13 +15,10 @@ import {
 // 领域层：progress-aware 卡住检测（2026-08-06 DDD 落地——行业调研 tavily+serper 双源：activity≠progress + 连续无进展升级 + needs-human）
 
 describe('ProgressEvaluator（单轮进展评估）', () => {
-  const empty = new Set<string>()
-
   it('write/edit 成功 = 真实产出（artifactProduced）', () => {
     const p = evaluateTurnProgress({
       toolCalls: [{ name: 'edit', status: 'done', file: 'main.js' }],
       content: '改好了',
-      prevReadFiles: empty,
     })
     expect(p.artifactProduced).toBe(true)
   })
@@ -31,48 +28,36 @@ describe('ProgressEvaluator（单轮进展评估）', () => {
     const install = evaluateTurnProgress({
       toolCalls: [{ name: 'bash', status: 'done', command: 'npm install three' }],
       content: '',
-      prevReadFiles: empty,
     })
     expect(install.sideEffectSucceeded).toBe(true)
     const readonly = evaluateTurnProgress({
       toolCalls: [{ name: 'bash', status: 'done', command: 'ls -la' }],
       content: '',
-      prevReadFiles: empty,
     })
     expect(readonly.sideEffectSucceeded).toBe(false) // 防换文件/换只读命令假装进展（坑 81）
   })
 
-  it('read 新文件 = 新信息（readNewFile）；同文件重复 read = 非进展', () => {
-    const prev = new Set(['main.js'])
-    expect(
-      evaluateTurnProgress({
-        toolCalls: [{ name: 'read', status: 'done', file: 'main.js' }],
-        content: '',
-        prevReadFiles: prev,
-      }).readNewFile,
-    ).toBe(false)
-    expect(
-      evaluateTurnProgress({
-        toolCalls: [{ name: 'read', status: 'done', file: 'other.js' }],
-        content: '',
-        prevReadFiles: prev,
-      }).readNewFile,
-    ).toBe(true)
+  // 2026-12-02：原 `readNewFile`/`prevReadFiles` 已删除（生产零消费方，见 agentLoop.ts 注释）。
+  // 原测试「read 新文件 = 新信息」随字段删除；此处改为锁定删除后**行为不变**的关键点：
+  // 连续 read 不同文件仍然不被判为 progress（read 从未进入 detectStuck 的进展分支）。
+  it('read 工具不论新旧文件都不算进展（readNewFile 删除后行为不变）', () => {
+    const t = evaluateTurnProgress({
+      toolCalls: [{ name: 'read', status: 'done', file: 'other.js' }],
+      content: '',
+    })
+    expect(t.artifactProduced).toBe(false)
+    expect(t.sideEffectSucceeded).toBe(false)
+    const r = detectStuck({ turn: t, prev: initialStuckState })
+    expect(r.event?.type).toBe('no-progress') // 第一轮仅累积（未被误判为进展而重置）
+    expect(r.state.consecutiveNoProgress).toBe(1)
   })
 
   it('问句/沟通/完成态 = 正常对话（排除——不算停滞）', () => {
+    expect(evaluateTurnProgress({ toolCalls: [], content: '这样可以吗？' }).isQuestion).toBe(true)
     expect(
-      evaluateTurnProgress({ toolCalls: [], content: '这样可以吗？', prevReadFiles: empty })
-        .isQuestion,
+      evaluateTurnProgress({ toolCalls: [], content: '我先和你确认一下' }).isCommunication,
     ).toBe(true)
-    expect(
-      evaluateTurnProgress({ toolCalls: [], content: '我先和你确认一下', prevReadFiles: empty })
-        .isCommunication,
-    ).toBe(true)
-    expect(
-      evaluateTurnProgress({ toolCalls: [], content: '游戏已经做好了', prevReadFiles: empty })
-        .isDone,
-    ).toBe(true)
+    expect(evaluateTurnProgress({ toolCalls: [], content: '游戏已经做好了' }).isDone).toBe(true)
   })
 
   // S5 spec TDD 网格：推进检测统一（设计 §8.1 B 331——结构化提议/完成声明带证据视为推进）
@@ -81,28 +66,22 @@ describe('ProgressEvaluator（单轮进展评估）', () => {
       evaluateTurnProgress({
         toolCalls: [],
         content: '好的。【目标确认：做个游戏】',
-        prevReadFiles: empty,
       }).proposed,
     ).toBe(true)
     expect(
       evaluateTurnProgress({
         toolCalls: [],
         content: '【执行方案】\n- a.js',
-        prevReadFiles: empty,
       }).proposed,
     ).toBe(true)
     expect(
       evaluateTurnProgress({
         toolCalls: [],
         content: '【已达成】\n完成了。',
-        prevReadFiles: empty,
       }).proposed,
     ).toBe(true)
     // 纯文本承诺不算结构化提议（「只说不做」判定保留——坑 79）
-    expect(
-      evaluateTurnProgress({ toolCalls: [], content: '我接下来就改。', prevReadFiles: empty })
-        .proposed,
-    ).toBe(false)
+    expect(evaluateTurnProgress({ toolCalls: [], content: '我接下来就改。' }).proposed).toBe(false)
   })
 
   it('S5：完成声明带验证证据 = 推进（providedEvidence——parseCompletionClaim 判定）', () => {
@@ -110,12 +89,10 @@ describe('ProgressEvaluator（单轮进展评估）', () => {
       evaluateTurnProgress({
         toolCalls: [],
         content: '【已达成】\n完成。\n验证证据：\n- ls dist（通过）',
-        prevReadFiles: empty,
       }).providedEvidence,
     ).toBe(true)
     expect(
-      evaluateTurnProgress({ toolCalls: [], content: '【已达成】\n完成了。', prevReadFiles: empty })
-        .providedEvidence,
+      evaluateTurnProgress({ toolCalls: [], content: '【已达成】\n完成了。' }).providedEvidence,
     ).toBe(false)
   })
 })
@@ -133,7 +110,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     return evaluateTurnProgress({
       toolCalls: toolCalls as Array<{ name: string; status: string; file?: string }>,
       content,
-      prevReadFiles: over.prevReadFiles ?? new Set(),
     })
   }
   const noProgressTurn = () => turn({ toolCalls: [], content: '我看到了，问题是阴影导致卡顿' }) // 分析结论无工具
@@ -153,7 +129,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const installing = evaluateTurnProgress({
       toolCalls: [{ name: 'bash', status: 'done', command: 'npm install three' }],
       content: '',
-      prevReadFiles: new Set(),
     })
     const r2 = detectStuck({ turn: installing, prev: r1.state }) // 进展 → 重置
     expect(r2.state).toEqual(initialStuckState)
@@ -191,7 +166,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const doneTurn = evaluateTurnProgress({
       toolCalls: [],
       content: '文件都写完了',
-      prevReadFiles: new Set(),
       plannedFiles: planned,
       producedFiles: produced,
     })
@@ -208,7 +182,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const incompleteTurn = evaluateTurnProgress({
       toolCalls: [],
       content: '我看到了问题',
-      prevReadFiles: new Set(),
       plannedFiles: planned,
       producedFiles: produced,
     })
@@ -230,7 +203,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const turn = evaluateTurnProgress({
       toolCalls: [],
       content: '都写好了',
-      prevReadFiles: new Set(),
       plannedFiles: planned,
       producedFiles: produced,
       projectFiles,
@@ -246,7 +218,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const proposedTurn = evaluateTurnProgress({
       toolCalls: [],
       content: '好的。【目标确认：做个游戏】',
-      prevReadFiles: new Set(),
     })
     expect(proposedTurn.proposed).toBe(true)
     const r = detectStuck({
@@ -261,7 +232,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const evidenceTurn = evaluateTurnProgress({
       toolCalls: [],
       content: '【已达成】\n完成。\n验证证据：\n- ls dist（通过）',
-      prevReadFiles: new Set(),
     })
     expect(evidenceTurn.providedEvidence).toBe(true)
     const r = detectStuck({
@@ -276,7 +246,6 @@ describe('StuckDetector（卡住检测——连续无进展升级）', () => {
     const textOnly = evaluateTurnProgress({
       toolCalls: [],
       content: '我马上就去改，稍等。',
-      prevReadFiles: new Set(),
     })
     expect(textOnly.proposed).toBe(false)
     expect(textOnly.providedEvidence).toBe(false)
@@ -326,7 +295,6 @@ describe('StuckDetector 待授权轮排除（根因 2——write 授权卡被当
   const baseInput = {
     toolCalls: [],
     content: 'text',
-    prevReadFiles: new Set<string>(),
     plannedFiles: new Set<string>(['/p/a.js']),
     producedFiles: new Set<string>(),
   }
