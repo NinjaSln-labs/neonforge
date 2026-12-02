@@ -236,8 +236,15 @@ function runCheck(check, host, outDir) {
     maxBuffer: 4 * 1024 * 1024,
   })
   const wallMs = Date.now() - started
-  const stdoutTail = (result.stdout || '').trim().split('\n').slice(-4).join('\n')
-  const stderrTail = (result.stderr || '').trim().split('\n').slice(-4).join('\n')
+  // 2026-12-02: 只留最后 4 行会吃掉最关键的第一行（如 Cannot find module），
+  // 改成保留首行 + 末 3 行（中间省略）。
+  const trimLines = (s, tail) => {
+    const l = (s || '').trim().split('\n').filter(Boolean)
+    if (l.length <= tail + 1) return l.join('\n')
+    return [l[0], '…（省略 ' + (l.length - tail - 1) + ' 行）…', ...l.slice(-tail)].join('\n')
+  }
+  const stdoutTail = trimLines(result.stdout, 3)
+  const stderrTail = trimLines(result.stderr, 3)
   if (result.error || result.status !== 0) {
     return {
       id: check.id,

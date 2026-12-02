@@ -144,6 +144,12 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      # 2026-12-02：npm ci 不保证下载 Electron 二进制（CI 上实测 35 s 完成、无下载），
+      # 而性能探针直接执行 dist/electron。electron 包的 install.js 负责下载/解压。
+      - name: Install Electron binary
+        working-directory: apps/desktop
+        run: node node_modules/electron/install.js
+
       # 性能探针直接加载 dist/main/main.js——与生产启动路径一致
       - name: Build
         working-directory: apps/desktop
