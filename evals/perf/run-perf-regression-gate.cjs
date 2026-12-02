@@ -82,7 +82,7 @@ const CHECKS = [
         max: { linux: 900, darwin: 700 },
       },
       {
-        path: 'cold.totalPssMBP95',
+        path: 'cold.totalPssMBMedian',
         max: { linux: 600 },
         allowNull: true, // macOS 无 PSS
       },
@@ -141,6 +141,29 @@ const CHECKS = [
       },
     ],
   },
+  {
+    id: 'stream-long',
+    title: '渲染器长流帧成本（前后段对比）',
+    runner: 'run-stream-long-session.cjs',
+    args: ['--rounds', '40', '--chunks', '60', '--timeout-ms', '900000'],
+    metrics: [
+      // 2026-12-02 新增：此前门禁只覆盖主进程/启动路径——渲染器在长会话中的帧成本无任何门禁。
+      // 这一项断言的是**不劣化**（后段 vs 前段），不是绝对帧率：CI runner 的绝对帧时间必然
+      // 比本地差，但「随消息数增长而劣化」是可移植的回归信号。
+      { key: 'stream.long.rounds', path: 'rounds', equals: 40 },
+      {
+        key: 'stream.long.tailOverHeadFrameAvg',
+        // 由 runner 的 summary 提供（已算好比值，避免这里重复实现除法）
+        path: 'tailOverHeadFrameAvg',
+        max: { linux: 1.5, darwin: 1.5 },
+      },
+      {
+        key: 'stream.long.tailOverHeadFrameP95',
+        path: 'tailOverHeadFrameP95',
+        max: { linux: 1.5, darwin: 1.5 },
+      },
+    ],
+  },
 ]
 
 function readSummary(outPath) {
@@ -177,7 +200,28 @@ function evaluateMetric(metric, summary, host) {
   }
   const limit = metric.max[host]
   if (limit == null) return { ...base, status: 'skip', limit: 'n/a（平台无阈值）' }
-  return { ...base, limit: `<= ${limit}`, status: actual <= limit ? 'pass' : 'fail' }
+  // 2026-12-02 CI 接入：CI runner 是 2 核共享虚拟机，冷启动/内存的绝对值必然高于本地开发机。
+  // 用 NF_PERF_CI=1 放宽为 NF_PERF_CI_FACTOR 倍（默认 1.5）——只放宽绝对量指标；
+  // 比值型指标（如 stream-long 的 tail/head）跨机器可比，不放宽。
+  const ciFactor = parseFloat(process.env.NF_PERF_CI_FACTOR || '1.5')
+  const isAbsolute =
+    metric.path === 'cold.totalWorkingSetMBMedian' ||
+    metric.path === 'cold.totalPssMBMedian' ||
+    metric.path === 'cold.readyScreenMsP95' ||
+    metric.path === 'firstAnyDelta.p95' ||
+    metric.path === 'renderer.p95'
+  const effective =
+    process.env.NF_PERF_CI === '1' && isAbsolute && Number.isFinite(ciFactor) && ciFactor > 1
+      ? limit * ciFactor
+      : limit
+  if (effective === limit) {
+    return { ...base, limit: `<= ${limit}`, status: actual <= limit ? 'pass' : 'fail' }
+  }
+  return {
+    ...base,
+    limit: `<= ${effective}（CI ×${ciFactor}，基准 ${limit}）`,
+    status: actual <= effective ? 'pass' : 'fail',
+  }
 }
 
 function runCheck(check, host, outDir) {

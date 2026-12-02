@@ -117,3 +117,53 @@ jobs:
 
       # 备注：L5 视觉回归建议本地跑（像素基线跨平台差异——Linux vs macOS 渲染不同）
       # 如需 CI 视觉：单独 job 用 ubuntu 生成/对比 Linux 基线（snapshots-linux）
+
+  # 性能回归门（2026-12-02 接入）。
+  #
+  # 设计取舍：continue-on-error —— 先在 CI 上观察 2–3 周积累分布，再决定是否变硬门禁。
+  # 理由：本地 12 核与 CI 2 核共享 runner 的冷启动/内存绝对值不可比；直接硬门禁会天天假红，
+  # 反而让人忽略。CI 模式下绝对量阈值放宽 1.5 倍（NF_PERF_CI=1）；比值型指标（stream-long 的
+  # tail/head）跨机器可比，不放宽。
+  #
+  # 运行成本：本地约 23 s（startup 6 s + tools 2 s + first-token 3 s + stream-long 10–13 s）。
+  # 注意：stream-long 的 runner 必须显式指定测试文件（streamLongSession.perf.ts）——perf 配置的
+  # testDir 是 ./tests/perf，不指定会把 approval.perf.ts（20 轮审批往返，约 170 s）一并跑掉。
+  perf-gate:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install deps
+        working-directory: apps/desktop
+        run: npm ci
+
+      # 性能探针直接加载 dist/main/main.js——与生产启动路径一致
+      - name: Build
+        working-directory: apps/desktop
+        run: npm run build
+
+      # xvfb/Electron 在 ubuntu-latest 预装（evals/perf/electron-bin.cjs 检测 DISPLAY 缺失时
+      # 自动用 xvfb-run）；若 runner 上不可用，此步骤会失败并被 continue-on-error 兜住，
+      # 但会输出明确的 stderr——不要把它当成性能回归。
+      - name: 性能回归门（CI 阈值 ×1.5）
+        working-directory: .
+        env:
+          NF_PERF_CI: '1'
+        run: node evals/perf/run-perf-regression-gate.cjs
+        timeout-minutes: 15
+
+      - name: 上传性能报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-gate-report
+          path: .scratch/evals/perf/perf-gate-*/report.json
+          if-no-files-found: ignore
+          retention-days: 14
