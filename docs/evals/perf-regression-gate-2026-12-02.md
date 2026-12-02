@@ -120,12 +120,31 @@ FAIL tools.search.failureCount  23  == 0
 `tools.bash.p95` 62.3 ms（限 75）是 CI 上最贴近阈值的项——2 核 runner 上 bash 进程启动成本高，
 后续观察是否需要在 CI 模式给 bash 单独的放宽系数。
 
+### Mac（darwin）复验：**4/4 全部通过**
+
+合并后在 Mac（`ssh mac`）同步 `a43d6a9`、`npm run build` + `node node_modules/electron/install.js` 后跑
+`node evals/perf/run-perf-regression-gate.cjs --host darwin`：
+
+| 检查        | 耗时 | 关键指标                                                                                    |
+| ----------- | ---- | ------------------------------------------------------------------------------------------- |
+| startup     | 12 s | ready screen 1374 ms（限 4000）、working set 315 MB（限 700）、PSS **SKIP**（macOS 无 PSS） |
+| tools       | 24 s | read 83.8 / search 87.0 / write 271.1 / edit 221.0 / bash 78.7 ms（darwin 阈值 300–800）    |
+| first-token | 9 s  | gateway p95 5.4 ms（限 300）、renderer p95 722.7 ms（限 2500）                              |
+| stream-long | 13 s | tail/head **1.0 / 1.0**（限 1.5）                                                           |
+
+`allowNull` 在 darwin 上把 PSS 正确判为 SKIP——与 designed 的平台差异处理一致。
+
+> 一处操作教训：直接 `ssh mac 'node ...'` 跑长任务时，若 ssh 会话超时断开，远端进程随之被杀，
+> 日志只剩第一行、看起来像「卡在 startup」。改用 `nohup node ... &` 脱离会话后正常跑完。
+> 判断远端长任务成败要看整条日志链路，不能只看残留文件末尾。
+
 ## 本轮验证
 
 | 项                 | 结果                                               |
 | ------------------ | -------------------------------------------------- |
 | 门禁（本机 Linux） | **PASS 4/4**，连跑 3 次 21.8 / 23.4 / 23.8 s       |
 | 门禁（CI Linux）   | **PASS 4/4**（run 46876172601，perf-gate success） |
+| 门禁（Mac darwin） | **PASS 4/4**（PSS 按平台 SKIP）                    |
 | L1                 | 1201 passed（101 文件）                            |
 | L3 interaction     | 133 passed / 3 skipped                             |
 | ESLint             | 0 errors（7 个既有 warning）                       |
