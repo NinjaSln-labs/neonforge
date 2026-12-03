@@ -1,6 +1,6 @@
 # 1M 上下文预算：为什么我们给 agent 用 LSP 精准注入，而不是向量库
 
-> NeonForge 设计思考 · 第 2 篇（共 3 篇）· 2026-08（**2026-12 修订：删去过时的「打包版 LSP 降级」声明——服务器已随包分发**）
+> NeonForge 设计思考 · 第 2 篇（共 3 篇）· 2026-08（**2026-12 修订：删过时的「打包版 LSP 降级」声明；AAAI/Amazon/94.5% 外部引用更正为 arXiv 2605.15184**）
 > **NeonForge**——为 DeepSeek 打造的 AI 问题工作台：你之所向，我之所往；你之所定，我之所行。说出你的问题，拿到结果。[GitHub](https://github.com/NinjaSln-labs/neonforge)
 > 配套源码：`apps/desktop/src/main/lsp.ts`（真实 LSP 客户端）· `codeRag.ts`（关键词兜底）· `context.ts`（@引用注入）
 
@@ -19,7 +19,7 @@ DeepSeek 有 1M 上下文。听起来可以把整个仓库塞进去。但三个�
 2025-26 行业共识正在转向**用工具检索代替向量库**：
 
 - **Claude Code 弃用向量库改 grep**——官方口径：语义检索的召回质量对代码任务不划算
-- **AAAI 2026（Amazon）论文 94.5%**：agent 调用 grep 类工具的检索准确率显著高于 embedding 检索
+- **实证研究（arXiv 2605.15184《Is Grep All You Need? How Agent Harnesses Reshape Agentic Search》，2026-05，PricewaterhouseCoopers）**：在 LongMemEval 116 题样本上对比 grep 与向量检索（含 Claude Code / Codex / Gemini CLI 原生 harness），**grep 通常取得更高准确率**；但论文同时强调总分高度依赖 harness 与工具调用方式——不是「grep 无敌」，而是「对 agent 检索，词法工具是更强的默认」
 - **本地 embedding 的隐性成本**：~200MB 模型常驻 + 索引随代码变化陈旧 + 隐私（代码要过 embedding 模型）
 
 对 NeonForge，结论更直接：**agent 问「这个符号在哪定义」是精确问题，向量检索是错工具**。
