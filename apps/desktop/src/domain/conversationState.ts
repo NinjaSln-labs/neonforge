@@ -302,10 +302,36 @@ export function detectUnproductiveDialogue(
  *
  * 授权卡本身就是决策点（main 的授权门 + 卡片自身承载内容），不需要方向澄清；
  * 因此强制卡对 approval 一律按 goal 包装（与 pending='none' 同语义：先对齐方向再往下走）。
+ *
+ * 2026-12-04 修复（41 回合深度探针暴露）：**T4 深度上限触发时 pending 是 'none'，
+ * 但 goal 与 plan 早已确认**。此时按 goal 包装的后果是：用户点「确认」→
+ * handleGoalConfirmed → `setPlanConfirmed(false)`（换目标重确认 = 新任务边界）——
+ * **已确认的执行方案被静默作废**，任务再也到不了已解决卡（41 回合探针实测：
+ * forced_clarify underlying=goal 之后 planConfirmed 从 true 变回 false，随后完结声明
+ * 被 sessionGate 挡下，最终「任务未到达并确认已解决卡」）。
+ *
+ * 语义修正：goal 与 plan 都已确认时，强制卡的确认应表示「继续执行已确认的方案」
+ * ——按 **plan** 包装（确认委派到 onPlanConfirmed，不清目标、不重置清单）；
+ * 否则维持原行为（按 goal 包装 = 先对齐方向）。resolution 已确认时（任务该结束了
+ * 却还在循环）仍按 goal 包装——那是「方向重新确认」的真实语义。
+ *
  * 导出供单测直接锁定（生产调用点只有一处）。
  */
-export function forcedClarifyUnderlying(pending: PendingKind): 'goal' | 'plan' | 'resolution' {
+export function forcedClarifyUnderlying(
+  pending: PendingKind,
+  flags?: { goalConfirmed?: boolean; planConfirmed?: boolean; resolutionConfirmed?: boolean },
+): 'goal' | 'plan' | 'resolution' {
   if (pending === 'plan' || pending === 'resolution') return pending
+  // T4 深度上限（pending='none'）：目标与方案都已确认、任务未宣布解决时，
+  // 强制卡 = 「继续/调整执行」的门槛，不能把确认委派成换目标。
+  if (
+    pending === 'none' &&
+    flags?.goalConfirmed &&
+    flags?.planConfirmed &&
+    !flags?.resolutionConfirmed
+  ) {
+    return 'plan'
+  }
   return 'goal'
 }
 
