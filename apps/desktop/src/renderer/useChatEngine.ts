@@ -16,7 +16,12 @@ import {
   type PlanProposal,
   type SystemClarifyProposal,
 } from '../domain/conversationState'
-import { evaluateTurnProgress, isApprovalIntent, isConfirmIntent } from '../domain/agentLoop'
+import {
+  evaluateTurnProgress,
+  isApprovalIntent,
+  isConfirmIntent,
+  type StuckState,
+} from '../domain/agentLoop'
 import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conversationHistory'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
@@ -75,6 +80,8 @@ export interface ChatEngineDeps {
   setWorking: (working: boolean) => void
   setWorkingStage: (stage: string) => void
   stateRef: RefObject<ConversationState>
+  /** 停滞状态（与 useChatStream done 分支共用一个计数器——2026-12-03 接回：见 maybeContinue） */
+  stuckStateRef: RefObject<StuckState>
   streamingRef: RefObject<{ content: string; reasoning: string; toolCalls: ToolCallMsg[] }>
   streamingSidRef: RefObject<number>
   suspendRoundRef: RefObject<boolean>
@@ -134,6 +141,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setWorking,
     setWorkingStage,
     stateRef,
+    stuckStateRef,
     streamingRef,
     streamingSidRef,
     suspendRoundRef,
@@ -179,6 +187,69 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setMessages(next)
   }
 
+  // 2026-12-03（601s 停摆收口——按 12-03 补催撤销裁定重做：**接回既有判定，不另起机制**）：
+  // 工具链自动续跑走到尽头、模型只回话不调工具时，`maybeContinue` 原实现直接 releaseWorking，
+  // 会话静默死 601s（真机 timeline 2026-12-02T16:04:54：check-capability 回填 → 自动续跑一轮 →
+  // 模型回纯文本「Node 运行时可用（v24.18.0）…」→ status_change ready → 静默 601s）。
+  //
+  // 真机现场核对（timeline-a0610784）：**全局只有 task.goal_confirmed，从无 task.plan_confirmed**——
+  // 模型在 propose_plan 之前就停了。useChatStream 的 done 分支只在 planConfirmed 为真时才调
+  // detectStuck（!planConfirmed 走 plan-reject nudge），所以该现场计数器其实停在 0；
+  // 本函数因此分两种状态，各自接一个**已有的**领域判定：
+  //
+  // a) plan 已确认（工具链中段停住）：计数器是唯一权威（done 分支已计过本轮）→ 只读
+  //    `stuckStateRef.current.consecutiveNoProgress >= 1`，补一句「继续调工具」。绝不重跑 detectStuck
+  //    ——重跑会让 S7-3b 锁定的「R2 首次 escalate / R4 needs-human」时序整体前移（12-03 翻车原因）。
+  // b) plan 未确认（调研后没提交方案就停）：计数器不会被 done 分支累积（那不是「没产出改动」，
+  //    是决策点流程没走完——escalate 文案「直接调 edit/write」在这个状态会被写入门拦下，语义错配）。
+  //    改为一次性的 propose_plan 引导（与 shouldNudgeProposeAfterPlanReject / AfterResearch 同族、
+  //    kind='protocol'，每 (sid:depth) 一次——有界）。
+  //
+  // 边界（两道，缺一不可）：
+  // · depth>0 —— 只作用于工具续跑回合。用户回合恒为 depth=0（send 调 runChat(...,0,sid)），
+  //   StuckDetector 的正式升级轨道节奏由 S7-3b 锁定，必须不干扰。
+  // · goalConfirmed && pending==='none' —— 卡在等用户决策时不是停滞。
+  const chainEndGuard = (depth: number, sid: number): boolean => {
+    if (depth <= 0) return false
+    if (!stateRef.current.goalConfirmed || stateRef.current.pending !== 'none') return false
+    if (pendingSendRef.current.length > 0) return false
+    // b) 方案未提交就停：一次性 propose_plan 引导（每 (sid:depth) 一次——有界，不自我喂养）。
+    // 诚实标注：补催的 silent send 回合本身是 depth=0（用户回合语义），若模型被催后仍只回话，
+    // 那一回合按原有的「用户回合只回话 = 交给用户」语义释放——本修复不覆盖二次停滞
+    // （那需要放宽 depth 门或引入第二套机制，与 12-03 裁定冲突）。真机有效性由长程探针验证。
+    if (!stateRef.current.planConfirmed) {
+      const key = `plan:${sid}:${depth}`
+      if (planChainNudgedRef.current === key) return false
+      planChainNudgedRef.current = key
+      tlog(
+        'conversation.system_nudge',
+        { kind: 'protocol', source: 'maybeContinue-plan' },
+        'system',
+      )
+      void sendRef.current?.({
+        silent: true,
+        text: '【系统提示·非用户发言】目标已确认，但你还没有提交执行方案就停下了——请立即调用 propose_plan 提交方案（summary + files[{path,reason}] + assumptions + verification_plan），提交后等待用户确认，不要停在说明或分析里。',
+      })
+      return true
+    }
+    // a) 方案已确认：计数器只读（唯一权威——done 分支已计过本轮）
+    if (stuckStateRef.current.consecutiveNoProgress < 1) return false
+    const key = `stall:${sid}:${depth}`
+    if (nudgeKeyRef.current === key) return false // 同回合链不重复补
+    nudgeKeyRef.current = key
+    // 补催也留可回放证据（不依赖 stuck.escalated——那条事件的语义是「达阈值升级」，这里不是）
+    tlog('conversation.system_nudge', { kind: 'guidance', source: 'maybeContinue-stall' }, 'system')
+    onActionPromiseHint?.(null)
+    void sendRef.current?.({
+      silent: true,
+      text: '【系统提示·非用户发言】你刚回复了文字但没有调用任何工具，任务还没有完成——现在就调用合适的工具（write/edit/bash）继续推进，不要停在说明或分析里。',
+    })
+    return true
+  }
+  // 已补催过的回合（sid:depth——每个发送回合的 sid 唯一，跨链不会误挡）
+  const nudgeKeyRef = useRef('')
+  const planChainNudgedRef = useRef('')
+
   // 工具完成后触发续聊：轮询等工具执行（自动/授权）完成，全 done → 回填模型继续
   // 2026-08-04 重构（用户：「定多少才不会卡」）：死上限（2/8）→ 自然停止 + 兜底——只要模型还在调工具就继续（开发正常 10-20+ 轮）；
   // 停止条件：模型不调工具（toolCalls 空）/ 待授权 / 同工具重复 3 次（死循环）/ 40 轮总兜底
@@ -219,6 +290,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
           void retryFailedTurnRef.current?.()
           return
         }
+        // 2026-12-03（601s 收口）：模型只回话不调工具——工具链的尽头不能静默放手。
+        // 补催已发出时 send 会开新回合接管 working（这里直接 return，不 release）。
+        if (chainEndGuard(depth, sid)) return
         releaseWorking()
         return
       }
@@ -299,6 +373,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     const calls = lastMsg.toolCalls ?? []
     if (calls.length === 0) {
+      // 2026-12-03（601s 收口）：与循环内 early-exit 同源（防御性第二出口——正常路径走不到，
+      // lastMsg 无工具时循环第一次迭代就退出了；保留以确保未来改动不会重新打开静默死口）。
+      if (chainEndGuard(depth, sid)) return
       releaseWorking()
       return
     }
