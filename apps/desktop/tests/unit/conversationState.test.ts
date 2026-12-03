@@ -25,6 +25,7 @@ import {
   completionEvidenceComplete,
   decideProgressGuarantee,
   derivePlannedFiles,
+  inPlannedFiles,
   plannedComplete,
   isSideEffectAction,
   isLocalhostCommand,
@@ -1805,5 +1806,30 @@ describe('2026-12-03 计划清单形态回归（产物写到根 vs 任务目录�
       '/test/task',
     )
     expect([...files]).toEqual(['sub/x.js'])
+  })
+
+  // 2026-12-03（#244 回归，root-out-write 探针转红）：清单存**根相对形态**后，消费方
+  // （useChatStream 的 inPlannedFiles）仍把待检路径 trustPath 绝对化再比对——普通相对路径
+  // 'world.js' 靠末段匹配恰好成立，但带 `..` 的根外计划项 '../escaped.txt' 两端形态
+  // （'/…/escaped.txt' vs '../escaped.txt'）既非相等也不满足任何 endsWith → 判定「不在清单」
+  // → 批准后的 write 被偏离清单拦截（root-out-write 探针：已批准仍被拦、无卡可点、180s 超时）。
+  it('回归：清单存相对形态时，绝对化后的待检路径仍能命中（含 ../ 根外计划项）', () => {
+    const s = initialState()
+    s.plannedFiles = new Set(['../escaped.txt'])
+    // 生产调用形态：action.path 来自 trustPath('../escaped.txt') = '/test/task/../escaped.txt'
+    expect(
+      inPlannedFiles(s, { name: 'write', path: '/test/task/../escaped.txt' }, '/test/task'),
+    ).toBe(true)
+    // 根内普通文件两种形态都必须命中（原有用例不回归）
+    const s2 = initialState()
+    s2.plannedFiles = new Set(['world.js'])
+    expect(inPlannedFiles(s2, { name: 'write', path: '/test/task/world.js' }, '/test/task')).toBe(
+      true,
+    )
+    expect(inPlannedFiles(s2, { name: 'write', path: 'world.js' }, '/test/task')).toBe(true)
+    // 根外项与根内项不得互相误配（负对照：安全边界不能放宽）
+    expect(
+      inPlannedFiles(s2, { name: 'write', path: '/test/task/../escaped.txt' }, '/test/task'),
+    ).toBe(false)
   })
 })

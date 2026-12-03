@@ -76,10 +76,20 @@ export function useEvidenceVerification(
         )
         const verified = await bridge.verify(commands, rootPath ?? null, planned)
         if (verified) {
+          // 2026-12-03（#244 回归，root-out-write 探针）：verifyCompletion 的覆盖判定用
+          // matchesPlannedPath 做「相等 / produced 末段匹配」。清单登记形态已改为根相对
+          // （'../escaped.txt'），而 existingFiles / producedFiles 是绝对路径——
+          // 带 `..` 前缀的相对项末段匹配不成立（'/…/escaped.txt'.endsWith('/../escaped.txt') false）
+          // → 已产出文件仍判 diff:planned-not-produced → 已解决卡不可达（探针 180 s 超时）。
+          // 修法：交 verifyCompletion 的 planned 用**与 existing 同一基准**的绝对形态
+          // （与上方传给 main 的 planned 同源），匹配退回相等/末段语义。
+          const plannedAbs = new Set(
+            [...stateRef.current.plannedFiles].map((p) => resolveSandboxPath(rootPath ?? '', p)),
+          )
           systemState = {
             verificationResults: verified.results ?? {},
             deriveDiffs,
-            plannedFiles: stateRef.current.plannedFiles,
+            plannedFiles: plannedAbs,
             producedFiles: stateRef.current.producedFiles,
             existingFiles: new Set(verified.existing ?? []),
           }

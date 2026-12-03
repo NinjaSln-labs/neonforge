@@ -676,7 +676,11 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       // S3（Q5 单源）：判定引用领域层 inPlannedFiles（plannedFiles 已 trustPath 绝对化——参数同样归一化后传入；
       // renderer 不再自写匹配逻辑——领域层相对/绝对/目录尾斜杠兼容）
       const inPlannedFiles = (p: unknown): boolean =>
-        inPlannedFilesDomain(stateRef.current, { name: 'write', path: trustPath(p) })
+        inPlannedFilesDomain(
+          stateRef.current,
+          { name: 'write', path: trustPath(p) },
+          rootPath ?? undefined,
+        )
       // 2026-08-07 用户纠正（「无害≠有用」）：pending 下**所有工具都不执行**——read/search 虽只读无害但没用
       // （用户决策未到——结果无意义——做了白做）——模型停（maybeContinue releaseWorking）等用户决策
       // 2026-08-08 问题 2 修复（feedback.log 标注——「又检测，而且这个显示出来了，咱们定的不显示」）：
@@ -695,6 +699,8 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           path: trustPath(tc.args?.path ?? tc.args?.filePath ?? ''),
         },
         inPlannedFiles(tc.args?.path ?? tc.args?.filePath),
+        undefined,
+        rootPath ?? undefined,
       )
       // 2026-11-24 V1.5-S4：文本标记兼容壳 confirmGate 已移除——工具执行只看领域 pending
       // （pendingBlocked——状态机冻结）与 canExecute 门（toolGate——目标/方案/清单/拒绝记忆/根边界）。
