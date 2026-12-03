@@ -768,6 +768,7 @@ export function actionNeedsApproval(a: ActionAttribute): boolean {
 export function sessionGate(
   s: ConversationState,
   action: ExecAction,
+  rootPath?: string,
 ): { ok: boolean; reason: string } {
   if (s.pending !== 'none') {
     return { ok: false, reason: `会话等待用户决策（${s.pending}）——此动作无效` }
@@ -799,7 +800,7 @@ export function sessionGate(
       reason: '批准方案清单为空——先重新 propose_plan 列出要写的文件，用户确认后再动手',
     }
   }
-  if ((action.name === 'write' || action.name === 'edit') && !inPlannedFiles(s, action)) {
+  if ((action.name === 'write' || action.name === 'edit') && !inPlannedFiles(s, action, rootPath)) {
     const approved = [...s.plannedFiles].map((p) => p.split('/').pop()).join('、')
     return {
       ok: false,
@@ -837,11 +838,55 @@ export function isPathInsideRoot(path: string, rootPath: string): boolean {
   return p === r || p.startsWith(r + '/')
 }
 
-export function inPlannedFiles(s: ConversationState, action: ExecAction): boolean {
-  const p = normalizeComparePath(action.path)
+/**
+ * 清单匹配判定（Q5 单源——S3 统一：renderer 引用本函数，消除双实现；相对/绝对/目录尾斜杠兼容）
+ *
+ * 2026-12-03（#244 回归修复）：清单登记形态统一为「根相对」后（derivePlannedFiles 归一 +
+ * approve-files 不再 trustPath 绝对化），匹配侧必须把两端拉回同一形态再比：
+ * 待检路径来自 renderer 的 trustPath（绝对形态，如 `/test/task/../escaped.txt`），
+ * 清单项是根相对（如 `../escaped.txt`）。普通相对项（`world.js`）靠末段匹配恰好成立，
+ * 但带 `..` 的根外项（`../escaped.txt`）两端既不相等也不满足任何 endsWith →
+ * 已批准的根外 write 被「不在批准清单」拦截（root-out-write 探针 180s 超时）。
+ *
+ * 修法：传入 rootPath 时，把两端都归成**根相对形态**（`toRootRelative`），再走原有
+ * 相等/末段匹配。根内绝对 → 根相对；根外绝对保留 `..` 前缀（如 `/test/escaped.txt` → `../escaped.txt`），
+ * 与登记侧形态完全一致。不传 rootPath 时保持原行为（纯逻辑单测/历史调用方不受影响）。
+ */
+export function inPlannedFiles(
+  s: ConversationState,
+  action: ExecAction,
+  rootPath?: string,
+): boolean {
+  /** 绝对路径 → 根相对形态（含 `..` 前缀）；相对形态原样归一。 */
+  const toRootRelative = (raw: unknown): string => {
+    const f = normalizeComparePath(raw)
+    if (!f || !rootPath) return f
+    const r = normalizeComparePath(rootPath)
+    if (!r) return f
+    // 相对形态（含 `../x`）没有基准，原样比较——它与登记侧同为根相对，天然同形态。
+    if (!f.startsWith('/')) return f
+    if (f === r) return ''
+    // 根内绝对 → 根相对（与登记侧一致）
+    if (f.startsWith(r + '/')) return f.slice(r.length + 1)
+    // 根外：算从根到目标的相对段（向上 `..` 的个数 + 目标段）
+    const rootSegs = r.split('/').filter(Boolean)
+    const fileSegs = f.split('/').filter(Boolean)
+    let common = 0
+    while (
+      common < rootSegs.length &&
+      common < fileSegs.length &&
+      rootSegs[common] === fileSegs[common]
+    ) {
+      common++
+    }
+    const ups = rootSegs.length - common
+    const rest = fileSegs.slice(common).join('/')
+    return (ups > 0 ? '../'.repeat(ups) : '') + rest
+  }
+  const p = toRootRelative(action.path)
   if (!p) return false
   return [...s.plannedFiles].some((raw) => {
-    const f = normalizeComparePath(raw)
+    const f = toRootRelative(raw)
     return f === p || f.endsWith('/' + p) || p.endsWith('/' + f)
   })
 }
@@ -969,8 +1014,9 @@ export function canExecute(
   action: ExecAction,
   inPlanned: boolean,
   policy?: ActionGatePolicy,
+  rootPath?: string,
 ): ExecuteGateResult {
-  const gate = sessionGate(s, action)
+  const gate = sessionGate(s, action, rootPath)
   if (!gate.ok) return { ...gate, deniedBy: 'session-gate' }
   // 2026-11-24 审计：清单为空不再等同于「无文件边界」——sessionGate 已拒绝空清单方案下的 write/edit；
   // 这里保持 inPlanned 原样（空清单时唯一能到达的非文件动作不受影响）。
