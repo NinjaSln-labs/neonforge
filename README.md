@@ -123,10 +123,10 @@ Session Timeline BC      — 全步骤统一记录（可观测性——JSONL）
 ## 测试
 
 ```bash
-npx vitest run                            # L1 领域逻辑（977）
+npx vitest run                            # L1 领域逻辑（1205）
 npx tsc -p tsconfig.json --noEmit         # L2 契约（renderer + main）
 npx tsc -p tsconfig.main.json --noEmit    # L2 主进程契约
-npx playwright test --project=interaction # L3 组件交互（98 用例 / 95 运行 + 3 跳过）
+npx playwright test --project=interaction # L3 组件交互（136 用例 + 3 跳过）
 npx playwright test                       # L5 视觉 + L3（本地手动）
 NF_TEST_KEY=<key> node e2e-suite.mjs      # L4 真实 API E2E（前置：mkdir -p /tmp/nf-e2e-test）
 ```
@@ -167,7 +167,7 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node install.js
 ## 已知限制（V1）
 
 - **断点续做范围**：重启后恢复对话消息 + 问题台账（目标/已授权）+ **批准文件清单（D3——批准事实跨重启：重启后写清单内文件不需重新批量授权）；确认状态与执行进度不跨重启**（复开从目标澄清重新走——安全回退；会话快照持久化在 V2）
-- **打包版 LSP 降级**：dev 模式 LSP 完整可用；打包版若系统未装 `typescript-language-server` 则 LSP 工具提示未连接——对话 / 工具 / 交付主链路不受影响
+- **LSP 随包分发**：dev 与打包版均自带 `typescript-language-server` + `typescript`（`build.extraResources` → `resources/lsp/server`，2026-11 修复）；仅当用户环境异常时才降级，且不影响对话 / 工具 / 交付主链路
 - macOS 未签名（见上）；Windows / Linux 打包目标已配置未实测
 - 单实例锁按应用作用域；测试环境注意残留实例（见 CI 脚本）
 

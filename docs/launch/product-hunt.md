@@ -1,6 +1,7 @@
 # Product Hunt / 渠道发布素材（NeonForge 草稿）
 
 > 2026-08-16（#5 产出草稿——待发布时取用；PH 发布通常配合 Landing 上线后）
+> **2026-12-04 修订**：按仓库事实修正首字数据（275/118 无基线出处 → 改引 2026-11-22 证据卡）与模型表述，详见 `AUDIT-2026-12-04.md`
 > 标语参考：你之所向，我之所往；你之所定，我之所行
 
 ## Product Hunt
@@ -16,8 +17,10 @@
   > We built NeonForge to answer one question: can a non-coder "say the problem and get the result"
   > with a real approval loop standing guard? Three design decisions shaped it —
   > confirmation cards as progression gates, host-enforced write boundaries (approved file plan,
-  > survives restarts), and single-model deep integration (KV-cache preheating: first-token 275ms → 118ms).
-  > Our design-notes series covers each: [link Blog 1 预热] [link Blog 2 LSP 精准注入] [link Blog 3 只做 DeepSeek].
+  > survives restarts), and single-model family deep integration (KV-cache preheating:
+  > deterministic prefixing so the server-side cache keeps hitting; first-token p50 392ms against
+  > the official DeepSeek API from our baseline card).
+  > Our design-notes series covers each: [link Blog 1 预热] [link Blog 2 LSP 精准注入] [link Blog 3 只做 DeepSeek 模型家族].
   > Roadmap is public on GitHub Issues (label `roadmap`).
 - **首图（Gallery）**：主界面截图（对话+确认卡+授权卡+文件树）/ 迷你流程动图（说出问题→确认→交付）
 - **标记**：Mac · Developer Tools · AI Agent
@@ -29,7 +32,7 @@
 | ----------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------- |
 | HN（Show HN）                       | 标题：Show HN: NeonForge — AI problem workbench for DeepSeek（确认卡门槛 + 批准文件计划） | 同上工程故事 + 下载直链             |
 | Twitter/X                           | 短帖 + 动图                                                                               | 标语 + Releases 链接 + Roadmap 链接 |
-| Reddit（r/LocalLLaMA / r/aiagents） | 技术向：单模型深度集成 + KV 预热实测                                                      | 同上                                |
+| Reddit（r/LocalLLaMA / r/aiagents） | 技术向：单模型家族深度集成 + KV 前缀确定性                                                | 同上                                |
 | 中文社区（知乎/掘金）               | Blog 系列中文版发布                                                                       | 平台后定                            |
 
 ## 待拍板/待补
