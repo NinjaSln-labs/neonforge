@@ -578,6 +578,7 @@ export default function ConversationPanel({
       stateRef,
       streamingRef,
       streamingSidRef,
+      stuckStateRef,
       suspendRoundRef,
       tlog,
       trustPath,
