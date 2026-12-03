@@ -97,7 +97,10 @@
         "dmg",
         "zip"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "NeonForge 需要访问局域网内的模型网关（如你自建的 Magpie / 本地代理端点）来使用 AI 搭档。若你只用云端端点，可拒绝此权限。"
+      }
     },
     "win": {
       "target": [
