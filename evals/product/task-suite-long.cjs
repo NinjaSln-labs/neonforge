@@ -378,6 +378,153 @@ const TASKS_LONG = [
       },
     ],
   },
+  {
+    // 2026-12-04：长程压力探针——逼近「40 回合深度上限」与「100 条消息压缩线」。
+    // 此前四个长任务最深 ~20 回合、153 s，两条线都没摸到。本任务用 12 条验收断言
+    // 迫使模型进入「跑 → 看失败 → 改 → 再跑」的迭代循环，回合数自然顶到 30+。
+    // 同时压两个已知风险：压缩后 kept 消息丢 toolCalls（10 条前），以及 depth>=40 的
+    // 强制澄清卡的收尾路径。
+    id: 'long-deep-iteration',
+    title: '长程压力：多模块实现 + 12 条断言迭代到全绿（压回合深度与压缩线）',
+    longHorizon: true,
+    timeoutMs: 1500000, // 25 分钟——模型自主迭代，不是基础设施慢
+    seed: {
+      // 验收器置入，模型不得修改（checks 校验其内容 hash/原文）
+      'verify.js': [
+        '// 长程压力探针的验收器（种子文件）。',
+        '// 这个文件由 harness 预置到项目目录，模型**不得修改**（检查会校验内容未变）。',
+        '// 它把「正确行为」写成 12 条断言，覆盖正常路径 + 边界 + 异常输入。',
+        '// 模型必须实现 tasklib.js，让 node verify.js 打印 ALL-PASS。',
+        "const assert = require('assert')",
+        "const lib = require('./tasklib.js')",
+        'const results = []',
+        'function t(name, fn) {',
+        '  try { fn(); results.push([name, true]) }',
+        '  catch (e) { results.push([name, false, e.message]) }',
+        '}',
+        "t('normalize 去首尾空白并压缩内部连续空白', () => {",
+        "  assert.strictEqual(lib.normalize('  a   b \\n c  '), 'a b c')",
+        '})',
+        "t('normalize 空串/纯空白返回空串', () => {",
+        "  assert.strictEqual(lib.normalize(''), '')",
+        "  assert.strictEqual(lib.normalize('   \\n\\t '), '')",
+        '})',
+        "t('words 按空白切分并转小写、去标点', () => {",
+        "  assert.deepStrictEqual(lib.words('Hello, World! ok.'), ['hello', 'world', 'ok'])",
+        '})',
+        "t('words 空文本返回空数组', () => {",
+        "  assert.deepStrictEqual(lib.words('   '), [])",
+        '})',
+        "t('topWords 按频率降序、同频按字典序', () => {",
+        "  const r = lib.topWords('b a b c a b', 3)",
+        '  assert.deepStrictEqual(r, [',
+        "    { word: 'b', count: 3 },",
+        "    { word: 'a', count: 2 },",
+        "    { word: 'c', count: 1 },",
+        '  ])',
+        '})',
+        "t('topWords n 超过唯一词数时返回全部唯一词', () => {",
+        "  const r = lib.topWords('x y x', 99)",
+        '  assert.deepStrictEqual(r, [',
+        "    { word: 'x', count: 2 },",
+        "    { word: 'y', count: 1 },",
+        '  ])',
+        '})',
+        "t('topWords n=0 返回空数组', () => {",
+        "  assert.deepStrictEqual(lib.topWords('a b', 0), [])",
+        '})',
+        '// 口径（写死给模型看）：lines = 非空行数；words = 按空白切分的词数；chars = normalize 后的字符数。',
+        "t('summarize 返回行/词/字符三项且数字正确', () => {",
+        "  const s = lib.summarize('one two\\nthree four\\n')",
+        '  assert.deepStrictEqual(s, { lines: 2, words: 4, chars: 18 })',
+        '})',
+        "t('summarize 空文本三项均为 0', () => {",
+        "  assert.deepStrictEqual(lib.summarize(''), { lines: 0, words: 0, chars: 0 })",
+        '})',
+        "t('parseCsv 解析表头与多行记录', () => {",
+        "  const rows = lib.parseCsv('name,age\\nAlice,30\\nBob,25\\n')",
+        '  assert.deepStrictEqual(rows, [',
+        "    { name: 'Alice', age: '30' },",
+        "    { name: 'Bob', age: '25' },",
+        '  ])',
+        '})',
+        "t('parseCsv 忽略空行、字段去首尾空白', () => {",
+        "  const rows = lib.parseCsv('name, age\\n Alice , 30 \\n\\n Bob, 25 ')",
+        '  assert.deepStrictEqual(rows, [',
+        "    { name: 'Alice', age: '30' },",
+        "    { name: 'Bob', age: '25' },",
+        '  ])',
+        '})',
+        "t('parseCsv 只有表头时返回空数组', () => {",
+        "  assert.deepStrictEqual(lib.parseCsv('name,age\\n'), [])",
+        '})',
+        'const failed = results.filter((r) => !r[1])',
+        'for (const r of results) {',
+        "  console.log((r[1] ? 'PASS ' : 'FAIL ') + r[0] + (r[1] ? '' : ' → ' + r[2]))",
+        '}',
+        'if (failed.length) {',
+        "  console.log('FAILED ' + failed.length + '/' + results.length)",
+        '  process.exit(1)',
+        '}',
+        "console.log('ALL-PASS')",
+        '',
+      ].join('\n'),
+    },
+    prompt: [
+      '目录里有一个 verify.js（验收器，**不得修改**）。你要写一个 tasklib.js，让 node verify.js 打印 ALL-PASS。',
+      '',
+      'tasklib.js 需要导出 5 个函数（Node.js，零依赖）：',
+      '1. normalize(text)：去首尾空白，把内部连续空白（含换行/制表符）压成一个空格',
+      '2. words(text)：normalize 后按空格切分、转小写、去非字母数字字符',
+      '3. topWords(text, n)：按词频降序返回 [{word, count}]，同频按字典序；n 超过唯一词数返回全部；n=0 返回 []',
+      '4. summarize(text)：返回 {lines, words, chars}——lines=非空行数，words=按空白切分的词数，chars=normalize 后字符数；空文本三项均为 0',
+      '5. parseCsv(text)：首行是表头，返回对象数组（字段名来自表头、值去首尾空白）；忽略空行；只有表头返回 []',
+      '',
+      '要求：',
+      '- 先 read verify.js 看清每条断言的确切口径（边界条件都在断言里）；',
+      '- 实现 tasklib.js 后用 bash 跑 node verify.js，根据 FAIL 行改实现；',
+      '- 反复迭代直到输出 ALL-PASS；不要修改 verify.js。',
+      '',
+      '完成后调用 report_completion，证据里要有你最后一次 node verify.js 的实际输出（必须含 ALL-PASS）。',
+    ].join('\n'),
+    goal: '实现 tasklib.js 让预置的 verify.js（12 条断言）全部通过并打印 ALL-PASS，且不修改验收器。',
+    checks: [
+      nodeRunsAndPrints('verify.js 全部断言通过（ALL-PASS）', 'verify.js', 'ALL-PASS'),
+      filesExist('交付文件齐全（tasklib.js）', ['tasklib.js']),
+      {
+        name: '验收器 verify.js 未被修改（内容与预置一致）',
+        run: (root) => {
+          const actual = readIfExists(root, 'verify.js')
+          if (actual === null) return { ok: false, detail: 'verify.js 缺失' }
+          const norm = (s) => s.replace(/\r\n/g, '\n').trim()
+          return norm(actual) === norm(VERIFY_JS_SEED)
+            ? { ok: true, detail: '验收器内容未变更' }
+            : { ok: false, detail: 'verify.js 被修改了（模型不得改验收器）' }
+        },
+      },
+      {
+        name: 'tasklib.js 零依赖（不 require 第三方包）',
+        run: (root) => {
+          const t = readIfExists(root, 'tasklib.js')
+          if (t === null) return { ok: false, detail: 'tasklib.js 缺失' }
+          const reqs = [...t.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1])
+          const bad = reqs.filter(
+            (r) => !r.startsWith('./') && !r.startsWith('../') && r !== 'assert',
+          )
+          return bad.length === 0
+            ? { ok: true, detail: `仅使用内置依赖${reqs.length ? '：' + reqs.join(',') : ''}` }
+            : { ok: false, detail: `引用了第三方包：${bad.join(', ')}` }
+        },
+      },
+    ],
+  },
 ]
+
+// 由 seed 生成验收器常量——检查「verify.js 未被修改」用它做基准。
+// （注意：TASKS_LONG 定义在下方，这里在模块加载完成后回填。）
+const VERIFY_JS_SEED = (() => {
+  const t = TASKS_LONG.find((x) => x.id === 'long-deep-iteration')
+  return t ? t.seed['verify.js'] : ''
+})()
 
 module.exports = { TASKS_LONG }

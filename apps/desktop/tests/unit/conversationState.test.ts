@@ -1615,6 +1615,49 @@ describe('system_clarify 决策点（ADR-010）', () => {
     expect(forcedClarifyUnderlying('system_clarify')).toBe('goal')
   })
 
+  // 2026-12-04：41 回合深度探针暴露——T4 深度上限时 pending='none' 但 goal+plan 已确认，
+  // 按 goal 包装会让「确认」重置 planConfirmed（方案被静默作废，任务到不了已解决卡）。
+  it('T4 深度上限：goal+plan 都已确认时强制卡按 plan 包装（不重置方案）', () => {
+    // 核心场景：目标与方案已确认、任务未宣布解决——确认卡必须表示「继续执行方案」而非「换目标」
+    expect(
+      forcedClarifyUnderlying('none', {
+        goalConfirmed: true,
+        planConfirmed: true,
+        resolutionConfirmed: false,
+      }),
+    ).toBe('plan')
+    // 负对照 1：方案尚未确认（模型停在了方案之前）→ 仍需先对齐方向（goal）
+    expect(
+      forcedClarifyUnderlying('none', {
+        goalConfirmed: true,
+        planConfirmed: false,
+        resolutionConfirmed: false,
+      }),
+    ).toBe('goal')
+    // 负对照 2：目标都没确认 → 按 goal（原语义）
+    expect(
+      forcedClarifyUnderlying('none', {
+        goalConfirmed: false,
+        planConfirmed: false,
+        resolutionConfirmed: false,
+      }),
+    ).toBe('goal')
+    // 负对照 3：解决已确认却还在循环 → 是真正的方向问题，按 goal
+    expect(
+      forcedClarifyUnderlying('none', {
+        goalConfirmed: true,
+        planConfirmed: true,
+        resolutionConfirmed: true,
+      }),
+    ).toBe('goal')
+    // 不传 flags 时保持原行为（向后兼容——其他调用方/快照恢复路径）
+    expect(forcedClarifyUnderlying('none')).toBe('goal')
+    // pending 为协商点时不受 flags 影响
+    expect(forcedClarifyUnderlying('plan', { goalConfirmed: true, planConfirmed: true })).toBe(
+      'plan',
+    )
+  })
+
   it('D-7：setPending 拒绝非法 underlying（快照恢复不会因它整份丢弃）', () => {
     expect(() =>
       setPending(initialState(), 'system_clarify', {
