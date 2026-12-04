@@ -10,6 +10,8 @@ import {
   shouldNudgeProposeAfterResearch,
   shouldNudgeProposeAfterPlanReject,
   shouldNudgeReportAfterEvidenceMissing,
+  detectChainStall,
+  initialChainStallState,
 } from '../../src/domain/agentLoop'
 
 // 领域层：progress-aware 卡住检测（2026-08-06 DDD 落地——行业调研 tavily+serper 双源：activity≠progress + 连续无进展升级 + needs-human）
@@ -547,5 +549,93 @@ describe('shouldNudgeReportAfterEvidenceMissing（证据门拒后催再 report�
     expect(shouldNudgeReportAfterEvidenceMissing({ ...base, alreadyNudged: true }).nudge).toBe(
       false,
     )
+  })
+})
+
+// 2026-12-04（用户裁定「长程任务不应该限制回合」）：工具链停滞判定——替代旧的 depth>=40 硬闸。
+// 契约：只看进展不看轮数；有副作用产出即重置；连续 8 轮无产出 → escalate；升级 2 次 → needs-human。
+describe('detectChainStall（工具链停滞——替代回合数硬闸）', () => {
+  const readCall = { name: 'read', status: 'done', command: '' }
+  const writeCall = { name: 'write', status: 'done', file: 'a.js', command: '' }
+  const bashInstall = { name: 'bash', status: 'done', command: 'npm install' }
+
+  const run = (
+    calls: Array<{ name: string; status: string; file?: string; command?: string }>,
+    prev: typeof initialChainStallState,
+  ) => detectChainStall({ toolCalls: calls, prev })
+
+  it('空转很多轮也不会「按轮数交卷」——只有连续无产出才升级', () => {
+    // 15 轮连续 read（无产出）：第 8 轮 escalate、第 9 轮起重新计数、第 16 轮再次 escalate（不转人工）
+    let st = initialChainStallState
+    let escalations = 0
+    for (let i = 0; i < 15; i++) {
+      const r = run([readCall], st)
+      st = r.state
+      if (r.event?.type === 'escalate') escalations++
+      expect(r.event?.type).not.toBe('needs-human') // 15 轮远超旧 40 轮硬闸的一半，但绝不转人工
+    }
+    expect(escalations).toBe(1) // 第 8 轮一次；第 16 轮还没到
+  })
+
+  it('连续无产出：8 轮 escalate ×1、16 轮 ×2、24 轮转人工（8×3）', () => {
+    let st = initialChainStallState
+    const events: Array<string | undefined> = []
+    for (let i = 0; i < 24; i++) {
+      const r = run([readCall], st)
+      st = r.state
+      events.push(r.event?.type)
+    }
+    // 事件序列：第 8/16 轮 escalate、第 24 轮 needs-human（其余为 no-progress）
+    expect(events.filter((e) => e === 'escalate')).toHaveLength(2)
+    expect(events.filter((e) => e === 'needs-human')).toHaveLength(1)
+    expect(events[7]).toBe('escalate')
+    expect(events[15]).toBe('escalate')
+    expect(events[23]).toBe('needs-human')
+  })
+
+  it('任一轮有副作用产出 → 计数与升级全部重置（恢复即重置）', () => {
+    let st = initialChainStallState
+    // 先累积到升级一次
+    for (let i = 0; i < 8; i++) st = run([readCall], st).state
+    expect(st.escalations).toBe(1)
+    // 一次 write 成功 → 全部清零
+    const r = run([writeCall], st)
+    expect(r.event).toBeUndefined()
+    expect(r.state).toEqual(initialChainStallState)
+  })
+
+  it('bash 安装类成功算进展（与 StuckDetector 同源）；只读 bash 不算', () => {
+    expect(run([bashInstall], initialChainStallState).state).toEqual(initialChainStallState)
+    const readBash = { name: 'bash', status: 'done', command: 'cat a.txt' }
+    let st = initialChainStallState
+    for (let i = 0; i < 7; i++) st = run([readBash], st).state
+    expect(st.noProgressStreak).toBe(7) // 只读 bash 不重置
+  })
+
+  it('失败的工具不重置计数（失败重试 ≠ 进展）', () => {
+    let st = initialChainStallState
+    for (let i = 0; i < 7; i++) st = run([readCall], st).state
+    expect(st.noProgressStreak).toBe(7)
+    const failedWrite = { name: 'write', status: 'error' }
+    const r = run([failedWrite], st)
+    // 第 8 轮：失败 write 不算进展 → 计数到 8 触发 escalate（状态清零——升级后重新计数）
+    expect(r.event?.type).toBe('escalate')
+    expect(r.state.escalations).toBe(1)
+  })
+
+  it('escalate 文案带剩余规划文件提示', () => {
+    let st = initialChainStallState
+    for (let i = 0; i < 7; i++) st = run([readCall], st).state
+    const r = detectChainStall({
+      toolCalls: [readCall],
+      prev: st,
+      hasRemainingPlanned: true,
+      remainingCount: 3,
+    })
+    expect(r.event?.type).toBe('escalate')
+    if (r.event?.type === 'escalate') {
+      expect(r.event.message).toContain('规划文件还有 3 个没写')
+      expect(r.event.message).toContain('write/edit')
+    }
   })
 })

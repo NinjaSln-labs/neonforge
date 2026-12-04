@@ -1492,9 +1492,24 @@ describe('无进展对话检测（ADR-010 T1/T2）', () => {
     // A-025 领域修复断言：resolution 确认后 planConfirmed 重置——下一任务的 plan 卡可渲染
     expect(s.planConfirmed).toBe(false)
   })
-  it('T4：turnCount ≥ 40 → 直接 forced-clarify', () => {
-    expect(detectUnproductiveDialogue(initialState(), 40)).toBe('forced-clarify')
-    expect(detectUnproductiveDialogue(initialState(), 39)).toBeNull()
+  // 2026-12-04（用户裁定「长程任务不应该限制回合」）：T4 回合数上限已撤销。
+  // 产品终止条件只有「任务完成」或「推进不下去转人工」——回合数不是语义。
+  // 推进不下去的判定下沉到 agentLoop.detectChainStall（见 agentLoop.test.ts）。
+  it('T4 已撤销：没有回合数即强制澄清的路径（协商循环检测保持不变）', () => {
+    const s = initialState()
+    // 旧实现 turnCount>=40 → forced-clarify；现在该函数不再接受回合数，
+    // 空状态下无论跑多少轮都应返回 null（不会有「到点交卷」）。
+    expect(detectUnproductiveDialogue(s)).toBeNull()
+    // 协商循环语义仍在：同决策点重复 2 次 → loop-guard；3 次 → 强制澄清
+    let twice = initialState()
+    twice = setPending(twice, 'goal')
+    twice = setPending(twice, 'goal')
+    expect(detectUnproductiveDialogue(twice)).toBe('loop-guard')
+    let thrice = initialState()
+    thrice = setPending(thrice, 'goal')
+    thrice = setPending(thrice, 'goal')
+    thrice = setPending(thrice, 'goal')
+    expect(detectUnproductiveDialogue(thrice)).toBe('forced-clarify')
   })
 })
 

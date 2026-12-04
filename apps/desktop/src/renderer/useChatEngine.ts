@@ -8,6 +8,7 @@ import {
   detectUnproductiveDialogue,
   forcedClarifyUnderlying,
   isConsumedProposal,
+  matchesPlannedPath,
   noteUserTextReply,
   shouldStopContinuation,
   type CompletionClaim,
@@ -17,9 +18,12 @@ import {
   type SystemClarifyProposal,
 } from '../domain/conversationState'
 import {
+  detectChainStall,
   evaluateTurnProgress,
+  initialChainStallState,
   isApprovalIntent,
   isConfirmIntent,
+  type ChainStallState,
   type StuckState,
 } from '../domain/agentLoop'
 import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conversationHistory'
@@ -249,13 +253,18 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   // 已补催过的回合（sid:depth——每个发送回合的 sid 唯一，跨链不会误挡）
   const nudgeKeyRef = useRef('')
   const planChainNudgedRef = useRef('')
+  // 2026-12-04：工具链停滞计数（替代 depth>=40 硬闸）——跨越整个任务链累积，
+  // 任一轮有副作用产出即重置（detectChainStall 的恢复语义）。新用户回合在 send 里清零。
+  const chainStallRef = useRef<ChainStallState>(initialChainStallState)
 
   // 工具完成后触发续聊：轮询等工具执行（自动/授权）完成，全 done → 回填模型继续
   // 2026-08-04 重构（用户：「定多少才不会卡」）：死上限（2/8）→ 自然停止 + 兜底——只要模型还在调工具就继续（开发正常 10-20+ 轮）；
-  // 停止条件：模型不调工具（toolCalls 空）/ 待授权 / 同工具重复 3 次（死循环）/ 40 轮总兜底
+  // 停止条件：模型不调工具（toolCalls 空）/ 待授权 / 同工具重复 3 次（死循环）
+  // 2026-12-04（用户裁定「长程任务不应该限制回合」）：**删除 depth>=40 回合硬闸**——回合数不是终止条件。
+  // 工具链的「推进不下去」由 detectChainStall 承担（连续 8 轮无副作用产出 → 补催；升级 2 次 → 转人工）。
   const maybeContinue = async (depth: number, sid: number) => {
     const ctx = chatRef.current
-    if (!ctx || depth >= 40 || sessionRef.current !== sid) return
+    if (!ctx || sessionRef.current !== sid) return
     // 2026-08-05 用户反馈 3（处理中可发送）：工具执行期间保持 working=true（状态栏「搭档处理中」）——send 守卫/停止按钮可感知模型仍在干活；
     // 原工具执行间隙 working=false → 用户发送放行 → 新旧对话并发（未知问题）
     workingRef.current = true
@@ -421,30 +430,127 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     } catch {
       /* 预算查询失败不阻断续聊（与 send 一致） */
     }
+    // 2026-12-04（替代旧 depth>=40 硬闸）：**工具链停滞判定**——只看进展，不看轮数。
+    // 每轮工具链结束、续聊前评估：本轮有无副作用产出（write/edit 成功、bash 安装/验证成功）。
+    // 连续 8 轮无产出 → escalate（silent 补一句「直接改文件」）；升级 2 次仍无产出 → needs-human
+    // （状态栏提示 + 停链等用户），而不是按回合数一刀切。
+    const stallView = calls.map((c) => ({
+      name: c.name,
+      status: c.status ?? '',
+      file: c.file,
+      command: String((c.args as { command?: string } | undefined)?.command ?? ''),
+    }))
+    const plannedRaw = [...stateRef.current.plannedFiles]
+    const producedSet = new Set(stateRef.current.producedFiles)
+    const hasRemainingPlanned = plannedRaw.some((f) => !matchesPlannedPath(f, producedSet))
+    const stall = detectChainStall({
+      toolCalls: stallView,
+      prev: chainStallRef.current,
+      hasRemainingPlanned,
+      remainingCount: plannedRaw.filter((f) => !matchesPlannedPath(f, producedSet)).length,
+    })
+    chainStallRef.current = stall.state
+    if (stall.event?.type === 'escalate') {
+      tlog('stuck.escalated', { message: stall.event.message, source: 'chain-stall' }, 'system')
+      onActionPromiseHint?.(null)
+      releaseWorking()
+      void sendRef.current?.({ silent: true, text: stall.event.message })
+      return
+    }
+    if (stall.event?.type === 'needs-human') {
+      tlog('stuck.needs_human', { message: stall.event.message, source: 'chain-stall' }, 'system')
+      onActionPromiseHint?.(stall.event.message)
+      releaseWorking()
+      return
+    }
     await runChat(toolMsgs, depth + 1, sid)
   }
 
-  // 多轮工具循环：模型返回 tool_call → 执行 → 结果回填 → 续聊（2026-08-04 重构：自然停止——模型不调工具/待授权/死循环检测；40 轮总兜底）
-  const runChat = async (msgs: HistoryMessage[], depth: number, sid: number) => {
+  /**
+   * 2026-12-04：**压缩可复用入口**（从 send 内联抽出）。
+   *
+   * 删除回合硬闸后，长任务链可以跑任意多轮——历史上只有 `send()`（用户回合）检查压缩，
+   * 工具链递归 (`runChat`) 从不检查，一条超长工具链会把 history 推到 100 条以上而永不压缩
+   * （2026-12-04 41 轮探针 time 线无 compaction 事件即为该路径的表现）。
+   * 现在 `runChat` 每轮请求前也调用本函数。
+   *
+   * 返回压缩后的 history（未达阈值/未决授权/失败时原样返回——降级不阻塞）。
+   */
+  const compactIfNeeded = async (history: HistoryMessage[]): Promise<HistoryMessage[]> => {
+    const deferForApproval = hasUnresolvedApproval(messagesRef.current)
+    if (deferForApproval) {
+      // 不新增时间线事件类型（ADR-019 死事件清理纪律——不为偶发降级路径扩契约）；
+      // 诊断走 console，与 compaction 失败降级同路径。
+      console.log('[compaction] 存在未决授权卡——延后本轮压缩')
+      return history
+    }
+    if (history.length <= 100) return history
+    try {
+      const compacted = await window.neonforge.compaction.compact(history)
+      if (!compacted.ok) return history
+      // 压缩结果写回 messages state（150 条时只压一次；新消息累积到阈值再压——否则每轮重压）
+      setMessages((prev) => {
+        const tail = prev.slice(-2) // 当前轮新 user + streaming（压缩后保留）
+        return [
+          {
+            role: 'assistant',
+            content: '（早期对话已压缩——长对话自动摘要，最近 20 条保留）',
+            status: 'done' as const,
+            id: nextMsgId(),
+          },
+          ...compacted.kept
+            .filter((m) => m.content != null)
+            .map((m) => ({
+              role: m.role as 'user' | 'assistant',
+              content: m.content ?? '',
+              status: 'done' as const,
+              id: nextMsgId(),
+            })),
+          ...tail,
+        ]
+      })
+      setWorkingStage('已压缩长对话（摘要 + 最近 20 条）…')
+      return [
+        { role: 'user' as const, content: compacted.summary },
+        ...compacted.kept.map((m) => ({
+          role: m.role as 'user' | 'assistant',
+          content: m.content ?? '',
+          // 2026-08-21 ADR-007/provider 兼容：compaction 后保留 reasoning_content（DeepSeek V4 多轮 thinking 回放必须带——07 §2）
+          ...(m.role === 'assistant'
+            ? {
+                reasoning_content: (m as { reasoning_content?: string }).reasoning_content ?? '',
+              }
+            : {}),
+        })),
+      ]
+    } catch {
+      return history // 压缩失败 → 全量发送（降级不阻塞）
+    }
+  }
+
+  // 多轮工具循环：模型返回 tool_call → 执行 → 结果回填 → 续聊（2026-08-04 重构：自然停止——模型不调工具/待授权/死循环检测）
+  // 2026-12-04：删除「40 轮总兜底」——回合数不是终止条件；推进不下去由 detectChainStall。
+  const runChat = async (msgsInput: HistoryMessage[], depth: number, sid: number) => {
+    let msgs = msgsInput
     // 2026-08-04：当前活跃流 = 本 sid（停止后旧流 chunk 不再更新 UI）
     streamingSidRef.current = sid
     // V1.5 S2 A-017：每轮流开始复位挂起标记（防 stopGeneration/错误路径残留——stop 不触发 done 分支，
     // 若只在 done 复位，中断的轮会把挂起误带到下一轮 → 兄弟工具被错误挂起）。挂起只约束同轮兄弟调用。
     suspendRoundRef.current = false
-    // 2026-08-04 重构（用户：「定多少才不卡」根因——原 `depth > 4` 硬上限，开发工具链 5+ 轮必断）：40 轮总兜底（防死循环由 maybeContinue 重复检测承担）
-    if (depth > 40) {
-      // 2026-08-05：提前 return 释放 working（不经过 maybeContinue/finishError——防卡「搭档处理中」）
-      if (sessionRef.current === sid) {
-        workingRef.current = false
-        setWorking(false)
-        onWorkingChange?.(false)
-        setWorkingStage('就绪')
-      }
-      return
-    }
+    // 2026-08-04 重构（用户：「定多少才不卡」根因——原 `depth > 4` 硬上限，开发工具链 5+ 轮必断）：
+    // 2026-12-04（用户裁定「长程任务不应该限制回合」）：**删除 40 轮总兜底**——
+    // 产品目的是完成任务（或证明任务不可能完成），不是按轮次交卷。
+    // 「推进不下去」由 detectChainStall 判定（见 maybeContinue 尾部）；死循环由同工具重复检测承担。
     // 2026-11-15 代码审查修复：本轮上下文在请求前记录——失败回合的重试必须重放**本回合**。
     // 原只在 streamChat 成功后记录：第二回合失败时 chatRef 仍指向上一次成功回合，重试会丢掉
     // 失败的用户消息（重放上一轮）。失败后无续聊路径，记录失败回合上下文无副作用。
+    // 2026-12-04：工具链递归也过压缩（原先只有 send() 检查——超长工具链会永远不压缩）。
+    // 压缩先于 chatRef 记录：重试重放的也是压缩后的本回合上下文（与实际发送一致）。
+    //
+    // 只在**工具链续跑**轮（depth > 0）压：用户发起的回合（depth=0）在 send() 里已经压过——
+    // 两处都压会让同一回合对 compaction 后端发两次请求（压缩失败降级时 history 不变，
+    // 第二次调用立刻发生；2026-12-04 全量 L3 的 D-23 正对照实测 Received=2）。
+    if (depth > 0) msgs = await compactIfNeeded(msgs)
     chatRef.current = { msgs, depth }
     // 2026-11-24 审计：renderer 不再读取明文 Key——只判断「当前是否有可用 Key」；
     // 实际 Key 由 main 从 configStore/env/凭据文件读取并直接注入网关（config:get-key 已移除）。
@@ -604,13 +710,15 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         'assistant',
       )
       // ADR-010：无进展对话四级梯度（UAT-Sim A-024/A-025）——T1/T2 计数已在 setPendingState/message_sent 累积
-      // 2026-12-01 全量审计 D-12：**T4 总回合软上限必须接上真实回合数**。
-      // 原实现只传 state（turnCount 恒为 0）→ T4 分支永不触发；长任务链条到
-      // runChat 的 `depth > 40` 保护时**静默停摆**（只把 working 置回「就绪」，用户和模型
-      // 都不知道为什么停）。depth 是本任务链已发生的模型回合数（maybeContinue 每轮 +1），
-      // 正是 T4 要的「数量级」；传进去后第 40 回合由领域层给出 forced-clarify，
-      // 弹强制澄清卡把决定权交给用户，而不是悄悄结束。
-      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current, depth)
+      // 2026-12-01 全量审计 D-12：T4 总回合软上限接入真实回合数（depth）——当时长任务链到
+      // runChat 的 `depth > 40` 保护时静默停摆，T4 强制澄清卡是它的可见出口。
+      // 2026-12-04（用户裁定「长程任务不应该限制回合」）：**撤销 T4 回合数语义**——
+      // 回合数不是终止条件（产品目的是完成任务，或证明完成不了）。
+      // 旧 depth>=40 / depth>40 已删；工具链的推进不下去由 detectChainStall 承担
+      // （连续 8 轮无副作用产出 → 补催；升级 2 次 → 转人工）。
+      // detectUnproductiveDialogue 的 T1/T2（重复决策点/文本拒绝循环）**保持不变**——
+      // 那是协商循环的语义刹车，与回合数无关。
+      const dialogueVerdict = detectUnproductiveDialogue(stateRef.current)
       console.log(
         '[adr010] verdict=' +
           dialogueVerdict +
@@ -972,6 +1080,13 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setWorking(true)
     onWorkingChange?.(true)
     const sid = ++sessionRef.current // 新会话——旧会话事件/续聊失效
+    // 2026-12-04：新用户回合 = 新停滞评估窗口（上一条链的 8 轮无产出计数不带入——
+    // 用户给新指令本身就是干预，链起始应干净）。
+    //
+    // 但 silent（系统引导）**不是**用户干预——恰恰相反，链停滞的 escalate 补催本身走 silent send。
+    // 若在此无差别清零，补催一发出就丢掉 escalations 计数 → needs-human 永远不可达（升级无界）。
+    // 因此只在真实用户侧回合（非 silent、非卡按钮）清零；silent 补催延续原状态。
+    if (!silent && !opts?.fromCard) chainStallRef.current = initialChainStallState
     const history = buildHistory(messages)
     commitMessages([
       ...messagesRef.current,
@@ -1016,65 +1131,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     // 2026-08-07 无阶段重构 S4：stageHint（阶段指引注入）删除——无阶段体系
     // ticket 11 Compaction：对话历史超阈值（>100 条或 >200K 字符）→ 压缩为摘要 + 保留最近 20 条（上下文不丢）
-    // 2026-12-01 全量审计 D-23：**有未决授权卡时延后压缩**。压缩把消息拍平为纯文本并把
-    // kept 区间重写成无 toolCalls 的消息——待授权卡若落在被压缩区间会从 UI 与状态里消失，
-    // 对账 effect 随即静默清掉 pending='approval'，用户的授权决定蒸发。
-    // 跳过本轮即可（上下文原样发送），用户处理完授权后下一轮自然再压。
-    let chatHistory = history
-    const deferForApproval = hasUnresolvedApproval(messagesRef.current)
-    if (deferForApproval) {
-      // 不新增时间线事件类型（ADR-019 死事件清理纪律——不为偶发降级路径扩契约）；
-      // 诊断走 console，与 compaction 失败降级同路径。
-      console.log('[compaction] 存在未决授权卡——延后本轮压缩')
-    }
-    if (history.length > 100 && !deferForApproval) {
-      try {
-        const compacted = await window.neonforge.compaction.compact(history)
-        if (compacted.ok) {
-          // 2026-08-06 用户反馈「压缩条数够了就一直触发」：原只改本次发送 chatHistory，messages state 不变 → 每轮 send 都重新压缩
-          // （每轮重压早期上下文 → 上下文不稳定 + 浪费 token + 模型行为异常）；修复：压缩结果写回 messages state
-          // （早期压缩为摘要 + 保留最近 20 条）→ 压缩只触发一次，新消息累积到阈值才再压
-          setMessages((prev) => {
-            const tail = prev.slice(-2) // 当前轮新 user + streaming（压缩后保留）
-            return [
-              // 2026-08-06 用户「早期对话已压缩不要显示实际内容」：展示只提示压缩，summary 只进 API（738 行）——用户不读早期总结
-              {
-                role: 'assistant',
-                content: '（早期对话已压缩——长对话自动摘要，最近 20 条保留）',
-                status: 'done' as const,
-                id: nextMsgId(),
-              },
-              ...compacted.kept
-                .filter((m) => m.content != null)
-                .map((m) => ({
-                  role: m.role as 'user' | 'assistant',
-                  content: m.content ?? '',
-                  status: 'done' as const,
-                  id: nextMsgId(),
-                })),
-              ...tail,
-            ]
-          })
-          chatHistory = [
-            { role: 'user' as const, content: compacted.summary },
-            ...compacted.kept.map((m) => ({
-              role: m.role as 'user' | 'assistant',
-              content: m.content ?? '',
-              // 2026-08-21 ADR-007/provider 兼容：compaction 后保留 reasoning_content（DeepSeek V4 多轮 thinking 回放必须带——07 §2）
-              ...(m.role === 'assistant'
-                ? {
-                    reasoning_content:
-                      (m as { reasoning_content?: string }).reasoning_content ?? '',
-                  }
-                : {}),
-            })),
-          ]
-          setWorkingStage('已压缩长对话（摘要 + 最近 20 条）…')
-        }
-      } catch {
-        /* 压缩失败 → 全量发送（降级不阻塞） */
-      }
-    }
+    // 2026-12-04：逻辑收敛到 compactIfNeeded（工具链递归 runChat 也调用——原先只有这里检查，
+    // 超长工具链永不压缩）。
+    const chatHistory = await compactIfNeeded(history)
     try {
       // 2026-08-04 修复（流式链互斥）：send 链占锁——其他链（授权续聊）排队，防 chunk 交错
       const release = await acquireChain()
