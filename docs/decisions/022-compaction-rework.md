@@ -96,3 +96,22 @@
   并保留 `demo.compactUsagePct` 演示注入位（L5 像素基线用）。
 - `conversation.compacted` 载荷最终为 `beforeChars / afterChars / keptCount / summaryChars / ms`
   （字符与条数比 token 估算更可验证；token 估算值不落账，避免把近似值当计量）。
+- 2026-12-05 真实长任务实测后注（**压缩线首次在真实模型长任务中触发**）：
+  - 修复前 `planCompaction` 把切割点对齐到 **user 消息**，真实长任务「1 条 user + 几十轮工具链」
+    链中间没有 user → 只能回退到 index 0 → 永远不压缩。改为对齐**非 tool 消息**，
+    `boundaryAfterCut` 改为按展开条数（与 buildHistory 同构）映射存档边界。
+  - 探针 `long-compaction-trigger`（evals/product）：42 个纯中文密集文档（≈15.8K token/文件，
+    实测总量 641,845）经 `read` 逐文件读入，估算在第 40 个文件后越过 600K 触发线。
+    真实模型跑 **PASS 5/5（968 s）**：`conversation.compacted` 1 次，
+    `beforeChars 370,760 → afterChars 5,920`、kept 68 条、`ms 17,812`；真实 promptTokens
+    峰值 400,843（压缩前）→ 压缩后 196,914；首条 `kind:"aux"` 台账（prompt 2,441 /
+    completion 1,200）。压缩后任务继续完成收尾（42/42 索引 + 校验 INDEX-OK 全过）。
+  - **同轮暴露的缺陷（已修复）**：摘要 `max_tokens=1200` 与推理**共享输出预算**——
+    上游对 `thinking:{type:'disabled'}` 并未真正禁用推理（直连网关探针 6/6 均产生
+    reasoning），真实压缩输入下推理吃掉 648–1002 token → 正文在 344–921 字符处被
+    拦腰截断（`finish_reason=length`），真实跑那次摘要只剩 245 字（设计要求 600–1200 字）。
+    修复：预算 1200→4000（探针 4000 三次全 `finish=stop`、正文 1029–1239 字符）、
+    超时 30s→60s、**读 `finish_reason`**——仍截断则返回 `ok:false`（残摘要绝不被
+    采纳为标记，调用方本轮不压缩下次重试），失败落 `conversation.compaction_failed`
+    时间线事件（此前失败在时间线上完全无痕）。L1 `tests/unit/gatewaySummarize.test.ts`
+    锁住（负对照：去掉 finish 检查 → 红）。
