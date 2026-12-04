@@ -993,8 +993,7 @@ export class DeepSeekGateway {
     providerId: ProviderId,
     manualModelId?: string | null,
   ): Promise<
-    | { ok: true; summary: string; usage: GatewayUsage | null }
-    | { ok: false; error: string }
+    { ok: true; summary: string; usage: GatewayUsage | null } | { ok: false; error: string }
   > {
     try {
       if (!this.resolvedModels.has(providerId)) {

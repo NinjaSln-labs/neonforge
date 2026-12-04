@@ -45,7 +45,12 @@ describe('gateway summarization 输出预算（2026-12-05 截断修复）', () =
 
   it('finish_reason=length → ok:false（不采纳被截断的残摘要）', async () => {
     const fetchMock = stubFetch({
-      choices: [{ message: { content: '对话摘要：一、用户目标与演化 用户最初提' }, finish_reason: 'length' }],
+      choices: [
+        {
+          message: { content: '对话摘要：一、用户目标与演化 用户最初提' },
+          finish_reason: 'length',
+        },
+      ],
       usage: { prompt_tokens: 2500, completion_tokens: 4000 },
     })
     const gw = new DeepSeekGateway()
