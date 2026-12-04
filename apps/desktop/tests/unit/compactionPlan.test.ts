@@ -240,15 +240,46 @@ describe('planCompaction（尾部按预算 + 回合边界）', () => {
     { role: 'tool', tool_call_id: `c${i}`, content: `结果 ${i}` },
   ]
 
-  it('kept 打头必是 user 消息（工具组完整——不会孤立 tool_call_id）', () => {
+  it('kept 打头必是非 tool 消息（工具组完整——不会孤立 tool_call_id）', () => {
     const history = [...turn(0), ...turn(1), ...turn(2), ...turn(3)]
     const plan = planCompaction(history, 30) // 预算很小 → 保留少
     expect(plan).not.toBeNull()
     if (!plan) return
-    expect(plan.kept[0]?.role).toBe('user')
+    expect(plan.kept[0]?.role).not.toBe('tool')
     // kept 不出现「无前置 tool_calls 的 tool 消息」
     const firstTool = plan.kept.findIndex((m) => m.role === 'tool')
     if (firstTool >= 0) expect(plan.kept.slice(0, firstTool).some((m) => m.tool_calls)).toBe(true)
+  })
+
+  it('2026-12-04 真实长任务形态：单 user + 长工具链可在链中间切（不再永远 null）', () => {
+    // 真实长任务 = 一条用户指令 + 几十轮工具链，链中间没有 user 消息。
+    // 旧实现对 user 边界——只能回退到 index 0 → 恒 null（真实长任务反而压不了）。
+    const chain: Array<{
+      role: string
+      content: string | null
+      tool_calls?: unknown[]
+      tool_call_id?: string
+    }> = [{ role: 'user', content: '做这个任务' }]
+    for (let i = 0; i < 40; i++) {
+      chain.push({
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: `c${i}`, function: { name: 'read', arguments: `{"path":"f${i}.txt"}` } },
+        ],
+      })
+      chain.push({ role: 'tool', tool_call_id: `c${i}`, content: '字'.repeat(16000) })
+    }
+    const plan = planCompaction(chain, 250_000)
+    expect(plan).not.toBeNull()
+    if (!plan) return
+    expect(plan.kept.length).toBeGreaterThan(0)
+    expect(plan.toSummarize.length).toBeGreaterThan(0)
+    expect(plan.kept[0]?.role).not.toBe('tool')
+    // 工具组完整：kept 内的 tool 消息都有前置 tool_calls
+    const firstTool = plan.kept.findIndex((m) => m.role === 'tool')
+    expect(firstTool).toBeGreaterThan(0)
+    expect(plan.kept[firstTool - 1]?.tool_calls).toBeTruthy()
   })
 
   it('预算足够大 → 整段保留 → 不压缩（null）', () => {

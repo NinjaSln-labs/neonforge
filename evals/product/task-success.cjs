@@ -88,6 +88,25 @@ if (TRUST_MODE) {
 let mainWindow = null
 app.on('browser-window-created', (_event, created) => {
   if (!mainWindow) mainWindow = created
+  // 2026-12-04 诊断：渲染层 console 不进进程 stdout——压缩判定（[compaction] 日志）在
+  // renderer 侧，必须转发才能观察「为什么没触发」。只影响夹具，不改产品。
+  try {
+    // Electron 43 实测（xvfb 探针）：console-message 实际仍是 5 参——(details, level, message,
+    // line, sourceId)；details（args[0]）带 message 字段，args[2] 也带（兼容旧签名）。
+    // 2026-12-05 修正：上一版读 args[1]（实为 number）永远拿不到消息 → 零转发。
+    created.webContents.on('console-message', (...args) => {
+      const first = args[0]
+      const message =
+        first && typeof first === 'object' && 'message' in first
+          ? String(first.message)
+          : String(args[2] ?? '')
+      if (message.includes('[compaction]')) {
+        process.stdout.write('NF_RENDERER_LOG ' + message.slice(0, 400) + '\n')
+      }
+    })
+  } catch {
+    /* 事件不可用——忽略 */
+  }
 })
 
 const electronMain = path.resolve(__dirname, '../../apps/desktop/dist/main/main.js')
@@ -1122,6 +1141,10 @@ function collectDelegateAudit() {
     // 只能从时间线事件读真相。这两个计数用于量长任务里模型被多轮打断的频率。
     stuckEscalated: 0,
     stuckNeedsHuman: 0,
+    // 2026-12-04 ADR-022：压缩真实发生次数（main 发的 conversation.compacted）——
+    // 任务可据此断言「压缩线在真实长任务里被触发并生效」。
+    compactionEvents: 0,
+    compactionDetail: null,
   }
   let names = []
   try {
@@ -1162,6 +1185,9 @@ function collectDelegateAudit() {
         audit.autoFileExecutions++
       } else if (evt?.type === 'security.trust_delegation_denied') {
         audit.delegateDenials++
+      } else if (evt?.type === 'conversation.compacted') {
+        audit.compactionEvents++
+        if (!audit.compactionDetail) audit.compactionDetail = detail
       } else if (evt?.type === 'stuck.escalated') {
         // 2026-12-02 长程观测：静默 escalate 的唯一可见证据（UI 无痕迹）。
         audit.stuckEscalated++
@@ -1262,6 +1288,59 @@ async function run() {
   if (!driveError && secondError) driveError = secondError
 
   const projectDir = findProjectDir()
+  // 2026-12-04 诊断：任务要求压缩证据时，从渲染层存档离线复算请求视图的估算 token
+  // （只读 DOM/localStorage，不改产品状态；结果进 ctx 供检查项打印，同时进结果 JSON——
+  // 2026-12-05 实测修复：原先只进 checks ctx，结果 JSON 里看不到，事后分析
+  // 「摘要为何被截断」只能靠台账反推）。
+  let compactionDiagnostics = null
+  if (task.expectCompactionTrigger) {
+    try {
+      compactionDiagnostics = await mainWindow.webContents.executeJavaScript(
+        `(() => {
+          // 与产品估算同构的内联复算（CJK≈1/字；ASCII≈1/4 字符；每条 +4 结构开销；
+          // assistant(tool_calls) 再按 JSON 1/3 字符）。只读快照，不改状态。
+          const key = Object.keys(localStorage).find((k) => k.startsWith('nf-session:'));
+          if (!key) return { error: 'no-session-key' };
+          const snap = JSON.parse(localStorage.getItem(key) || 'null');
+          const msgs = (snap && snap.messages) || [];
+          const est = (t) => {
+            if (!t) return 0;
+            let cjk = 0, ascii = 0, other = 0;
+            for (const ch of t) {
+              const cp = ch.codePointAt(0) || 0;
+              if ((cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3000 && cp <= 0x303f)) cjk++;
+              else if (cp >= 0x20 && cp <= 0x7e) ascii++;
+              else other++;
+            }
+            return cjk + Math.ceil((ascii + other) / 4);
+          };
+          let total = 0, toolChars = 0, toolMax = 0, msgWithTools = 0;
+          for (const m of msgs) {
+            total += 4 + est(m.content);
+            const calls = m.toolCalls || [];
+            if (calls.length) {
+              msgWithTools++;
+              total += Math.ceil(JSON.stringify(calls.map((c) => ({ id: c.id, name: c.name, args: c.args }))).length / 3);
+              for (const c of calls) {
+                const r = String(c.rawResult ?? c.result ?? '');
+                toolChars += r.length; if (r.length > toolMax) toolMax = r.length;
+                total += 4 + est(r);
+              }
+            }
+          }
+          return {
+            snapshotExists: true, keyHasRoot: key, messages: msgs.length,
+            msgWithTools, toolChars, toolMaxResultChars: toolMax,
+            estimateTokens: total,
+            marker: snap.compaction ? { atMsgId: snap.compaction.atMsgId, summaryChars: (snap.compaction.summary || '').length } : null,
+          };
+        })()`,
+        true,
+      )
+    } catch (e) {
+      compactionDiagnostics = { error: String(e && e.message ? e.message : e).slice(0, 200) }
+    }
+  }
   const audit = await waitForDelegateAudit()
   const checks = runTaskChecks(projectDir, {
     ...audit,
@@ -1284,6 +1363,7 @@ async function run() {
     secondStages: secondDriven?.stages ?? null,
     // 多回合任务需要知道总共建了几个项目目录
     projectDirs: listProjectDirs(),
+    compactionDiagnostics,
     gatewayRetries,
     networkFailuresInjected,
     networkRetryClicks: driven?.stages?.networkRetryClicks ?? 0,
@@ -1313,6 +1393,11 @@ async function run() {
     // 不把这两个计数带出来，评测就看不到模型被多轮打断的频率。
     stuckEscalated: audit.stuckEscalated,
     stuckNeedsHuman: audit.stuckNeedsHuman,
+    // 2026-12-05 实测修复：压缩诊断（存档快照复算）也进结果 JSON——此前只在检查项
+    // 失败详情里出现，PASS 轮次看不到（真实跑那轮就是这样漏掉了 245 字摘要的证据）。
+    compactionDiagnostics,
+    compactionEvents: audit.compactionEvents,
+    compactionDetail: audit.compactionDetail,
     checks,
     projectDir,
     lastUi: driven?.ui ?? (driveError && driveError.ui) ?? null,

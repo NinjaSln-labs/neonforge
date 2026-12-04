@@ -30,7 +30,6 @@ import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conv
 import {
   archiveTail,
   boundaryAfterCut,
-  countUsersBefore,
   isMarkerUsable,
   type CompactionMarker,
 } from '../domain/conversationArchive.js'
@@ -594,11 +593,15 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         return candidate
       }
       const cutIndex = Math.max(0, candidate.length - compacted.kept.length)
-      const usersBeforeCut = countUsersBefore(candidate, cutIndex)
+      // 请求历史在存档尾部之前若带有摘要 system 行，它占请求第 1 条——映射时从展开
+      // 条数里扣除（存档里没有对应的消息）。2026-12-04：原按 user 数映射，真实长任务
+      // 一条 user + 长工具链切在链中间时永远映射不出新边界（改为展开条数逐条走下存档）。
+      const leadingSystem = marker ? 1 : 0
+      const messagesBeforeCut = Math.max(0, cutIndex - leadingSystem)
       const newBoundary = boundaryAfterCut(
         archive,
         fromIndex,
-        usersBeforeCut,
+        messagesBeforeCut,
         marker?.atMsgId ?? null,
       )
       if (newBoundary === null) {

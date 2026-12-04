@@ -7,7 +7,6 @@ import {
   isMarkerUsable,
   archiveTail,
   boundaryAfterCut,
-  countUsersBefore,
   prepareMarkerForSave,
   type CompactionMarker,
 } from '../../src/domain/conversationArchive'
@@ -93,52 +92,50 @@ describe('archiveTail（请求历史所需的存档尾部）', () => {
   })
 })
 
-describe('boundaryAfterCut（本轮摘要覆盖到存档哪条消息）', () => {
-  // 场景：候选请求历史切在存档第 3 条（a4）之前——被覆盖的 user 数 = 1（a1）
-  it('覆盖 1 个 user → 新边界 = 被覆盖区间最后一条（a3）', () => {
-    expect(boundaryAfterCut(archive, 0, 1, null)).toBe('a3')
+describe('boundaryAfterCut（本轮摘要覆盖到存档哪条消息——按请求展开条数）', () => {
+  // 2026-12-04：原实现按请求里 user 消息数映射——只支持切在 user 回合之间。
+  // 真实长任务「一条 user + 几十轮工具链」切点在链中间，user 数恒 1，映射不出新边界。
+  // 现按 buildHistory 同构的展开条数逐条走下存档：assistant(tool_calls) 展开 1+N 条。
+
+  it('覆盖 1 条（首条 user）→ 新边界 = 首条', () => {
+    expect(boundaryAfterCut(archive, 0, 1, null)).toBe('a1')
   })
 
-  it('覆盖 0 个 user（无新存档消息被覆盖）→ 沿用旧边界', () => {
+  it('覆盖 0 条（切点之前无存档消息）→ 沿用旧边界', () => {
     expect(boundaryAfterCut(archive, 0, 0, 'a2')).toBe('a2')
     expect(boundaryAfterCut(archive, 0, 0, null)).toBeNull()
   })
 
-  it('从旧边界之后继续增量压缩：只数尾部里的 user', () => {
-    // fromIndex=3（a4 起）：tail = [a4 user, a5 assistant, a6 user, a7 assistant]
-    // 覆盖 1 个 user（a4）→ 新边界 = a5
-    expect(boundaryAfterCut(archive, 3, 1, 'a3')).toBe('a5')
+  it('覆盖到工具组中间（a2 展开 1+calls 条）——整组算被覆盖 → 边界 = a3', () => {
+    // a2 是 assistant，无 toolCalls（本 fixture）——展开 1 条。覆盖 3 条 = a1,a2,a3
+    expect(boundaryAfterCut(archive, 0, 3, null)).toBe('a3')
   })
 
-  it('防御分支：所有尾部 user 都被覆盖 → 锚到最后一条存档消息', () => {
-    expect(boundaryAfterCut(archive, 3, 9, 'a3')).toBe('a7')
+  it('从旧边界之后继续增量压缩：只走尾部', () => {
+    // fromIndex=3（a4 起）：覆盖 2 条 = a4,a5 → 新边界 a5
+    expect(boundaryAfterCut(archive, 3, 2, 'a3')).toBe('a5')
+  })
+
+  it('覆盖条数超过尾部全部 → 锚到最后一条存档消息', () => {
+    expect(boundaryAfterCut(archive, 3, 99, 'a3')).toBe('a7')
   })
 
   it('空尾部 → 沿用旧边界', () => {
     expect(boundaryAfterCut(archive, 7, 0, 'a6')).toBe('a6')
   })
-})
 
-describe('countUsersBefore（请求历史里 cutIndex 之前的 user 数）', () => {
-  const history = [
-    { role: 'system', content: '摘要' }, // 压缩摘要 system 行——不计数
-    { role: 'user', content: 'u1' },
-    { role: 'assistant', content: 'a1', tool_calls: [{}] },
-    { role: 'tool', content: 't1' },
-    { role: 'user', content: 'u2' },
-  ]
-
-  it('数到 cutIndex 为止的 user（不含 cutIndex 本身）', () => {
-    // cutIndex=4 → 数 idx 0..3 → 只有 u1
-    expect(countUsersBefore(history, 4)).toBe(1)
-    expect(countUsersBefore(history, 1)).toBe(0)
-    // cutIndex=5 → 数 idx 0..4 → u1、u2
-    expect(countUsersBefore(history, 5)).toBe(2)
-  })
-
-  it('越界裁剪到 [0, length]', () => {
-    expect(countUsersBefore(history, 99)).toBe(2)
-    expect(countUsersBefore(history, -3)).toBe(0)
+  it('单 user + 长工具链：切在链中间也能映射出边界（真实长任务形态）', () => {
+    const chain: Array<{ id: string; role: string; toolCalls?: unknown[] }> = [
+      { id: 'u0', role: 'user' },
+    ]
+    for (let i = 0; i < 20; i++) {
+      chain.push({ id: `a${i}`, role: 'assistant', toolCalls: [{}, {}] }) // 各展开 3 条（含 2 tool）
+      chain.push({ id: `t${i}`, role: 'tool' })
+    }
+    // 展开后：u0=1 条；a0=3 条；t0=1 条；a1=3 条…
+    // 覆盖前 14 条 = u0(1) + a0(3) + t0(1) + a1(3) + t1(1) + a2(3) + t2(1) + a3(1 of 3)
+    // → 最后被完整/部分覆盖的存档消息是 a3 → 边界 a3
+    expect(boundaryAfterCut(chain, 0, 14, null)).toBe('a3')
   })
 })
 

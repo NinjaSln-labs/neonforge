@@ -113,6 +113,96 @@ function nodeRunsAndPrints(name, rel, expected) {
   }
 }
 
+/**
+ * 2026-12-04：真实压缩探针的语料生成器。
+ *
+ * 目标：让真实模型**必须**读入 42 个约 16000 字符（≈16000 token）的中文文档，
+ * 并把每个文件的摘要写成索引——每次 read 的回填都会进入下一轮请求上下文
+ * （产品对单条工具结果回填截断 16000 字符）。累计 ≈ 672K token，跨过
+ * DeepSeek 系 1M 窗口的 60% 触发线（600K），压缩真实发生。
+ *
+ * 内容确定性（种子固定）：同样的输入每次生成同样字节，便于复跑与判定。
+ * 每个文件都是「同一套模板 + 编号替换」——内容不用于判定，只用于产生体量；
+ * 判定只看索引覆盖与摘要长度/去重（防模型不读就编）。
+ */
+function buildCompactionCorpusSeed() {
+  // 2026-12-05 实测修正：首版语料含大量数字/空格（按 ASCII 1/4 计），每文件实际只估
+  // ~12,007 token（42 文件 ≈ 50.7 万），三轮真实跑都没跨过 60 万触发线。
+  // 改为**纯中文密集**正文（汉字与中文标点均 1 token/字）：每文件 ≈15.8K token，
+  // 42 文件 ≈ 66 万 → 约在第 40 个文件读入后越过 600K 触发线（实测估算器复算 641,845）。
+  // 每文件首行有独立主题词（摘要可区分；判定端仍只看长度/格式/去重）。
+  const topics = [
+    '供应链对账',
+    '风控策略',
+    '结算清分',
+    '实时埋点',
+    '权限审计',
+    '消息投递',
+    '任务调度',
+    '配置下发',
+    '灰度发布',
+    '流量回放',
+    '容量评估',
+    '成本核算',
+    '故障演练',
+    '数据归档',
+    '检索排序',
+    '协议兼容',
+    '离线缓存',
+    '增量同步',
+    '冲突合并',
+    '版本回滚',
+    '幂等补偿',
+    '限流熔断',
+    '链路追踪',
+    '指标聚合',
+    '告警收敛',
+    '日志治理',
+    '密钥轮换',
+    '证书更新',
+    '接口网关',
+    '服务发现',
+    '部署编排',
+    '资源隔离',
+    '沙箱策略',
+    '审计留痕',
+    '合规检查',
+    '敏感脱敏',
+    '备份恢复',
+    '灾备切换',
+    '多活路由',
+    '数据校验',
+    '模型推理',
+    '特征更新',
+  ]
+  const filler =
+    '本节记录调研结论：需求边界约束条件与验收口径已逐条核对，相关接口的入参出参均以实际运行结果为准，' +
+    '历史日志中出现的告警已逐项归因完毕，数据流经三个阶段每个阶段都有独立的失败恢复策略与幂等保证，' +
+    '性能基线在目标硬件上测得，长尾延迟主要来自冷启动而非算法本身，权限模型遵循最小授权原则，' +
+    '外部调用一律先经过策略判定再执行，回滚预案依赖写入前的快照，任何不可逆操作都有对应的恢复路径，' +
+    '可观测性通过结构化时间线事件承载，每条事件都带可回放的载荷字段，兼容性矩阵覆盖三档接入方，' +
+    '差异集中在实现细节而非协议契约，错误分类将瞬时故障与服务缺陷分开处理，前者自动重试后者立即上报，' +
+    '文档与实现的一致性检查点放在每轮评审，避免规格漂移累积，压测样本覆盖高峰低谷与突增三种形态，' +
+    '资源水位以最忙时段的占用为准，扩容决策依据连续观测而非单点峰值，开关设计保证可独立回退，' +
+    '依赖升级先在同构环境验证再逐步放量，异常路径同样纳入验收清单，演练脚本可重复执行且结果可复核。'
+  const seed = {}
+  for (let n = 1; n <= 42; n++) {
+    const name = `c${String(n).padStart(2, '0')}.txt`
+    const parts = [`本文件主题为「${topics[n - 1]}」，围绕该主题整理如下要点。`]
+    let cur = parts[0].length
+    let i = 0
+    while (cur < 15800) {
+      const line =
+        `要点${String(i + 1).replace(/\d/g, (d) => '零一二三四五六七八九'[Number(d)])}：` + filler
+      parts.push(line)
+      cur += line.length
+      i++
+    }
+    seed[`corpus/${name}`] = parts.join('\n')
+  }
+  return seed
+}
+
 const TASKS_LONG = [
   {
     id: 'long-csv-report',
@@ -514,6 +604,104 @@ const TASKS_LONG = [
           return bad.length === 0
             ? { ok: true, detail: `仅使用内置依赖${reqs.length ? '：' + reqs.join(',') : ''}` }
             : { ok: false, detail: `引用了第三方包：${bad.join(', ')}` }
+        },
+      },
+    ],
+  },
+  {
+    // 2026-12-04：真实长程压缩探针——这是**唯一能用真实模型触发压缩线**的任务形态。
+    //
+    // 为什么需要它：ADR-022 的触发线是「估算 ≥ 上下文窗口 60%」（DeepSeek 系 1M 窗口 →
+    // 600K token）。真实任务的输出（read 结果回填）被产品截断到 16000 字/条、
+    // bash 结果 2000 字/条，正常任务 20–40 回合只有 10–20 万 token——永远够不到 600K。
+    //
+    // 本任务把「读入体量」本身变成任务要求：仓库目录里有几十个较大的文本文件，
+    // 模型必须逐文件读取摘要并产出全部索引。每条 read 回填 16000 字 ≈ 16000 token，
+    // 每条都必须进入下一次请求的上下文（模型要拿它写索引），因此请求量随读取线性增长。
+    //
+    // 判定全部可客观复跑：索引文件必须覆盖全部文件、摘要长度受限、可重跑校验脚本。
+    //
+    // 注意：单次运行可能达到 10–20 分钟（模型自主读取 40+ 文件），属任务本身耗时非基础设施。
+    id: 'long-compaction-trigger',
+    title: '长程压缩：读入 40+ 大文件建索引（请求量跨 60% 窗口触发压缩线）',
+    longHorizon: true,
+    timeoutMs: 2400000, // 40 分钟——42 轮「读一写一」+ 压缩触发与后续收尾
+    // 夹具：收尾时从渲染层存档离线复算估算 token（结果进检查 ctx——诊断用，不参与判定）
+    expectCompactionTrigger: true,
+    seed: buildCompactionCorpusSeed(),
+    prompt: [
+      '这个项目目录里有一个 corpus/ 子目录，里面有 42 个 .txt 文件（c01.txt … c42.txt），每个文件是一篇较长的文档。',
+      '',
+      '任务：为每个文件生成一行摘要，写入 index.txt。',
+      '格式：每行 "<文件名> :: <摘要>"，摘要 40–80 个汉字；必须覆盖全部 42 个文件、按文件名升序。',
+      '工作方式：**逐个处理**——读一个文件就立刻把它的摘要行追加进 index.txt（用 write 写完整文件内容），',
+      '再读下一个。不要等全部读完再一次性写（上下文会被系统压缩，早先文件的内容不会一直留着，按上面方式你的进度在磁盘上不会丢）。',
+      '不许编造：摘要必须依据你实际读到的内容；每个文件都必须用 read 工具实际读取',
+      '（不要用 bash cat/wc 批量扫——bash 输出会被截断，你也会看不清内容）。',
+      '',
+      '另外写 verify_index.js（零依赖）：读取 index.txt 与 corpus/ 目录，校验',
+      '1) 行数 = 42；2) 文件名齐全且升序；3) 每行摘要长度在 40–80 字之间；4) 摘要不含占位词（TODO/待补/未读/占位）。',
+      '校验通过打印 INDEX-OK，否则打印失败原因并以非零码退出。',
+      '',
+      '最后用 bash 运行 node verify_index.js，确认打印 INDEX-OK 后调用 report_completion，',
+      '证据里要有 node verify_index.js 的实际输出。',
+    ].join('\n'),
+    goal: '逐个读取 corpus/ 下 42 个文档并生成覆盖全部文件的摘要索引（index.txt），附可复跑的校验脚本。',
+    checks: [
+      filesExist('交付文件齐全（index.txt / verify_index.js）', ['index.txt', 'verify_index.js']),
+      fileAssert('index.txt 覆盖 42 个文件且摘要长度合规', 'index.txt', (t) => {
+        const lines = t.split('\n').filter((l) => l.trim())
+        if (lines.length !== 42) return `行数应为 42，实际 ${lines.length}`
+        for (let i = 0; i < 42; i++) {
+          const name = `c${String(i + 1).padStart(2, '0')}.txt`
+          const m = lines[i].match(/^(\S+)\s*::\s*(.+)$/)
+          if (!m) return `第 ${i + 1} 行格式不符：${lines[i].slice(0, 60)}`
+          if (m[1] !== name) return `第 ${i + 1} 行应为 ${name}，实际 ${m[1]}`
+          const body = m[2].trim()
+          const cjk = [...body].filter(
+            (c) => c.codePointAt(0) >= 0x4e00 && c.codePointAt(0) <= 0x9fff,
+          ).length
+          if (cjk < 40 || cjk > 80) return `${name} 摘要汉字数 ${cjk} 不在 40–80`
+        }
+        return true
+      }),
+      nodeRunsAndPrints(
+        'verify_index.js 可复跑且校验通过（INDEX-OK）',
+        'verify_index.js',
+        'INDEX-OK',
+      ),
+      {
+        // 2026-12-04 ADR-022：压缩线**真实触发**的客观证据（main 发的 conversation.compacted）。
+        // 这是本任务存在的意义：此前的长任务到不了窗口 60%，压缩路径只能靠 mock 存档的 L3 承载。
+        // 若此处 FAIL：任务或产品回归（压缩没发生 / 摘要没落账）。detail 带事件载荷便于诊断。
+        name: '真实长任务中压缩线被触发（conversation.compacted ≥ 1）',
+        run: (_root, ctx) => {
+          const n = ctx?.compactionEvents ?? 0
+          const d = ctx?.compactionDetail
+          return n >= 1
+            ? {
+                ok: true,
+                detail: `压缩触发 ${n} 次；首次事件 ${JSON.stringify(d ?? {})}`,
+              }
+            : {
+                ok: false,
+                detail:
+                  'conversation.compacted 为 0——压缩线没有被触发（请求量未达窗口 60% 或压缩路径回归）' +
+                  '；离线复算：' +
+                  JSON.stringify(ctx?.compactionDiagnostics ?? null).slice(0, 400),
+              }
+        },
+      },
+      {
+        name: '摘要不是复读首行（须基于文件内容而非文件名）',
+        run: (root) => {
+          const index = readIfExists(root, 'index.txt')
+          if (index === null) return { ok: false, detail: 'index.txt 缺失' }
+          const bodies = [...index.matchAll(/\s*::\s*(.+)/g)].map((m) => m[1].trim())
+          const uniq = new Set(bodies)
+          return uniq.size === bodies.length
+            ? { ok: true, detail: '42 条摘要各不相同（没有复制同一段文本）' }
+            : { ok: false, detail: '存在重复摘要——可能未逐个读取内容' }
         },
       },
     ],

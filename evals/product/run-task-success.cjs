@@ -191,6 +191,13 @@ async function runOneTask(task, opts, stamp, outPath) {
   }, taskTimeout + 30000)
 
   const handleLine = (line) => {
+    // 2026-12-05 实测修复：子进程 stdout 原先只消费 NF_TASK_SUCCESS_RESULT 行——其余
+    // （含 harness 转发的 NF_RENDERER_LOG [compaction] 行）被静默丢弃，runner 自己的
+    // stdout 里永远看不到。转发到本进程 stdout（真机诊断可见；不影响结果解析）。
+    if (line.startsWith('NF_RENDERER_LOG ')) {
+      process.stdout.write(line + '\n')
+      return
+    }
     if (!line.startsWith('NF_TASK_SUCCESS_RESULT ')) return
     try {
       result = JSON.parse(line.slice('NF_TASK_SUCCESS_RESULT '.length))

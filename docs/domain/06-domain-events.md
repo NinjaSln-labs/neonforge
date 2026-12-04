@@ -89,6 +89,7 @@
 | `conversation.error`（#1 补录）                                                                  | 会话级错误                                                                                                                                                                                             |
 | `conversation.interrupted`（#1 补录）                                                            | 用户停止打断                                                                                                                                                                                           |
 | `conversation.compacted`（2026-12-04 ADR-022 F 补录）                                            | 历史压缩真实发生（main 发——beforeChars/afterChars/keptCount/summaryChars/ms；摘要已落账）                                                                                                              |
+| `conversation.compaction_failed`（2026-12-05 补录）                                              | 压缩失败（main 发——error；摘要被输出预算截断或空摘要；此前失败在时间线无痕，真实长任务实测踩中）                                                                                                       |
 
 ### 1.7 问题台账事件（Conversation BC——2026-08-15 补建模 M3）
 

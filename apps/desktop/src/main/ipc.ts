@@ -1176,6 +1176,17 @@ export function registerIpc(): void {
       if (r.ok && r.usage) {
         recordAuxUsage(r.usage, opts.sessionId)
       }
+      // 2026-12-05 真机实测修复：摘要被输出预算截断（finish_reason=length）时 compaction
+      // 返回 ok:false——此前压缩失败在时间线上完全无痕（只有 renderer console），
+      // 事后只能靠 usage 台账的 completion==max_tokens 猜到。失败也落时间线（诊断用）。
+      if (!r.ok) {
+        logTimeline({
+          session: opts.sessionId,
+          type: 'conversation.compaction_failed',
+          role: 'system',
+          detail: { error: r.error },
+        })
+      }
       // 2026-12-04 ADR-022 F：conversation.compacted 事件（main 权威事实——压缩真实发生）。
       // beforeTokens 用估算（真实只有 main 上一条台账的 promptTokens，语义不同不混用）。
       if (r.ok) {
