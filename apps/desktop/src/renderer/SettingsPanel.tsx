@@ -322,6 +322,7 @@ export default function SettingsPanel({
     providerLabel: string
     upstream: string
     shortName: string
+    contextWindowTokens: number
   } | null>(null)
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelBusy, setModelBusy] = useState(false)

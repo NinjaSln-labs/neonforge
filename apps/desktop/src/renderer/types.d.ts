@@ -95,6 +95,8 @@ export interface NeonForgeBridge {
       providerLabel: string
       upstream: string
       shortName: string
+      /** 2026-12-04 ADR-022 A：模型族上下文窗口（token）——压缩触发线的分母 */
+      contextWindowTokens: number
     }>
     listModels?: (providerId?: string) => Promise<{
       ok: boolean
@@ -117,6 +119,8 @@ export interface NeonForgeBridge {
         providerLabel: string
         upstream: string
         shortName: string
+        /** 2026-12-04 ADR-022 A：切换后新模型的上下文窗口 */
+        contextWindowTokens: number
       }
     }>
     streamChat: (opts: {
@@ -438,11 +442,14 @@ export interface NeonForgeBridge {
     compact: (
       history: Array<{ role: string; content: string | null; reasoning_content?: string }>,
       sessionId?: string,
+      opts?: { contextWindowTokens?: number; lastPromptTokens?: number | null },
     ) => Promise<
       | {
           ok: true
           summary: string
           kept: Array<{ role: string; content: string | null; reasoning_content?: string }>
+          scrubbedChars?: number
+          originalChars?: number
         }
       | { ok: false; error: string }
     >
@@ -599,7 +606,12 @@ export interface DemoBridge {
   delivery?: DeliveryPackage
   problems?: ProblemInstance[]
   recentFiles?: string[]
-  compactHistory?: number
+  /** 2026-12-04 ADR-022 F：压缩提示演示——上下文用量百分比（0 = 不提示；50+ = 提示线） */
+  compactUsagePct?: number
+  /** 压缩提示演示——模型上下文窗口（token；缺省 128K，与 generic-openai 一致） */
+  compactWindowTokens?: number
+  /** 压缩提示演示——已压缩过（提示改述为「早期对话已压缩为摘要」） */
+  compacted?: boolean
 }
 
 export interface NeonForgeTools {

@@ -31,6 +31,7 @@ export type TimelineEventType =
   | 'conversation.assistant_done' // 模型轮完成（载荷：content/error）
   | 'conversation.interrupted' // 打断（停止按钮/silent）
   | 'conversation.stream_cancelled' // 2026-11-30（P1-3-6）：用户停止 → main 中止在途 HTTP
+  | 'conversation.compacted' // 2026-12-04（ADR-022 F）：历史压缩真实发生（main 发——摘要落账）
   // —— Task 聚合：确认点（06 §1.1）——
   | 'task.goal_proposed' // 模型提议目标（【目标确认】标记）
   | 'task.goal_confirmed' // 用户确认目标
@@ -203,6 +204,14 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     role: 'system',
     detailKeys: ['reason'],
   },
+  // 2026-12-04 ADR-022 F：压缩真实发生（main 权威——Gateway.summarize 完成后的落账）。
+  // before/after 用字符量（原始 vs 裁剪后的摘要输入）；kept 为保留尾部消息数。
+  'conversation.compacted': {
+    domain: 'conversation',
+    role: 'system',
+    detailKeys: ['beforeChars', 'afterChars', 'keptCount', 'summaryChars', 'ms'],
+    emitter: 'main',
+  },
   'task.goal_proposed': { domain: 'task', role: 'assistant', detailKeys: ['goalText'] },
   'task.goal_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.goal_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
@@ -283,7 +292,8 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   'usage.recorded': {
     domain: 'usage',
     role: 'system',
-    detailKeys: ['provider', 'model', 'tokens', 'cost'],
+    // kind（2026-12-04 ADR-022 A）：main/aux——压缩校准只取主流条目的真实 promptTokens
+    detailKeys: ['provider', 'model', 'tokens', 'cost', 'kind'],
     emitter: 'main',
   },
   'usage.budget_threshold_reached': {

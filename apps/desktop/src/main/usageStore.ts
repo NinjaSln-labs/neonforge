@@ -58,6 +58,25 @@ export class UsageStore {
     return summarizeUsage(entries)
   }
 
+  /**
+   * 2026-12-04 ADR-022 A：本会话最近一次**主流**请求的真实 promptTokens（估算触发的校准基线）。
+   *
+   * 只取 kind 缺失/`main` 的条目：旧台账无 kind 字段，按主流处理（当时的 aux 只有压缩摘要、
+   * 且 2026-11-30 之后才入账——一次性偏差可接受）。`aux` 条目压缩的是历史副本，
+   * 其 prompt 量不代表主流上下文占用，用它会系统性低估。
+   */
+  lastMainPromptTokens(sessionId?: string): number | null {
+    const entries = this.load()
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i]!
+      if (sessionId && e.sessionId !== sessionId) continue
+      if (e.kind === 'aux') continue
+      if (e.usageUnknown) continue
+      return e.promptTokens
+    }
+    return null
+  }
+
   exportCsv(): { ok: true; path: string } | { ok: false; error: string } {
     const target = this.filePath.replace(/\.jsonl$/, '') + '.csv'
     try {

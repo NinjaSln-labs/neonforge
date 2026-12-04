@@ -3,6 +3,7 @@ export type {
   ModelTier,
   ModelProfileId,
   ModelSelection,
+  ModelCapabilities,
   ThinkingLevel,
   DeepSeekThinkingParams,
   ProviderDescriptor,
@@ -20,6 +21,7 @@ export {
   resolveSelectedModel,
   normalizeModelId,
   resolveModelProfileId,
+  modelCapabilities,
   modelParams,
 } from './catalog.js'
 export {

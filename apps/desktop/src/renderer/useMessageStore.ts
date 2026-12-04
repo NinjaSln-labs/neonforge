@@ -1,9 +1,14 @@
 // P1-05 阶段 5：消息状态与会话持久化（从 ConversationPanel 提取；行为不变）。
 // messages/messagesRef/nextMsgId + 恢复（含决策点快照）+ 持久化（过滤半截 streaming）。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { loadSessionSnapshot, saveSession, serializeMessages } from './sessionStore'
 import { normalizeDecisionContent, toTaskSnapshot } from '../domain/taskSnapshot'
+import {
+  isMarkerUsable,
+  prepareMarkerForSave,
+  type CompactionMarker,
+} from '../domain/conversationArchive'
 import type { Msg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
 import type { ConversationState } from '../domain/conversationState'
@@ -27,6 +32,13 @@ export interface MessageStore {
   setMessages: Dispatch<SetStateAction<Msg[]>>
   /** 会话恢复完成（messages 与任务快照已一致）——依赖消息的同步效应须等此标志置位 */
   sessionReady: boolean
+  /** 2026-12-04 ADR-022 E：压缩标记（请求历史缓存）——存档侧持有、引擎读写；
+   *  持久化随消息存档同一记录写入（边界消息被 SESSION_MAX 截断时重锚为 null）。 */
+  compactionMarkerRef: RefObject<CompactionMarker | null>
+  /** 压缩标记版本号（标记在 ref 上——这里只用来让依赖它的渲染/效果重新跑） */
+  compactionVersion: number
+  /** 引擎压缩标记变更通知——标记在 ref 上，这里只触发持久化 effect 重跑 */
+  onCompactionMarkerChange: () => void
 }
 
 export function useMessageStore({
@@ -39,7 +51,10 @@ export function useMessageStore({
 }: MessageStoreDeps): MessageStore {
   const [messages, setMessages] = useState<Msg[]>([])
   const [sessionReady, setSessionReady] = useState(false)
+  const [markerVersion, bumpMarkerVersion] = useReducer((x: number) => x + 1, 0)
   const messagesRef = useRef<Msg[]>([])
+  const compactionMarkerRef = useRef<CompactionMarker | null>(null)
+  const onCompactionMarkerChange = () => bumpMarkerVersion()
   useEffect(() => {
     messagesRef.current = messages
   }, [messages])
@@ -70,6 +85,14 @@ export function useMessageStore({
           toolCalls: s.toolCalls,
         })),
       )
+    }
+    // 2026-12-04 ADR-022 E：恢复压缩标记（请求历史缓存）——边界必须能在恢复的消息里锚定，
+    // 否则摘要对应的是别的历史（存档被换过/被清过）→ 丢弃，按全量历史发送。
+    if (snapshot.compaction) {
+      const marker = snapshot.compaction
+      const msgs = snapshot.messages
+      if (isMarkerUsable(msgs, marker)) compactionMarkerRef.current = marker
+      else console.log('[compaction] 存档中的压缩标记边界已失效——丢弃')
     }
     // 旧存档兼容：最新消息携带 decisionContent → 恢复 pending（任务快照已恢复时不重复覆盖）
     if (!taskRestored) {
@@ -105,8 +128,24 @@ export function useMessageStore({
       : // A-009：决策点已清除（确认/拒绝后）→ 剥离历史消息上的过期快照（防恢复时命中旧卡）
         messages.map((m) => ({ ...m, decisionContent: undefined }))
     const serialized = serializeMessages(withSnapshot)
-    if (serialized.length > 0) saveSession(serialized, toTaskSnapshot(stateRef.current), rootPath)
+    if (serialized.length > 0)
+      saveSession(
+        serialized,
+        toTaskSnapshot(stateRef.current),
+        rootPath,
+        // 2026-12-04 ADR-022 E：标记边界消息若随 SESSION_MAX 截断被丢弃 → 重锚为 null
+        prepareMarkerForSave(compactionMarkerRef.current, messages, serialized),
+      )
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, stateRef.current.decisionContent, stateVersion])
-  return { messages, messagesRef, nextMsgId, setMessages, sessionReady }
+  }, [messages, stateRef.current.decisionContent, stateVersion, markerVersion])
+  return {
+    messages,
+    messagesRef,
+    nextMsgId,
+    setMessages,
+    sessionReady,
+    compactionMarkerRef,
+    compactionVersion: markerVersion,
+    onCompactionMarkerChange,
+  }
 }

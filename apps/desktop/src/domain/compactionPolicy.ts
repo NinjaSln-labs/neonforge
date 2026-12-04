@@ -1,16 +1,31 @@
-// 对话压缩策略单源（2026-11-28 审计：原 src/main/compact.ts 的 COMPACT_THRESHOLD/COMPACT_TARGET/
-// compactHint 与 ConversationPanel.tsx 内联的 24/12 阈值和文案构成双源漂移风险——渲染层无法导入
-// main 模块，故收敛到 domain，main 与 renderer 共同导入）。
-// 生产触发判定仍是 compaction.shouldCompact（消息 >100 或字符 >200K），与 UI 提示阈值语义不同：
-// 提示阈值 = 用户可见「历史已长」的温和提示；触发阈值 = 真正执行压缩。
+// 对话压缩提示策略（2026-11-28 审计：收敛到 domain，main/renderer 共同导入）。
+// 2026-12-04 ADR-022 F：原 24 条计数提示是虚假提示（真实触发线是 100 条，两者从不一致），
+// 改为按 **token 计量**——提示「上下文已用约 X%」，与 token 预算触发线（窗口 60%）同一坐标系。
+//
+// 提示线（50%）早于触发线（60%）：用户先看到预警，下一次发送时若仍超线才真正压缩。
+// 估算函数与触发判定同源（compactionPlan.estimateHistoryTokens / COMPACT_TRIGGER_RATIO）。
+import { COMPACT_TRIGGER_RATIO, CONTEXT_WINDOW_TOKENS } from './compactionPlan.js'
 
-/** UI 提示阈值：对话消息数超过此值，展示「将压缩」温和提示（不触发真实压缩） */
-export const COMPACT_HINT_THRESHOLD = 24
-/** UI 提示保留条数：提示文案中的「保留最近 N 条」 */
-export const COMPACT_HINT_KEEP = 12
+/** 提示展示线：估算 ≥ 窗口的 50% 时展示温和提示（不触发真实压缩） */
+export const COMPACT_HINT_RATIO = 0.5
 
-/** 对话历史超长提示文案（null = 未超阈值，不展示） */
-export function compactHint(messageCount: number): string | null {
-  if (messageCount <= COMPACT_HINT_THRESHOLD) return null
-  return `对话已超过 ${COMPACT_HINT_THRESHOLD} 条——将压缩前 ${messageCount - COMPACT_HINT_KEEP} 条为摘要（上下文不丢）`
+export interface CompactHintInput {
+  /** 当前请求视图的估算 token（压缩标记之后的视角：摘要 + 尾部） */
+  estimatedTokens: number
+  /** 模型上下文窗口（token）；未声明按 generic 128K */
+  contextWindowTokens?: number
+  /** 已压缩过（标记存在）——提示改为「早期对话已压缩为摘要」 */
+  compacted?: boolean
+}
+
+/** 上下文用量提示文案（null = 不展示） */
+export function compactHint(input: CompactHintInput): string | null {
+  const window =
+    input.contextWindowTokens && input.contextWindowTokens > 0
+      ? input.contextWindowTokens
+      : CONTEXT_WINDOW_TOKENS['generic-openai']
+  const pct = Math.round((Math.max(0, input.estimatedTokens) / window) * 100)
+  if (input.compacted) return `早期对话已压缩为摘要（请求上下文约 ${pct}%）`
+  if (pct < Math.round(COMPACT_HINT_RATIO * 100)) return null
+  return `上下文已用约 ${pct}%——达 ${Math.round(COMPACT_TRIGGER_RATIO * 100)}% 后自动把早期对话压成摘要（不丢关键信息）`
 }

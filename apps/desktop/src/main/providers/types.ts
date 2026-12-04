@@ -42,3 +42,9 @@ export interface ModelSelection {
   modelId: string | null
   tier: ModelTier
 }
+
+/** 模型族静态能力声明（ADR-022 A：压缩触发按上下文窗口百分比计） */
+export interface ModelCapabilities {
+  /** 上下文窗口（token）——压缩触发线与保留预算的分母 */
+  contextWindowTokens: number
+}

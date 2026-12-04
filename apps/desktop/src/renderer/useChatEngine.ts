@@ -27,12 +27,23 @@ import {
   type StuckState,
 } from '../domain/agentLoop'
 import { buildHistory, hasUnresolvedApproval, type HistoryMessage } from './conversationHistory'
+import {
+  archiveTail,
+  boundaryAfterCut,
+  countUsersBefore,
+  isMarkerUsable,
+  type CompactionMarker,
+} from '../domain/conversationArchive.js'
+import { COMPACT_TRIGGER_RATIO, decideCompaction } from '../domain/compactionPlan.js'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
 import { buildSysHint } from './sysPrompt'
 import type { SendFn } from './sendOptions'
 import { isSystemNudgeText, systemNudgeKind } from './systemNudge'
 import { classifyChatError, type ChatErrorType } from './errorClassify'
+
+/** 压缩摘要注入给模型的 system 前缀（ADR-022 C：system 角色——模型不当用户指令回应） */
+const SUMMARY_SYSTEM_PREFIX = '对话早期摘要（压缩）：\n'
 
 type Confirm = ReturnType<typeof useConversationState>['confirm']
 type Reject = ReturnType<typeof useConversationState>['reject']
@@ -46,7 +57,8 @@ export interface ChatEngineDeps {
   /** 迟绑定授权入口（send 的文本批准路径依赖 useToolApproval——定义顺序在 hook 之后） */
   getApproveAllToolCalls: () => (calls: ToolCallMsg[]) => void
   inputRef: RefObject<string>
-  messages: Msg[]
+  // 2026-12-04 ADR-022：`messages` 数组参数删除（引擎始终只读 messagesRef——
+  // 存档快照由 send 显式传入，避免两套消息视图）
   messagesRef: RefObject<Msg[]>
   nextMsgId: () => string
   onActionPromiseHint?: (hint: string | null) => void
@@ -64,6 +76,12 @@ export interface ChatEngineDeps {
   /** 2026-11-30：本回合收口（失败/成功）——队列点「开始」跑的任务据此把队列条目收口。
    *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
   onTurnSettled?: (failed: boolean) => void
+  /** 2026-12-04 ADR-022 E：压缩标记变化（null = 标记被丢弃）。
+   *  存档侧用它把标记随会话持久化（请求历史缓存的落点）。 */
+  onCompactionMarkerChange?: (marker: CompactionMarker | null) => void
+  /** 2026-12-04 ADR-022 E：压缩标记（**存档侧持有**——加载/持久化与请求历史共用同一 ref，
+   *  避免两份状态漂移；引擎只读写、不拥有） */
+  compactionMarkerRef: RefObject<CompactionMarker | null>
   /** 排队衔接消息（多条按发送顺序保留——单槽会覆盖前一条用户消息） */
   /** 排队消息：文本 + 来源标记（fromCard 若不随队传递，出队时会被当成用户新输入 → 造假问题） */
   pendingSendRef: RefObject<Array<{ text: string; fromCard?: boolean }>>
@@ -112,19 +130,25 @@ export interface ChatEngine {
     clarification?: boolean
   }) => Promise<void>
   stopGeneration: (source?: 'button' | 'silent') => Promise<void>
+  /** 2026-12-04 ADR-022 E：当前压缩标记（summary + 存档边界）——会话存档按此重建请求历史 */
+  compactionMarker: () => CompactionMarker | null
+  /** 2026-12-04 ADR-022 F：最近一次解析到的上下文窗口（token）——压缩提示按同一窗口算百分比
+   *  （首次发送后即为真实值；此前是 128K 保守默认） */
+  contextWindowTokens: () => number
 }
 
 export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   const {
     capReadyRef,
     chatRef,
+    compactionMarkerRef,
     doneNotifierRef,
     getApproveAllToolCalls,
     inputRef,
-    messages,
     messagesRef,
     nextMsgId,
     onActionPromiseHint,
+    onCompactionMarkerChange,
     onGoalConfirmed,
     onPlanConfirmed,
     onTurnSettled,
@@ -256,6 +280,30 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   // 2026-12-04：工具链停滞计数（替代 depth>=40 硬闸）——跨越整个任务链累积，
   // 任一轮有副作用产出即重置（detectChainStall 的恢复语义）。新用户回合在 send 里清零。
   const chainStallRef = useRef<ChainStallState>(initialChainStallState)
+  // 2026-12-04 ADR-022 E：压缩标记（请求历史缓存）——由存档侧持有（compactionMarkerRef），
+  // 加载/持久化与请求历史共用同一 ref，避免两份状态漂移。
+  // UI 消息存档永远完整；标记只是「atMsgId 及其之前的消息已被摘要覆盖」的边界。
+  // 请求历史 = system(摘要) + buildHistory(边界后的存档尾部)——模型见压缩版，用户见原始版。
+  // 压缩进行中（防同一时刻两条链并发压缩——链锁已互斥，此为诊断/防重入）
+  const compactingRef = useRef(false)
+  const compactionMarker = () => compactionMarkerRef.current
+  // 上下文窗口（ADR-022 A）：main 按模型族声明（activeModel.contextWindowTokens）；
+  // 查询失败 → generic 128K（保守——更早触发压缩而不是超窗 400）。
+  // 结果缓存在 ref 里——压缩提示（ConversationPanel）按同一窗口算百分比，不重复查询。
+  const contextWindowRef = useRef(128_000)
+  const resolveContextWindow = async (): Promise<number> => {
+    try {
+      const m = await window.neonforge.gateway.activeModel?.()
+      if (m?.contextWindowTokens && m.contextWindowTokens > 0) {
+        contextWindowRef.current = m.contextWindowTokens
+        return m.contextWindowTokens
+      }
+    } catch {
+      /* 用保守默认 */
+    }
+    return contextWindowRef.current
+  }
+  const contextWindowTokens = () => contextWindowRef.current
 
   // 工具完成后触发续聊：轮询等工具执行（自动/授权）完成，全 done → 回填模型继续
   // 2026-08-04 重构（用户：「定多少才不会卡」）：死上限（2/8）→ 自然停止 + 兜底——只要模型还在调工具就继续（开发正常 10-20+ 轮）；
@@ -467,67 +515,123 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   }
 
   /**
-   * 2026-12-04：**压缩可复用入口**（从 send 内联抽出）。
+   * 2026-12-04：**压缩入口 + 请求历史构建**（ADR-022 重构——取代「超 100 条 → 重写存档」）。
    *
-   * 删除回合硬闸后，长任务链可以跑任意多轮——历史上只有 `send()`（用户回合）检查压缩，
-   * 工具链递归 (`runChat`) 从不检查，一条超长工具链会把 history 推到 100 条以上而永不压缩
-   * （2026-12-04 41 轮探针 time 线无 compaction 事件即为该路径的表现）。
-   * 现在 `runChat` 每轮请求前也调用本函数。
+   * 旧实现的三个问题：
+   *   ① 条数为主触发——100 条对 1M 窗口只有约 5% 就压；
+   *   ② `slice(-20)` 可能切在工具轮中间（kept 打头是 tool 消息 → 孤立 tool_call_id → 400）；
+   *   ③ 压缩后 setMessages 重写存档——工具卡消失、违反 ADR-013、且下一轮又只能重压。
    *
-   * 返回压缩后的 history（未达阈值/未决授权/失败时原样返回——降级不阻塞）。
+   * 新做法：
+   *   - 触发：token 预算（估算 ≥ 窗口 60%——`decideCompaction`；真实 promptTokens 校准在 main 侧）；
+   *   - 保留：按回合边界切（`planCompaction` 保证 kept 打头是 user）；
+   *   - 存档：**不动 UI 消息**——只更新压缩标记（`compactionMarkerRef`）；请求历史 = system(摘要) + 存档尾部。
+   *   - 增量压缩：已有标记时只压「边界之后的增量」，旧摘要并进新摘要的输入（不丢早前内容）。
+   *
+   * 返回**下一条请求历史**：
+   *   - 无标记且未触发 → 原样返回 inputHistory；
+   *   - 有标记 → 无论是否触发都返回「摘要 + 尾部重建」（已压缩的部分永不再进请求）；
+   *   - 未达阈值/未决授权/失败 → 返回当前视图（降级不阻塞）。
+   *
+   * @param inputHistory 调用方按「未压缩视图」构建的历史（无标记时直接采用）
+   * @param archiveSnapshot 构建 inputHistory 所用的存档快照（压缩边界映射与重建都以它为准；
+   *        send 传**用户消息提交前**的 base，避免与随后追加的 msgs 里的新用户消息重复）
+   *
+   * 调用时机（两处缺一不可，但同一回合只调一次）：
+   *   - send（用户回合，depth=0）；
+   *   - runChat 工具链续跑轮（depth>0）——原先只有 send 检查，超长工具链永远不压缩。
    */
-  const compactIfNeeded = async (history: HistoryMessage[]): Promise<HistoryMessage[]> => {
-    const deferForApproval = hasUnresolvedApproval(messagesRef.current)
-    if (deferForApproval) {
-      // 不新增时间线事件类型（ADR-019 死事件清理纪律——不为偶发降级路径扩契约）；
-      // 诊断走 console，与 compaction 失败降级同路径。
+  const compactIfNeeded = async (
+    inputHistory: HistoryMessage[],
+    archiveSnapshot: Msg[] = messagesRef.current,
+  ): Promise<HistoryMessage[]> => {
+    // 2026-12-01 全量审计 D-23：未决授权卡 + 压缩 = 卡被拍平丢失、pending 静默清除。
+    // 有未决授权就跳过本轮（上下文原样发送，用户处理完下一步再压）。
+    if (hasUnresolvedApproval(messagesRef.current)) {
       console.log('[compaction] 存在未决授权卡——延后本轮压缩')
-      return history
+      return inputHistory
     }
-    if (history.length <= 100) return history
-    try {
-      const compacted = await window.neonforge.compaction.compact(history)
-      if (!compacted.ok) return history
-      // 压缩结果写回 messages state（150 条时只压一次；新消息累积到阈值再压——否则每轮重压）
-      setMessages((prev) => {
-        const tail = prev.slice(-2) // 当前轮新 user + streaming（压缩后保留）
-        return [
-          {
-            role: 'assistant',
-            content: '（早期对话已压缩——长对话自动摘要，最近 20 条保留）',
-            status: 'done' as const,
-            id: nextMsgId(),
-          },
-          ...compacted.kept
-            .filter((m) => m.content != null)
-            .map((m) => ({
-              role: m.role as 'user' | 'assistant',
-              content: m.content ?? '',
-              status: 'done' as const,
-              id: nextMsgId(),
-            })),
-          ...tail,
-        ]
-      })
-      setWorkingStage('已压缩长对话（摘要 + 最近 20 条）…')
-      return [
-        { role: 'user' as const, content: compacted.summary },
-        ...compacted.kept.map((m) => ({
-          role: m.role as 'user' | 'assistant',
-          content: m.content ?? '',
-          // 2026-08-21 ADR-007/provider 兼容：compaction 后保留 reasoning_content（DeepSeek V4 多轮 thinking 回放必须带——07 §2）
-          ...(m.role === 'assistant'
-            ? {
-                reasoning_content: (m as { reasoning_content?: string }).reasoning_content ?? '',
-              }
-            : {}),
-        })),
+    if (compactingRef.current) return inputHistory
+    const archive = archiveSnapshot
+    let marker = compactionMarkerRef.current
+    // 边界失效（会话被清空/存档被换过）→ 丢弃标记（摘要对应的是别的历史，不能再用）
+    if (marker && !isMarkerUsable(archive, marker)) {
+      console.log('[compaction] 压缩标记边界失效——丢弃（按全量历史发送）')
+      marker = null
+      compactionMarkerRef.current = null
+      onCompactionMarkerChange?.(null)
+    }
+    // 当前请求视图：有标记 = 摘要 + 存档尾部重建；无标记 = 调用方给的历史
+    let candidate: HistoryMessage[]
+    let fromIndex = 0
+    if (marker) {
+      const at = archiveTail(archive, marker)
+      fromIndex = at.fromIndex
+      candidate = [
+        { role: 'system', content: `${SUMMARY_SYSTEM_PREFIX}${marker.summary}` },
+        ...buildHistory(at.tail),
       ]
-    } catch {
-      return history // 压缩失败 → 全量发送（降级不阻塞）
+    } else {
+      candidate = inputHistory
+    }
+    // 触发判定只看当前请求视图（已压缩部分不在请求里，再计入会让「压一次后每轮都超阈值」）
+    const contextWindowTokens = await resolveContextWindow()
+    const { verdict, plan } = decideCompaction({ history: candidate, contextWindowTokens })
+    if (!verdict.shouldCompact || !plan) return candidate
+    const triggerPct = Math.round(COMPACT_TRIGGER_RATIO * 100)
+    console.log(
+      `[compaction] 触发（${verdict.reason}）：estimated≈${verdict.estimatedTokens} / trigger=${verdict.triggerTokens}（窗口 ${contextWindowTokens} 的 ${triggerPct}%）`,
+    )
+    compactingRef.current = true
+    try {
+      // main 侧会用自己的 planCompaction 再切一次（同一领域函数、同一预算）——
+      // 传完整候选（摘要 system 行在最前 → 会被并入 toSummarize，旧摘要不丢）。
+      const compacted = await window.neonforge.compaction.compact(candidate, sessionId, {
+        contextWindowTokens,
+      })
+      if (!compacted.ok) {
+        console.log('[compaction] 压缩未执行/失败：' + compacted.error)
+        return candidate
+      }
+      const cutIndex = Math.max(0, candidate.length - compacted.kept.length)
+      const usersBeforeCut = countUsersBefore(candidate, cutIndex)
+      const newBoundary = boundaryAfterCut(
+        archive,
+        fromIndex,
+        usersBeforeCut,
+        marker?.atMsgId ?? null,
+      )
+      if (newBoundary === null) {
+        // 覆盖范围映射不到存档消息（本轮没有新的 user 回合被覆盖）——不采纳本轮摘要，
+        // 保持旧标记/无标记（下次再试）。避免「摘要覆盖范围说不清」。
+        console.log('[compaction] 边界映射失败——本轮摘要不采纳（下次重试）')
+        return candidate
+      }
+      compactionMarkerRef.current = {
+        summary: compacted.summary,
+        atMsgId: newBoundary,
+        at: new Date().toISOString(),
+      }
+      // UI 存档保持完整（ADR-013）——不再 setMessages 重写；提示语只更新状态栏
+      setWorkingStage(`已压缩早期对话（摘要 ${compacted.summary.length} 字）…`)
+      // 时间线由 main 发 conversation.compacted（真实压缩发生）；标记变更通知存档侧持久化
+      onCompactionMarkerChange?.(compactionMarkerRef.current)
+      // 返回新视图（= 新摘要 + 新边界之后的尾部）
+      const at = archiveTail(archive, compactionMarkerRef.current)
+      return [
+        {
+          role: 'system',
+          content: `${SUMMARY_SYSTEM_PREFIX}${compactionMarkerRef.current.summary}`,
+        },
+        ...buildHistory(at.tail),
+      ]
+    } catch (e) {
+      console.log('[compaction] 压缩异常（降级当前视图）：' + String(e))
+      return candidate
+    } finally {
+      compactingRef.current = false
     }
   }
-
   // 多轮工具循环：模型返回 tool_call → 执行 → 结果回填 → 续聊（2026-08-04 重构：自然停止——模型不调工具/待授权/死循环检测）
   // 2026-12-04：删除「40 轮总兜底」——回合数不是终止条件；推进不下去由 detectChainStall。
   const runChat = async (msgsInput: HistoryMessage[], depth: number, sid: number) => {
@@ -984,6 +1088,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       }
       console.log('[conversation] 待授权中发送——新指令直接处理（未批准给新指令）')
     }
+    // 2026-12-04 ADR-022 E：压缩存档快照——默认取当前（silent 不提交用户消息）；
+    // 用户侧回合在提交本条消息**之前**改成 base（见下方赋值），避免尾部重建重复本条消息。
+    let archiveSnapshot: Msg[] = messagesRef.current
     if (!silent) {
       // ADR-014：结构化澄清回答不是「用文字确认/拒绝待决策点」——跳过 pending 文本分流，
       // 否则待决策点会被误判为 reject（用户只是在回答假设核对卡）
@@ -1069,6 +1176,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       const lastMsg = messagesRef.current[messagesRef.current.length - 1]
       const dropError = fromQueue && lastMsg?.role === 'assistant' && lastMsg.status === 'error'
       const base = dropError ? messagesRef.current.slice(0, -1) : messagesRef.current
+      // 2026-12-04 ADR-022 E：存档快照 = **提交本条用户消息之前**的消息（压缩边界映射以它为准）；
+      // 本条消息经 msgs 显式追加在请求末尾——否则压缩重建的尾部会把它重复一次。
+      archiveSnapshot = base
       commitMessages([...base, { role: 'user', content: text, status: 'done', id: nextMsgId() }])
     } else {
       // 系统引导/提示：不经用户通道（气泡/输入框/message_sent/chatLog）；时间线记一条便于事后查
@@ -1087,7 +1197,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // 若在此无差别清零，补催一发出就丢掉 escalations 计数 → needs-human 永远不可达（升级无界）。
     // 因此只在真实用户侧回合（非 silent、非卡按钮）清零；silent 补催延续原状态。
     if (!silent && !opts?.fromCard) chainStallRef.current = initialChainStallState
-    const history = buildHistory(messages)
+    // 2026-12-04 ADR-022 E：用户回合的请求历史 = 存档（用户消息提交前）的完整视图——
+    // 本条用户消息经 msgs 单独追加；silent 的 system 引导不回存存档，快照即当前。
+    const history = silent ? buildHistory(messagesRef.current) : buildHistory(archiveSnapshot)
     commitMessages([
       ...messagesRef.current,
       { role: 'assistant', content: '', reasoning: '', status: 'streaming', id: nextMsgId() },
@@ -1130,10 +1242,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       }
     }
     // 2026-08-07 无阶段重构 S4：stageHint（阶段指引注入）删除——无阶段体系
-    // ticket 11 Compaction：对话历史超阈值（>100 条或 >200K 字符）→ 压缩为摘要 + 保留最近 20 条（上下文不丢）
-    // 2026-12-04：逻辑收敛到 compactIfNeeded（工具链递归 runChat 也调用——原先只有这里检查，
-    // 超长工具链永不压缩）。
-    const chatHistory = await compactIfNeeded(history)
+    // 2026-12-04 ADR-022：压缩逻辑在 compactIfNeeded（token 预算触发 + 压缩标记 + 尾部重建）。
+    // 存档快照用 base（提交本条用户消息之前）——本条消息已在 msgs 里显式追加。
+    const chatHistory = await compactIfNeeded(history, archiveSnapshot)
     try {
       // 2026-08-04 修复（流式链互斥）：send 链占锁——其他链（授权续聊）排队，防 chunk 交错
       const release = await acquireChain()
@@ -1274,6 +1385,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
 
   return {
     acquireChain,
+    compactionMarker,
+    contextWindowTokens,
     finishError,
     flushPendingSend,
     maybeContinue,

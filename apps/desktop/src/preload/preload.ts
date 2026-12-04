@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld('neonforge', {
         providerLabel: string
         upstream: string
         shortName: string
+        /** 2026-12-04 ADR-022 A：模型族上下文窗口（token）——压缩触发线的分母 */
+        contextWindowTokens: number
       }>,
     listModels: (providerId?: string) =>
       ipcRenderer.invoke('gateway:list-models', { providerId }) as Promise<{
@@ -99,6 +101,8 @@ contextBridge.exposeInMainWorld('neonforge', {
           providerLabel: string
           upstream: string
           shortName: string
+          /** 2026-12-04 ADR-022 A：切换后新模型的上下文窗口 */
+          contextWindowTokens: number
         }
       }>,
     streamChat: (opts: {
@@ -573,12 +577,20 @@ contextBridge.exposeInMainWorld('neonforge', {
     compact: (
       history: Array<{ role: string; content: string | null; reasoning_content?: string }>,
       sessionId?: string,
+      opts?: { contextWindowTokens?: number; lastPromptTokens?: number | null },
     ) =>
-      ipcRenderer.invoke('compaction:compact', { history, sessionId }) as Promise<
+      ipcRenderer.invoke('compaction:compact', {
+        history,
+        sessionId,
+        contextWindowTokens: opts?.contextWindowTokens,
+        lastPromptTokens: opts?.lastPromptTokens,
+      }) as Promise<
         | {
             ok: true
             summary: string
             kept: Array<{ role: string; content: string | null; reasoning_content?: string }>
+            scrubbedChars?: number
+            originalChars?: number
           }
         | { ok: false; error: string }
       >,
