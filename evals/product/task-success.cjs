@@ -91,13 +91,15 @@ app.on('browser-window-created', (_event, created) => {
   // 2026-12-04 诊断：渲染层 console 不进进程 stdout——压缩判定（[compaction] 日志）在
   // renderer 侧，必须转发才能观察「为什么没触发」。只影响夹具，不改产品。
   try {
-    // Electron 43：console-message 回调签名是 (event, messageDetails)——消息在**第二个**
-    // 参数（MessageDetails.message）；旧版是 (event, level, message)。首个参数是 Event，
-    // 没有 message 字段（2026-12-05 实测：读 args[0] 永远拿不到消息、零转发）。
+    // Electron 43 实测（xvfb 探针）：console-message 实际仍是 5 参——(details, level, message,
+    // line, sourceId)；details（args[0]）带 message 字段，args[2] 也带（兼容旧签名）。
+    // 2026-12-05 修正：上一版读 args[1]（实为 number）永远拿不到消息 → 零转发。
     created.webContents.on('console-message', (...args) => {
-      const details =
-        args[1] && typeof args[1] === 'object' && 'message' in args[1] ? args[1] : null
-      const message = details ? String(details.message) : String(args[2] ?? '')
+      const first = args[0]
+      const message =
+        first && typeof first === 'object' && 'message' in first
+          ? String(first.message)
+          : String(args[2] ?? '')
       if (message.includes('[compaction]')) {
         process.stdout.write('NF_RENDERER_LOG ' + message.slice(0, 400) + '\n')
       }
