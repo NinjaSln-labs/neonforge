@@ -254,9 +254,10 @@ export function userDecided(
 }
 
 // ============================================================================
-// ADR-010：无进展对话检测（T1 同决策点重复 / T2 pending 期间文本回复 / T4 总回合软上限）
+// ADR-010：无进展对话检测（T1 同决策点重复 / T2 pending 期间文本回复）
 // 行业对标：cline 连续错误上限（mistake-tracker）、gemini-cli loop detection、reasonix storm-breaker；
-// 上限挂「无进展重复」而非总轮数——T4 仅作兜底（见 research/uat-forced-clarify-research-20260907.md）
+// 上限挂「无进展重复」而非总轮数。（T4 总回合软上限已于 2026-12-04 撤销——ADR-021：
+// 回合数不是终止条件；工具链「做了但白做」的停滞由 agentLoop.detectChainStall 承担。）
 // ============================================================================
 
 /** T1：决策点置位计数——同 kind 连续 +1，换 kind 则重置为 1。
@@ -274,7 +275,6 @@ export function noteUserTextReply(s: ConversationState): ConversationState {
 /** 触发判定：loop-guard（软重定向——引导模型让用户点卡）/ forced-clarify（系统强制澄清卡）/ null */
 export function detectUnproductiveDialogue(
   s: ConversationState,
-  turnCount = 0,
 ): 'loop-guard' | 'forced-clarify' | null {
   // rejectStreak 纳入（C2 隐式拒绝循环——A-024 真机机制：用户文本→隐式 reject(direction)→模型重提议→循环，
   // 每轮 reject 都走 userDecided 会清零 T1/T2 计数，唯 rejectStreak 持续累积）
@@ -283,7 +283,8 @@ export function detectUnproductiveDialogue(
   if (s.rejectStreak >= 2) return 'forced-clarify'
   if (s.rejectStreak >= 1) return 'loop-guard'
   const repeated = Math.max(s.pendingRepeatCount, s.unresolvedTextReplies)
-  if (turnCount >= 40) return 'forced-clarify' // T4：总回合软上限兜底
+  // 2026-12-04（用户裁定「长程任务不应该限制回合」）：删除 T4（turnCount>=40 → forced-clarify）——
+  // 回合数不是产品终止条件。工具链推进不下去由 agentLoop 的 detectChainStall 承担（只看进展）。
   if (repeated >= 3) return 'forced-clarify'
   if (repeated >= 2) return 'loop-guard'
   return null

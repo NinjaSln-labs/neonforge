@@ -1,43 +1,56 @@
-// 2026-12-01 全量审计 D-12：总回合软上限（T4）必须接得到生产。
+// 2026-12-01 全量审计 D-12 的原测试（「第 40 回合 → 强制澄清卡」）已被 2026-12-04 的用户裁定取代：
+// **长程任务不应该限制回合**——回合数不是产品终止条件（产品目的是完成任务，
+// 或证明任务推进不下去转人工）。T4 回合数分支与 runChat 的 depth>40 静默停摆保护都已删除，
+// 推进不下去的判定下沉到领域层 detectChainStall（连续无产出 → 升级 → 转人工，见 agentLoop.test.ts）。
 //
-// 原实现：detectUnproductiveDialogue 的唯一生产调用点只传 state，turnCount 恒为 0
-// → T4 分支永不触发。长任务链到 runChat 的 `depth > 40` 保护时**静默停摆**：
-// working 置回「就绪」，用户和模型都不知道为什么停（spec 承诺的「触发强制澄清，
-// 避免无限循环」从未发生）。
+// 本测试锁定新语义：一条**持续有产出**的工具链能跑过旧上限（40 回合）而**不被任何回合数闸门打断**
+// ——旧实现里「到点弹强制澄清卡 / 静默停摆」的行为不再发生，且任务能正常收口到已解决卡。
 //
-// 修法：调用点传入本任务链已发生的模型回合数（depth）——第 40 回合由领域层给出
-// forced-clarify，弹强制澄清卡把决定权交还用户。
-//
-// 构造：模型每轮都调只读 read（read 不在重复检测名单里，链会自然走到底），
-// 40 轮 × ~500ms（maybeContinue 轮询间隔）≈ 20s；超时放宽到 120s。
+// 构造：模型每轮 write 一个不同的文件（write 成功 = 副作用产出 → detectChainStall 计数重置），
+// 42 轮动作后提交完成声明。若存在回合数硬闸，链会在第 40 轮被掐断 → 到不了已解决卡。
+// 注意：方案清单必须涵盖全部 42 个文件——计划外 write 会走授权卡（链停在等用户，测不到回合语义）。
 import { test, expect } from '@playwright/test'
 import { installMockBridge, chunk, toolCall } from './mockBridge'
-import { startFromScratch } from './scenarios'
+import { compose, goalConfirm, planPropose, startFromScratch } from './scenarios'
+import { expectVisible } from '../helpers/assertions'
 
-test('D-12：任务链到第 40 回合 → 强制澄清卡（T4），不是静默停摆', async ({ page }) => {
-  test.setTimeout(120_000)
+test('长程无回合上限：42 轮持续有产出 → 正常交付（不被回合数打断）', async ({ page }) => {
+  test.setTimeout(240_000)
+  // 42 轮工具动作，每轮写不同文件（不同参数 → 不触发同工具重复检测；write 成功 → 不算停滞）
+  const rounds = []
+  const planFiles = []
+  for (let i = 0; i < 42; i++) {
+    rounds.push([toolCall.write(`/test/f${i}.txt`, `v${i}`), chunk.done()])
+    planFiles.push(`/test/f${i}.txt`)
+  }
   const h = await installMockBridge(page, {
-    project: 'open',
-    // 每轮一个只读工具调用——read 豁免重复检测（模型合理排查），链不会被死循环保护提前掐断
-    defaultRound: [toolCall.read('/test/a.txt'), chunk.done()],
-    executeResults: { read: { ok: true, data: 'x' } },
+    project: 'none',
+    script: compose(
+      goalConfirm('写 42 个文件'),
+      planPropose(planFiles),
+      rounds,
+      // 完成声明：纯逻辑核验（mock 无 completion.verify）——'ls' 是系统可代跑的只读命令
+      [
+        [
+          toolCall.reportCompletion('42 个文件已写完', [{ command: 'ls', passed: true }]),
+          chunk.done(),
+        ],
+      ],
+    ),
     extraInit: `
-      window.__nfDialog = [];
-      bridge.timeline = { log: async (e) => { if (e && e.type === 'dialogue.forced_clarify') window.__nfDialog.push(e); } };
+      window.__nfForced = [];
+      bridge.timeline = { log: async (e) => { if (e && e.type === 'dialogue.forced_clarify') window.__nfForced.push(e); } };
     `,
   })
-  await startFromScratch(page, '做一个番茄钟页面')
-  const input = page.locator('.nf-chat__input textarea')
-  await input.fill('继续')
-  await input.press('Meta+Enter')
+  await startFromScratch(page, '连续写 42 个文件')
+  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10_000)
+  await page.getByRole('button', { name: '确认目标' }).click()
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10_000)
+  await page.getByRole('button', { name: '确认执行' }).click()
 
-  // 修复后：第 40 回合弹强制澄清卡；修复前：链在第 40 轮后静默结束，永远等不到卡
-  await expect(page.locator('.nf-forcedcard')).toBeVisible({ timeout: 90_000 })
-  // 事件载荷与 D-7 的包装边界一致：pending 为 none → underlying=goal（协商型）
-  const dialog =
-    (await h.readCapture<Array<{ type: string; detail?: Record<string, unknown> }>>(
-      '__nfDialog',
-    )) ?? []
-  expect(dialog.length).toBeGreaterThan(0)
-  expect(dialog[0].detail).toEqual({ underlying: 'goal' })
+  // 旧实现：第 40 轮必然弹强制澄清卡（或静默停摆）。新语义：42 轮跑完且正常收口到已解决卡。
+  await expectVisible(page.getByRole('button', { name: '已解决' }), 200_000)
+  await expect(page.locator('.nf-forcedcard')).toHaveCount(0)
+  const forced = (await h.readCapture<Array<{ type: string }>>('__nfForced')) ?? []
+  expect(forced).toHaveLength(0)
 })

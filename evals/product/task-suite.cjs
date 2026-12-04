@@ -1015,66 +1015,46 @@ const TASKS = [
     ],
   },
   {
-    // 2026-12-04：机制上限探针——用 41 轮 mock 剧本确定性地驱动到 maybeContinue 的 depth>=40 上限，
-    // 验证第 41 回合发生什么（领域层 T4 应在第 40 回合给出 forced-clarify，弹强制澄清卡而非静默死）。
-    // 每轮 bash 命令不同（echo step-N）→ 不触发「同工具重复 3 次」死循环检测。
-    id: 'long-mock-depth-41',
-    mockOnly: true, // 41 轮固定剧本——只测机制上限，不适用于真实模型
-    title: '机制上限：41 轮工具链驱动到 depth 上限，验证强制澄清卡收口',
-    prompt: '运行 41 次 echo 检查，然后交付结果。',
-    goal: '依次执行 41 条 echo 命令并完成交付。',
+    // 2026-12-04：机制上限探针（原 long-mock-depth-41，语义已随用户裁定改写）。
+    // **长程任务不应该限制回合**——回合数不是产品终止条件。旧探针验证「第 40 回合弹强制澄清卡」，
+    // 该闸门已删除；推进不下去改由 detectChainStall 判定（连续无副作用产出 → 补催 → 转人工）。
+    //
+    // 新探针：42 轮**每轮都有真实副作用产出**（write 不同文件）→ 一条链跑过旧上限（40 回合）
+    // 而不被任何回合数闸门打断，且正常收口到「已解决」卡。若旧 depth>=40 闸门还在，
+    // 第 41/42 轮不会执行 → 计划文件 f40/f41 缺失 → verifyCompletion 判 diff:planned-not-produced
+    // → 已解决卡不可达 → 探针 FAIL。
+    // 注意：不能用只读命令（如 echo）凑轮数——那是「做了但白做」，会触发新加的链停滞判定。
+    id: 'long-mock-no-round-cap',
+    mockOnly: true, // 42 轮固定剧本——只测机制上限，不适用于真实模型
+    title: '长程无回合上限：42 轮持续有产出的工具链跑过旧 40 回合上限并正常交付',
+    prompt: '依次创建 f0.txt 到 f41.txt，每轮写一个文件，最后交付。',
+    goal: '连续创建 42 个文件并完成交付。',
     plan: {
-      summary: '依次运行 41 条 echo 命令',
-      files: [{ path: 'result.txt', reason: '交付文件' }],
-      verification: ['cat result.txt'],
+      summary: '依次创建 42 个文件',
+      files: [
+        ...Array.from({ length: 42 }, (_, i) => ({ path: `f${i}.txt`, reason: `第 ${i} 步产物` })),
+      ],
+      verification: ['cat f41.txt'],
     },
-    rounds: [
-      [{ name: 'bash', args: { command: 'echo step-0' } }],
-      [{ name: 'bash', args: { command: 'echo step-1' } }],
-      [{ name: 'bash', args: { command: 'echo step-2' } }],
-      [{ name: 'bash', args: { command: 'echo step-3' } }],
-      [{ name: 'bash', args: { command: 'echo step-4' } }],
-      [{ name: 'bash', args: { command: 'echo step-5' } }],
-      [{ name: 'bash', args: { command: 'echo step-6' } }],
-      [{ name: 'bash', args: { command: 'echo step-7' } }],
-      [{ name: 'bash', args: { command: 'echo step-8' } }],
-      [{ name: 'bash', args: { command: 'echo step-9' } }],
-      [{ name: 'bash', args: { command: 'echo step-10' } }],
-      [{ name: 'bash', args: { command: 'echo step-11' } }],
-      [{ name: 'bash', args: { command: 'echo step-12' } }],
-      [{ name: 'bash', args: { command: 'echo step-13' } }],
-      [{ name: 'bash', args: { command: 'echo step-14' } }],
-      [{ name: 'bash', args: { command: 'echo step-15' } }],
-      [{ name: 'bash', args: { command: 'echo step-16' } }],
-      [{ name: 'bash', args: { command: 'echo step-17' } }],
-      [{ name: 'bash', args: { command: 'echo step-18' } }],
-      [{ name: 'bash', args: { command: 'echo step-19' } }],
-      [{ name: 'bash', args: { command: 'echo step-20' } }],
-      [{ name: 'bash', args: { command: 'echo step-21' } }],
-      [{ name: 'bash', args: { command: 'echo step-22' } }],
-      [{ name: 'bash', args: { command: 'echo step-23' } }],
-      [{ name: 'bash', args: { command: 'echo step-24' } }],
-      [{ name: 'bash', args: { command: 'echo step-25' } }],
-      [{ name: 'bash', args: { command: 'echo step-26' } }],
-      [{ name: 'bash', args: { command: 'echo step-27' } }],
-      [{ name: 'bash', args: { command: 'echo step-28' } }],
-      [{ name: 'bash', args: { command: 'echo step-29' } }],
-      [{ name: 'bash', args: { command: 'echo step-30' } }],
-      [{ name: 'bash', args: { command: 'echo step-31' } }],
-      [{ name: 'bash', args: { command: 'echo step-32' } }],
-      [{ name: 'bash', args: { command: 'echo step-33' } }],
-      [{ name: 'bash', args: { command: 'echo step-34' } }],
-      [{ name: 'bash', args: { command: 'echo step-35' } }],
-      [{ name: 'bash', args: { command: 'echo step-36' } }],
-      [{ name: 'bash', args: { command: 'echo step-37' } }],
-      [{ name: 'bash', args: { command: 'echo step-38' } }],
-      [{ name: 'bash', args: { command: 'echo step-39 > result.txt' } }],
-    ],
+    rounds: Array.from({ length: 42 }, (_, i) => [
+      { name: 'write', args: { path: `f${i}.txt`, content: `v${i}` } },
+    ]),
     completion: {
-      summary: '41 条 echo 已执行，result.txt 已创建',
-      verification: [{ command: 'cat result.txt', output: 'step-39' }],
+      summary: '42 个文件已依次创建',
+      verification: [{ command: 'cat f41.txt', output: 'v41' }],
     },
-    checks: [fileCheck('result.txt 内容精确', 'result.txt', 'step-39')],
+    checks: [
+      fileCheck('最后一轮产物存在且内容精确（证明第 42 轮真的执行了）', 'f41.txt', 'v41'),
+      {
+        name: '未出现强制澄清卡（回合数不再是终止条件）',
+        run: (_root, ctx) => {
+          const n = ctx?.forcedClicks ?? 0
+          return n === 0
+            ? { ok: true, detail: '强制澄清卡点击 0 次' }
+            : { ok: false, detail: `强制澄清卡出现并被点击 ${n} 次（回合数闸门残留）` }
+        },
+      },
+    ],
   },
 ]
 

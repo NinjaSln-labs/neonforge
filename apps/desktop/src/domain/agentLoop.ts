@@ -241,6 +241,95 @@ export function detectStuck(input: { turn: TurnProgress; prev: StuckState }): {
   }
 }
 
+/**
+ * 2026-12-04：**工具链停滞判定**（替代旧的 `depth >= 40` 回合硬闸）。
+ *
+ * 产品语义：长程任务的终止条件只有两个——任务完成，或任务被证明推进不下去（转人工）。
+ * 回合数不是终止条件：一个还在产出改动的任务，跑 100 轮也该继续跑。
+ *
+ * 旧实现的问题（2026-12-04 41 轮探针实测）：`depth >= 40` 直接把链掐断，
+ * 第 40 回合弹强制澄清卡——即便模型一直在写文件。那不是「防死循环」，是「按轮次交卷」。
+ *
+ * 本判定只看**进展**（与 StuckDetector 同源语义，尺度按工具链放大）：
+ * - 一轮**有进展** = 任一侧副作用动作成功（write/edit 成功、bash 安装/验证成功——
+ *   isSideEffectAction 同源判定，只读 read/search/ls 不算）；
+ * - 连续 `noProgressEscalate` 轮（默认 8）无进展 → escalate（silent 补催，指出没动手）；
+ * - 升级 `escalationLimit` 次（默认 2）仍无进展 → needs-human（状态栏提示，链在此停下等用户）；
+ * - 任一轮有进展 → 计数与升级次数**全部重置**（恢复即重置，行业同款）。
+ *
+ * 边界：轮次中没有工具调用（纯文本）的停滞由 StuckDetector 承担（既有语义，阈值 2 轮），
+ * 本判定只作用于工具链轮（toolCalls 非空）。二者不重叠：一个看「只说不做」，一个看「做了但白做」。
+ *
+ * 纯函数、无 React 依赖——L1 可测。计数状态由调用方持有（renderer 的 chainStallRef）。
+ */
+export interface ChainStallState {
+  noProgressStreak: number // 连续无进展轮数
+  escalations: number // 已升级次数
+}
+
+export const initialChainStallState: ChainStallState = { noProgressStreak: 0, escalations: 0 }
+
+export type ChainStallEvent =
+  | { type: 'no-progress' } // 本轮无进展（仅计数）
+  | { type: 'escalate'; message: string } // 达阈值 → 升级（补催）
+  | { type: 'needs-human'; message: string } // 升级达上限 → 转用户（链停）
+
+/**
+ * @param input.toolCalls 本轮工具调用的结果视图（status='done' 且副作用动作算进展）
+ * @param input.prev 上一次的链上停滞状态
+ * @param input.hasRemainingPlanned 规划文件是否还有未产出的（用于 escalate 文案）
+ * @param input.remainingCount 未产出规划文件个数
+ */
+export function detectChainStall(input: {
+  toolCalls: ToolCallView[]
+  prev: ChainStallState
+  hasRemainingPlanned?: boolean
+  remainingCount?: number
+  /** 阈值（默认 8——工具链尺度；StuckDetector 的纯文本尺度是 2） */
+  noProgressEscalate?: number
+  /** 升级上限（默认 2——与 StuckDetector 一致：两次干预后仍无进展则转人工） */
+  escalationLimit?: number
+}): { state: ChainStallState; event?: ChainStallEvent } {
+  const { toolCalls, prev } = input
+  const noProgressEscalate = input.noProgressEscalate ?? 8
+  const escalationLimit = input.escalationLimit ?? 2
+
+  // 有进展 = 某个副作用动作成功（与 StuckDetector 的 sideEffectSucceeded 同源）
+  const progressed = toolCalls.some(
+    (c) => c.status === 'done' && isSideEffectAction(c.name, c.command),
+  )
+  if (progressed) return { state: initialChainStallState, event: undefined }
+
+  const noProgressStreak = prev.noProgressStreak + 1
+  if (noProgressStreak >= noProgressEscalate) {
+    const escalations = prev.escalations + 1
+    if (escalations >= escalationLimit + 1) {
+      return {
+        state: { noProgressStreak: 0, escalations },
+        event: {
+          type: 'needs-human',
+          message:
+            '搭档连续很多轮没有产出任何改动——可能卡住了。你发个具体指令，或点停止后重新描述目标。',
+        },
+      }
+    }
+    const remaining = input.hasRemainingPlanned
+      ? `规划文件还有 ${input.remainingCount ?? 0} 个没写——`
+      : ''
+    return {
+      state: { noProgressStreak: 0, escalations },
+      event: {
+        type: 'escalate',
+        message: `【系统提示·非用户发言】${remaining}你连续 ${noProgressEscalate} 轮只读文件/跑验证，没有产出任何改动——现在直接调用 write/edit 修改或新建文件推进任务，不要停在排查与分析里。`,
+      },
+    }
+  }
+  return {
+    state: { noProgressStreak, escalations: prev.escalations },
+    event: { type: 'no-progress' },
+  }
+}
+
 /** 分析期：连续纯外网检索且未确认目标 → 催 propose_goal（每会话最多 1 次）。
  * 与 StuckDetector 并列——不改 post-goal 门控；≠ ProgressGuarantee require-action。 */
 export function shouldNudgeProposeAfterResearch(input: {
