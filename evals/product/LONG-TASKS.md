@@ -63,11 +63,14 @@ token——**永远够不到 600K**，压缩路径此前只有 mock 存档的 L3
 index 覆盖 42 且摘要 40–80 汉字、校验脚本可复跑打印 INDEX-OK、**`conversation.compacted ≥ 1`**
 （main 发的权威事件）、摘要不重复。检查 ctx 还带 `compactionDiagnostics`（渲染层存档离线复算）。
 
-**真实跑结果（2026-12-05，PASS 5/5，968 s，human=false）**：
+**真实跑结果（2026-12-05，两次均 PASS 5/5，human=false）**：
 
-- `conversation.compacted` 1 次：`beforeChars 370,760 → afterChars 5,920`，kept 68 条，`ms 17,812`；
-- 真实 promptTokens 峰值 400,843（压缩前）→ 压缩后 196,914；首条 `kind:"aux"` 台账入账；
-- 压缩后任务继续跑完 42/42 索引 + `node verify_index.js` 打印 INDEX-OK。
+- 修复前二进制（968 s）：触发 1 次，`beforeChars 370,760 → afterChars 5,920`、kept 68、`ms 17,812`；
+  **摘要仅 245 字**（被 max_tokens 截断——暴露下方缺陷）
+- 修复后二进制（1111 s）：触发 1 次，`beforeChars 381,733 → afterChars 8,970`、kept 62、`ms 41,438`；
+  **摘要 1,039 字**（落 600–1200 目标区间）；aux 台账 completion 3,411（reasoning 2,875）
+- 两次均为：promptTokens 峰值 ~42 万 → 压缩后 ≤18.1 万；压缩后任务继续跑完 42/42 索引 +
+  `node verify_index.js` 打印 INDEX-OK（压缩后仍可持续推进）
 
 **同轮抓到的缺陷（已修复，见 ADR-022 后注）**：摘要请求 `max_tokens=1200` 与推理共享预算
 （上游未真正遵守 `thinking:disabled`），真实压缩输入下推理吃掉 648–1002 token，正文在
