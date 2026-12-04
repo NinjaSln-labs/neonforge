@@ -111,7 +111,11 @@ describe('CompactionService（main 侧编排——token 预算制）', () => {
       expect(r.summary).toContain('对话摘要')
       expect(r.kept.length).toBeGreaterThan(0)
       expect(r.kept.length).toBeLessThan(history.length)
-      expect(r.kept[0]?.role).toBe('user') // 回合边界——不会孤立 tool_call_id
+      // 2026-12-04 修正：切点对齐「非 tool 消息」——kept 打头可以是 assistant(tool_calls)
+      //（长工具链中间切），关键是工具组完整（不会出现无前置 tool_calls 的 tool 消息）
+      expect(r.kept[0]?.role).not.toBe('tool')
+      const firstTool = r.kept.findIndex((m) => m.role === 'tool')
+      if (firstTool >= 0) expect(r.kept[firstTool - 1]?.tool_calls).toBeTruthy()
       expect(r.scrubbedChars).toBeGreaterThan(0)
       expect(r.originalChars).toBeGreaterThan(r.scrubbedChars)
     }

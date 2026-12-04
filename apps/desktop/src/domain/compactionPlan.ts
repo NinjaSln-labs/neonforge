@@ -311,13 +311,18 @@ export interface CompactionPlan {
 }
 
 /**
- * 从尾部向前累计 token 到保留预算，再把切割点**向上对齐到 user 消息边界**。
+ * 从尾部向前累计 token 到保留预算，再把切割点**向上对齐到非 tool 消息**。
  *
- * 为什么必须对齐 user：`buildHistory` 每轮工具产生 1 条 assistant(tool_calls) + N 条 tool 消息。
+ * 为什么必须对齐：`buildHistory` 每轮工具产生 1 条 assistant(tool_calls) + N 条 tool 消息。
  * 若 kept 打头是 tool 消息，其 `tool_call_id` 在前置 assistant 里找不到 → OpenAI 兼容接口 400。
- * 对齐到 user 边界保证完整轮次（user → assistant(tool_calls) → tool…）落在 kept 内。
  *
- * 返回 null = 不压缩（历史太短 / 找不到 user 边界 / 压缩前半段会为空）。
+ * 2026-12-04（真实长任务实测修正）：锚点原为 **user** 消息——但真实长任务通常是
+ * 「一条用户指令 → 几十轮工具链」，链中间没有 user 消息，只能一路回退到 index 0
+ * → `start <= 0` → 永远不压缩（真实长任务反而压不了）。改为对齐到「任何非 tool 消息」：
+ * 工具组（assistant(tool_calls) + tool…）整体留在同一侧，user 必须保留在尾部的需求
+ * 由「向上找最近的非 tool」自然满足（user 本身也是非 tool）。
+ *
+ * 返回 null = 不压缩（历史太短 / 找不到可切边界 / 压缩前半段会为空）。
  */
 export function planCompaction(
   history: ReadonlyArray<AnyHistoryItem>,
@@ -334,9 +339,9 @@ export function planCompaction(
     if (m.tool_calls && m.tool_calls.length > 0) acc += estimateToolCallsTokens(m.tool_calls)
     start--
   }
-  // 向上对齐到 user 边界：kept[0] 必须是 user
-  while (start > 0 && history[start]?.role !== 'user') start--
-  // start === 0 表示找不到 user 边界（无法对齐）→ 不压缩
+  // 向上对齐到非 tool 消息（工具组完整——kept 打头不会是无前置 tool_calls 的 tool 消息）
+  while (start > 0 && history[start]?.role === 'tool') start--
+  // start === 0 表示回退越过所有边界（整段都不可切）→ 不压缩
   if (start <= 0) return null
   // start === n 表示保留区覆盖整段（压缩前半段为空）→ 不压缩
   if (start >= n) return null

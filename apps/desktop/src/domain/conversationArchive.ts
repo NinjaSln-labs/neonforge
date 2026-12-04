@@ -63,51 +63,53 @@ export function archiveTail<T extends MsgLike>(
 }
 
 /**
- * 压缩完成后，把「本次摘要覆盖到了存档里的哪条消息」映射成**新边界消息 id**。
+ * 压缩完成后，把「本次摘要覆盖到存档里的哪条消息」映射成**新边界消息 id**。
  *
  * 输入：
  *  - `messages`：完整存档（含本回合已落下的消息）；
  *  - `fromIndex`：上一次标记之后的起点（`archiveTail` 返回值；无标记 = 0）；
- *  - `usersBeforeCut`：本次请求历史里 cutIndex 之前的 user 消息数（cutIndex = 请求长度 − kept 长度）。
- *    请求历史里的 user 消息与存档里的 user 消息按顺序一一对应（buildHistory 保持角色与顺序；
- *    摘要本身注入为 system，不计数）；
+ *  - `messagesBeforeCut`：本次请求历史里 cutIndex 之前的**请求消息条数**
+ *    （cutIndex = 请求长度 − kept 长度）。请求历史由 `buildHistory` 从存档展开：
+ *    user/普通 assistant → 1 条；assistant(tool_calls) + N 个 tool → 1 + N 条；
+ *    压缩摘要 system 行额外 +1（无标记时没有这行）。
  *  - `fallbackAtMsgId`：旧标记边界（本轮只把旧摘要并进新摘要、没有新的存档消息被覆盖时沿用）。
  *
  * 返回 null = 无法映射（调用方**不得**更新标记——本轮不采纳新摘要，下次再试）。
  *
- * 为什么成功路径一定可映射：`planCompaction` 保证 kept 打头是 user，因此被覆盖的 user
- * 数严格小于存档尾部 user 数；`usersBeforeCut + 1` 号 user 就是第一个被保留的回合，
- * 它前一条消息即新边界。`usersBeforeCut >= userPositions.length` 为防御分支（不可达）。
+ * 2026-12-04 修正：原实现按「请求里 user 消息数」映射回存档 user 位置——只支持切在
+ * user 回合之间。真实长任务「一条 user + 几十轮工具链」切点在链中间，user 数恒为 1，
+ * 映射不出任何新边界。现改为按**展开后的请求条数**逐条走下存档（与 buildHistory 同构），
+ * 切点落在哪条存档消息里，边界就是它的前一条。
  */
 export function boundaryAfterCut(
   messages: ReadonlyArray<MsgLike>,
   fromIndex: number,
-  usersBeforeCut: number,
+  messagesBeforeCut: number,
   fallbackAtMsgId: string | null,
 ): string | null {
   const tail = messages.slice(fromIndex)
   if (tail.length === 0) return fallbackAtMsgId
-  const userPositions: number[] = []
-  for (let i = 0; i < tail.length; i++) if (tail[i].role === 'user') userPositions.push(i)
-  if (usersBeforeCut >= userPositions.length) {
-    // 防御分支：所有存档 user 都已进摘要 → 边界锚到最后一条存档消息
-    return tail[tail.length - 1]?.id ?? fallbackAtMsgId
+  /** 一条存档消息在请求历史里展开的条数（与 buildHistory 一致） */
+  const expandCount = (m: MsgLike): number => {
+    const calls = (m as { toolCalls?: unknown[] }).toolCalls
+    return calls && calls.length > 0 ? 1 + calls.length : 1
   }
-  const pos = userPositions[Math.max(0, usersBeforeCut)]!
-  if (pos > 0) return tail[pos - 1]?.id ?? fallbackAtMsgId
-  // usersBeforeCut = 0 且首个 user 在窗口开头：本轮没有新覆盖的存档消息 → 沿用旧边界
+  // 摘要 system 行占请求第一条（无标记时没有这行；带 toolCalls 的 assistant 也是 1 条 +
+  // N 条 tool——两者统一用「跳过它之后从头走」的方式：把 messagesBeforeCut 解释为
+  // 「在请求历史里、跳过摘要行之后覆盖到的条数」）。
+  let consumed = 0
+  let coveredLast = -1 // 最后一条被摘要覆盖的存档消息下标（-1 = 一条都没覆盖）
+  // 摘要行（若有）在请求里占 1 条——由调用方在 messagesBeforeCut 里已扣除，
+  // 这里只走存档展开。无摘要时 messagesBeforeCut 从第一条展开消息起算。
+  for (let i = 0; i < tail.length; i++) {
+    const c = expandCount(tail[i]!)
+    if (consumed >= messagesBeforeCut) break
+    coveredLast = i
+    consumed += c
+  }
+  if (coveredLast >= 0) return tail[coveredLast]?.id ?? fallbackAtMsgId
+  // 一条存档消息都没被覆盖（本轮切点落在存档首条之前——只有摘要行）→ 沿用旧边界
   return fallbackAtMsgId
-}
-
-/** 请求历史里 cutIndex 之前的 user 消息数（main 返回 kept 后由调用方计算 cutIndex） */
-export function countUsersBefore(
-  history: ReadonlyArray<{ role: string }>,
-  cutIndex: number,
-): number {
-  let n = 0
-  const upTo = Math.max(0, Math.min(cutIndex, history.length))
-  for (let i = 0; i < upTo; i++) if (history[i].role === 'user') n++
-  return n
 }
 
 /**
