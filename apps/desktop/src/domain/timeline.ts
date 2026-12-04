@@ -32,6 +32,7 @@ export type TimelineEventType =
   | 'conversation.interrupted' // 打断（停止按钮/silent）
   | 'conversation.stream_cancelled' // 2026-11-30（P1-3-6）：用户停止 → main 中止在途 HTTP
   | 'conversation.compacted' // 2026-12-04（ADR-022 F）：历史压缩真实发生（main 发——摘要落账）
+  | 'conversation.compaction_failed' // 2026-12-05：压缩失败（截断/空摘要——main 发，诊断用）
   // —— Task 聚合：确认点（06 §1.1）——
   | 'task.goal_proposed' // 模型提议目标（【目标确认】标记）
   | 'task.goal_confirmed' // 用户确认目标
@@ -210,6 +211,14 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'conversation',
     role: 'system',
     detailKeys: ['beforeChars', 'afterChars', 'keptCount', 'summaryChars', 'ms'],
+    emitter: 'main',
+  },
+  // 2026-12-05：压缩失败（摘要被输出预算截断 / 空摘要）——此前失败在时间线无痕，
+  // 事后只能靠台账 completion==max_tokens 猜到（真实长任务实测踩中）。
+  'conversation.compaction_failed': {
+    domain: 'conversation',
+    role: 'system',
+    detailKeys: ['error'],
     emitter: 'main',
   },
   'task.goal_proposed': { domain: 'task', role: 'assistant', detailKeys: ['goalText'] },

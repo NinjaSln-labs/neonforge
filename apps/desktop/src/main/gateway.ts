@@ -978,13 +978,23 @@ export class DeepSeekGateway {
   }
 
   // 压缩摘要：compactor 非流式——thinking=none + flash
+  //
+  // 2026-12-05 真实长任务实测修复（P1，根因实锤）：原 max_tokens=1200 与推理共享预算。
+  //   上游对 `thinking:{type:'disabled'}` **并未真正禁用推理**（探针 6/6 均有 reasoning），
+  //   真实压缩输入 370K 字符时推理吃掉 648–1002 token，把 1200 预算烧掉 54–84% → 正文
+  //   在 344–921 字符处被拦腰截断（finish_reason=length），真实跑那次摘要只剩 245 字
+  //   （ADR-022 设计要求 600–1200 字）。修复：预算 1200→4000（探针 max=4000 三次全
+  //   finish=stop、正文 1029–1239 字符）；若仍被截断（更大输入下可能发生）→ 如实报错
+  //   而不再静默采纳残文，调用方降级为「本轮不压缩，下次重试」。超时 30s→60s
+  //   （探针最慢 23.2s，推理与正文共享输出预算后真实长任务还会更慢）。
   async summarize(
     apiKey: string,
     history: Array<{ role: string; content: string | null }>,
     providerId: ProviderId,
     manualModelId?: string | null,
   ): Promise<
-    { ok: true; summary: string; usage: GatewayUsage | null } | { ok: false; error: string }
+    | { ok: true; summary: string; usage: GatewayUsage | null }
+    | { ok: false; error: string }
   > {
     try {
       if (!this.resolvedModels.has(providerId)) {
@@ -992,42 +1002,50 @@ export class DeepSeekGateway {
       }
       const { baseURL } = providerEndpoints(providerId)
       const upstream = this.modelForTier(providerId, 'flash', manualModelId)
-      const res = await postChatCompletions(
-        baseURL,
-        apiKey,
-        {
-          model: upstream,
-          ...modelParams(providerId, upstream, 'none'),
-          messages: [
-            {
-              role: 'system',
-              content: [
-                '你是 NeonForge 对话压缩器。把以下对话历史压缩为结构化中文摘要。',
-                '严格按五节输出，每节都必须出现，没有内容写「无」：',
-                '一、用户目标与演化（最初要什么、中途改过什么）',
-                '二、已达成的关键决策（含被拒绝或要求调整的方案内容）',
-                '三、重要尝试与失败原因（防重复踩坑：试过什么、为何失败）',
-                '四、用户偏好与约束（用户明确表达过的喜好、忌讳、技术约束）',
-                '五、当前进展与下一步（已完成到哪、还剩什么）',
-                '用「对话摘要：」开头。',
-                '禁止复述：文件内容、工具调用流水、系统提示里已有的确认位/计划清单（那些每轮由系统权威注入，重复反而漂移）。',
-                '长度 600–1200 字。',
-              ].join('\n'),
-            },
-            ...history,
-            { role: 'user', content: '请压缩以上对话为摘要。' },
-          ],
-          max_tokens: 1200,
-          stream: false,
-        },
-        30000,
-      )
+      const body = {
+        model: upstream,
+        ...modelParams(providerId, upstream, 'none'),
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '你是 NeonForge 对话压缩器。把以下对话历史压缩为结构化中文摘要。',
+              '严格按五节输出，每节都必须出现，没有内容写「无」：',
+              '一、用户目标与演化（最初要什么、中途改过什么）',
+              '二、已达成的关键决策（含被拒绝或要求调整的方案内容）',
+              '三、重要尝试与失败原因（防重复踩坑：试过什么、为何失败）',
+              '四、用户偏好与约束（用户明确表达过的喜好、忌讳、技术约束）',
+              '五、当前进展与下一步（已完成到哪、还剩什么）',
+              '用「对话摘要：」开头。',
+              '禁止复述：文件内容、工具调用流水、系统提示里已有的确认位/计划清单（那些每轮由系统权威注入，重复反而漂移）。',
+              '长度 600–1200 字。',
+            ].join('\n'),
+          },
+          ...history,
+          { role: 'user', content: '请压缩以上对话为摘要。' },
+        ],
+        max_tokens: 4000,
+        stream: false,
+      }
+      const res = await postChatCompletions(baseURL, apiKey, body, 60000)
       const j = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>
+        choices?: Array<{
+          message?: { content?: string }
+          finish_reason?: string
+        }>
         error?: { message?: string }
         usage?: Record<string, unknown>
       }
       if (!res.ok) return { ok: false, error: j.error?.message ?? `http-${res.status}` }
+      // 推理与正文共享输出预算——finish=length 的正文是残文，采纳会让摘要覆盖不完整，
+      // 下一轮模型按残摘要行动（比不压缩更危险）。如实报错，调用方本轮不压缩。
+      const finish = j.choices?.[0]?.finish_reason
+      if (finish === 'length') {
+        return {
+          ok: false,
+          error: `摘要被输出预算截断（finish_reason=length，completion=${j.usage?.completion_tokens ?? '?'}/${body.max_tokens}）——本轮不采纳，下次重试`,
+        }
+      }
       const summary = j.choices?.[0]?.message?.content?.trim()
       if (!summary) return { ok: false, error: '压缩返回空摘要' }
       // 2026-11-30 全量审计 P1-7：摘要请求也消耗 token（长会话里往往是最大单笔输入），
