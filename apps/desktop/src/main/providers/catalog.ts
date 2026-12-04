@@ -1,5 +1,11 @@
 // 产品 Catalog：DeepSeek 过滤 + 档位挑选（上游 id 优先来自各家 /models）
-import type { ModelProfileId, ModelTier, ProviderId, ThinkingLevel } from './types.js'
+import type {
+  ModelCapabilities,
+  ModelProfileId,
+  ModelTier,
+  ProviderId,
+  ThinkingLevel,
+} from './types.js'
 import { getProvider } from './registry.js'
 import { toDeepSeekParams } from './profiles/deepseek.js'
 import { toGenericParams } from './profiles/generic.js'
@@ -105,6 +111,22 @@ export function normalizeModelId(value: unknown): string | null {
 export function resolveModelProfileId(providerId: ProviderId, modelId: string): ModelProfileId {
   if (isDeepSeekModelId(modelId)) return 'deepseek-v4'
   return getProvider(providerId).profile ?? 'generic-openai'
+}
+
+/**
+ * 2026-12-04 ADR-022 A：模型族静态能力——上下文窗口声明。
+ *
+ * 数值来源：DeepSeek V4 系官方上下文窗口 1M token；OpenAI Chat Completions 兼容族按
+ * 128K 保守计（接入方实际窗口若更小，压缩在此之前不会触发——「压缩失败 → 全量发送」
+ * 的降级护栏仍在，见 ADR-022 Consequences）。未知模型一律 generic。
+ */
+const MODEL_CAPABILITIES: Record<ModelProfileId, ModelCapabilities> = {
+  'deepseek-v4': { contextWindowTokens: 1_000_000 },
+  'generic-openai': { contextWindowTokens: 128_000 },
+}
+
+export function modelCapabilities(providerId: ProviderId, modelId: string): ModelCapabilities {
+  return MODEL_CAPABILITIES[resolveModelProfileId(providerId, modelId)]
 }
 
 export function modelParams(

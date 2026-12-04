@@ -181,11 +181,13 @@ describe(
       const recorded = events.filter((e) => e.type === 'usage.recorded')
       expect(recorded).toHaveLength(1)
       // cost = 100/1e6*1 + 20/1e6*2 = 1.4e-4
+      // 2026-12-04 ADR-022 A：主流条目带 kind='main'（压缩校准只取主流真实 promptTokens）
       expect(recorded[0]?.detail).toEqual({
         provider: 'commandcode',
         model: 'deepseek/deepseek-v4.1-flash',
         tokens: 120,
         cost: 0.00014,
+        kind: 'main',
       })
       const budgetEvt = events.filter((e) => e.type === 'usage.budget_threshold_reached')
       expect(budgetEvt).toHaveLength(1)

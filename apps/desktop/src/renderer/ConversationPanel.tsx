@@ -68,8 +68,11 @@ import { getDemoBridge } from './demoBridge'
 // V1.5 S1 Task 1.3：协议工具接线（ADR-009 拦截点——模型主动产出决策内容的通道；
 // 判定器纯函数 domain 单源——renderer 只做信号翻译 + setPendingState 承载）
 import { PROTOCOL_TOOL_NAMES } from '../domain/protocolTools'
-// 2026-11-28 审计：压缩提示阈值/文案与 main 单源（原先 inline 24/12）
+// 2026-11-28 审计：压缩提示策略收敛到 domain（2026-12-04 ADR-022 F 改为 token 百分比）
 import { compactHint } from '../domain/compactionPolicy'
+import { archiveTail, isMarkerUsable } from '../domain/conversationArchive.js'
+import { estimateHistoryTokens } from '../domain/compactionPlan'
+import { buildHistory } from './conversationHistory'
 
 // ticket 04：对话最小闭环（D0 §2/§3.4）——输入发送 → Gateway 流式 → 消息/呼吸光条/推理展示
 // 消费 02：streamChat（四档 basic）+ ModelRouter（默认 Flash）；错误分支：Key 失效内嵌更新 / 服务故障提示
@@ -305,7 +308,16 @@ export default function ConversationPanel({
     rootPath,
   })
   // P1-05 阶段 5：消息状态/持久化（历史恢复与决策点快照）
-  const { messages, messagesRef, nextMsgId, setMessages, sessionReady } = useMessageStore({
+  const {
+    messages,
+    messagesRef,
+    nextMsgId,
+    setMessages,
+    sessionReady,
+    compactionMarkerRef,
+    compactionVersion,
+    onCompactionMarkerChange,
+  } = useMessageStore({
     rootPath,
     setPendingState,
     stateRef,
@@ -544,46 +556,55 @@ export default function ConversationPanel({
   })
 
   // P1-05 阶段 4c：轮次编排 hook（与 useToolApproval 互引：approveAllToolCalls 迟绑定读取）
-  const { acquireChain, maybeContinue, retryFailedTurn, send, stopGeneration, flushPendingSend } =
-    useChatEngine({
-      capReadyRef,
-      chatRef,
-      doneNotifierRef,
-      getApproveAllToolCalls: () => approveAllToolCalls,
-      inputRef,
-      messages,
-      messagesRef,
-      nextMsgId,
-      onActionPromiseHint,
-      onUserMessage,
-      onWorkingChange,
-      // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
-      onGoalConfirmed: (title) => onGoalConfirmedRef.current?.(title),
-      onPlanConfirmed: () => onPlanConfirmedRef.current?.(),
-      onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
-      taskIdRef,
-      pendingSendRef,
-      recentFilesExternal,
-      confirm,
-      reject,
-      rootPath,
-      sendRef,
-      sessionId,
-      sessionRef,
-      setInput,
-      setMessages,
-      setPendingState,
-      setWorking,
-      setWorkingStage,
-      stateRef,
-      streamingRef,
-      streamingSidRef,
-      stuckStateRef,
-      suspendRoundRef,
-      tlog,
-      trustPath,
-      workingRef,
-    })
+  const {
+    acquireChain,
+    compactionMarker,
+    contextWindowTokens,
+    maybeContinue,
+    retryFailedTurn,
+    send,
+    stopGeneration,
+    flushPendingSend,
+  } = useChatEngine({
+    capReadyRef,
+    chatRef,
+    compactionMarkerRef,
+    doneNotifierRef,
+    getApproveAllToolCalls: () => approveAllToolCalls,
+    inputRef,
+    messagesRef,
+    nextMsgId,
+    onActionPromiseHint,
+    onCompactionMarkerChange,
+    onUserMessage,
+    onWorkingChange,
+    // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
+    onGoalConfirmed: (title) => onGoalConfirmedRef.current?.(title),
+    onPlanConfirmed: () => onPlanConfirmedRef.current?.(),
+    onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
+    taskIdRef,
+    pendingSendRef,
+    recentFilesExternal,
+    confirm,
+    reject,
+    rootPath,
+    sendRef,
+    sessionId,
+    sessionRef,
+    setInput,
+    setMessages,
+    setPendingState,
+    setWorking,
+    setWorkingStage,
+    stateRef,
+    streamingRef,
+    streamingSidRef,
+    stuckStateRef,
+    suspendRoundRef,
+    tlog,
+    trustPath,
+    workingRef,
+  })
 
   // 2026-11-29（P1-3-2）：停止入口绑定——stopRequest effect 经 ref 调用，不依赖 hook 顺序
   stopGenerationRef.current = stopGeneration
@@ -673,8 +694,48 @@ export default function ConversationPanel({
   // 2026-11-28 审计（D-2）：DigitalDeliveryPanel / TrustLadderPanel / DoDAlignPanel 三块演示面板删除——
   // 产品运行时不可达（demo 标志只由测试 mock 注入）；生产等价物分别是 OutputPanel+DeliveryPanel、
   // 设置页信任模式控件、验收项流程（TrustLadder 的 L1–L4 阶梯叙事保留在 ADR-015）
-  const compactCount = demo?.compactHistory ?? 0
-  const compactNote = compactHint(compactCount)
+  //
+  // 2026-12-04 ADR-022 F：压缩提示从「24 条计数」（虚假提示）改为 token 百分比——
+  // 提示线和触发线同一坐标系（50% 预警 / 60% 真实压缩）；「已压缩」态由标记驱动。
+  // 生产路径：请求视图（摘要 + 存档尾部）的估算 token / 模型窗口；
+  // demo.compactUsagePct 是测试/演示注入通道（产品运行时无 demo 字段）。
+  //
+  // 性能：估算要遍历整个存档（大文件正文可达几十万字符）——**回合空闲时才算**
+  // （working=true 期间流式 chunk 逐字更新 messages，全部跳过；落定后 working=false 再算）。
+  // demo 走同步路径（像素基线即时）。
+  const [compactNote, setCompactNote] = useState<string | null>(null)
+  useEffect(() => {
+    if (demo?.compactUsagePct !== undefined) {
+      setCompactNote(
+        compactHint({
+          estimatedTokens: Math.round(
+            (demo.compactUsagePct / 100) * (demo.compactWindowTokens ?? 128_000),
+          ),
+          contextWindowTokens: demo.compactWindowTokens,
+          compacted: demo.compactUsagePct > 0 && demo.compacted === true,
+        }),
+      )
+      return
+    }
+    if (working) return
+    const marker = compactionMarker()
+    // 请求视图与 compactIfNeeded 的重建口径一致：有（可用）标记 = 摘要 + 尾部
+    const usable = marker && isMarkerUsable(messages, marker) ? marker : null
+    const view = usable
+      ? [
+          { role: 'system', content: usable.summary },
+          ...buildHistory(archiveTail(messages, usable).tail),
+        ]
+      : buildHistory(messages)
+    setCompactNote(
+      compactHint({
+        estimatedTokens: estimateHistoryTokens(view),
+        contextWindowTokens: contextWindowTokens(),
+        compacted: !!usable,
+      }),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [working, messages, compactionVersion, demo, sessionReady])
 
   return (
     <div className="nf-chat">

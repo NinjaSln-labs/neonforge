@@ -11,7 +11,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { parseUnifiedDiff, applyDiffToFile, snapshot, cleanupSnapshots } from './applyDiff.js'
 import { gateway, classifyGatewayError, type GatewayUsage } from './gateway.js'
 import { configStore } from './configStore.js'
-import { isProviderId, listProviders, normalizeModelId } from './providers/index.js'
+import {
+  isProviderId,
+  listProviders,
+  modelCapabilities,
+  normalizeModelId,
+} from './providers/index.js'
 import { workspace } from './workspace.js'
 import {
   initTools,
@@ -94,10 +99,13 @@ export function registerIpc(): void {
    *
    * 抽出来之前，主流的 onUsage 是内联的一大段；摘要/预热调用根本没有入账点。
    * 长会话里压缩摘要往往是最大单笔输入（整段历史进 prompt），不计入预算就是系统性低估。
+   *
+   * 2026-12-04 ADR-022 A：条目带 kind（main/aux）——压缩校准只取主流条目的真实 promptTokens
+   * （见 UsageStore.lastMainPromptTokens）。
    */
   const recordUsage = (
     u: GatewayUsage | null,
-    opts: { sessionId?: string; taskId?: string; kind?: string },
+    opts: { sessionId?: string; taskId?: string; kind?: 'main' | 'aux' },
   ): void => {
     const at = new Date().toISOString()
     const usageUnknown = isUsageUnknown(u)
@@ -114,6 +122,7 @@ export function registerIpc(): void {
         cacheMissTokens: u?.cacheMissTokens ?? null,
         sessionId: opts.sessionId,
         ...(opts.taskId ? { taskId: opts.taskId } : {}),
+        ...(opts.kind ? { kind: opts.kind } : {}),
         ...(usageUnknown ? { usageUnknown: true } : {}),
       },
       getPriceStore().load(),
@@ -298,7 +307,9 @@ export function registerIpc(): void {
   // 当前模型展示（状态栏）——已缓存列表或 fallback / 手填
   ipcMain.handle('gateway:active-model', () => {
     const id = configStore.getProviderId()
-    return gateway.peekActiveModel(id, configStore.getModelId(), 'flash')
+    const m = gateway.peekActiveModel(id, configStore.getModelId(), 'flash')
+    // 2026-12-04 ADR-022 A：上下文窗口按模型族声明——renderer 压缩触发线用此值（不猜模型族）
+    return { ...m, ...modelCapabilities(id, m.upstream) }
   })
 
   // ADR-017：模型列表/切换（使用已保存 Key；失败保留上次可用列表由 renderer 决定）
@@ -333,7 +344,9 @@ export function registerIpc(): void {
       const modelId = normalizeModelId(opts.modelId)
       if (opts.modelId !== null && !modelId) return { ok: false, error: 'invalid-model' }
       await configStore.setModelSelection(modelId, id)
-      return { ok: true, active: gateway.peekActiveModel(id, configStore.getModelId(), 'flash') }
+      const active = gateway.peekActiveModel(id, configStore.getModelId(), 'flash')
+      // 2026-12-04 ADR-022 A：模型切换后窗口随之变化（renderer 压缩触发线依赖此值）
+      return { ok: true, active: { ...active, ...modelCapabilities(id, active.upstream) } }
     },
   )
 
@@ -481,7 +494,8 @@ export function registerIpc(): void {
           // BC-12：Provider 真实 usage → 本机用量台账（不含内容；sessionId 由 renderer 传入）
           // 2026-11-29：Provider 未返回 usage 时仍落一条「计量未知」条目（spec：缺少 usage → 标记 unknown）
           // 2026-11-30 全量审计 P1-7：判定与入账统一走 recordUsage（见下方共用实现）
-          onUsage: (u) => recordUsage(u, { sessionId: opts.sessionId, taskId: opts.taskId }),
+          onUsage: (u) =>
+            recordUsage(u, { sessionId: opts.sessionId, taskId: opts.taskId, kind: 'main' }),
         })
         return { ok: true }
       } catch (e) {
@@ -1128,26 +1142,55 @@ export function registerIpc(): void {
     },
   )
   // ticket 11 Compaction：对话历史压缩（触发判定 + 真实摘要 compactor——Gateway.summarize）
+  // 2026-12-04 ADR-022：触发改 token 预算制——renderer 传上下文窗口（按模型族）；真实
+  //      promptTokens 校准**在 main 侧自行反查**（台账 main 条目，renderer 不需要知道记账细节）。
   ipcMain.handle(
     'compaction:compact',
     async (
       _e,
-      opts: { history: Array<{ role: string; content: string | null }>; sessionId?: string },
+      opts: {
+        history: Array<{ role: string; content: string | null }>
+        sessionId?: string
+        contextWindowTokens?: number
+        lastPromptTokens?: number | null
+      },
     ) => {
       const apiKey = configStore.getApiKey()
       if (!apiKey) return { ok: false, error: '无 API Key——无法压缩' }
-      if (!compaction.shouldCompact(opts.history ?? []))
+      const window = opts.contextWindowTokens
+      // 2026-12-04：校准基线——renderer 显式传入优先；否则取本会话最近 main 条目的真实 promptTokens
+      const lastPromptTokens =
+        opts.lastPromptTokens ?? getUsageStore().lastMainPromptTokens(opts.sessionId)
+      if (!compaction.shouldCompact(opts.history ?? [], window))
         return { ok: false, error: '历史未达压缩阈值' }
       const providerId = configStore.getProviderId()
+      const t0 = Date.now()
       const r = await compaction.compact(
         apiKey,
         (k, h) => gateway.summarize(k, h, providerId, configStore.getModelId()),
         opts.history ?? [],
+        { contextWindowTokens: window, lastPromptTokens },
       )
       // 2026-11-30 全量审计 P1-7：摘要请求同样计费（长会话里往往是最大单笔输入）——
       // 原实现完全不记账，预算与用量面板系统性低估。此处按普通用量条目入账。
       if (r.ok && r.usage) {
         recordAuxUsage(r.usage, opts.sessionId)
+      }
+      // 2026-12-04 ADR-022 F：conversation.compacted 事件（main 权威事实——压缩真实发生）。
+      // beforeTokens 用估算（真实只有 main 上一条台账的 promptTokens，语义不同不混用）。
+      if (r.ok) {
+        logTimeline({
+          session: opts.sessionId,
+          type: 'conversation.compacted',
+          role: 'system',
+          detail: {
+            beforeChars: r.originalChars,
+            afterChars: r.scrubbedChars,
+            keptCount: r.kept.length,
+            summaryChars: r.summary.length,
+            ms: Date.now() - t0,
+          },
+        })
       }
       return r
     },

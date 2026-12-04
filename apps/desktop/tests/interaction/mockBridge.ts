@@ -85,7 +85,7 @@ export interface MockBridgeOptions {
   files?: DirEntry[]
   /** readFile 按路径返回内容（默认 '// ' + path） */
   fileContents?: Record<string, string>
-  /** demo 注入（delivery/recentFiles/problems/compactHistory——纯数据） */
+  /** demo 注入（delivery/recentFiles/problems/compactUsagePct——纯数据） */
   demo?: Record<string, unknown>
   /** D3：plannedFiles 初始状态（main 权威 mock——load 返回；默认空清单未批准） */
   plannedFiles?: { files: string[]; approved: boolean }
@@ -430,6 +430,15 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     },
     gateway: {
       validate: async () => ({ ok: true }),
+      // 2026-12-04 ADR-022 A：上下文窗口由 main 按模型族声明——mock 显式给 128K
+      // （引擎拿不到时会退到同一默认值；这里给出是为了让 L3 的压缩路径显式而非「碰巧一样」）
+      activeModel: async () => ({
+        providerId: 'commandcode',
+        providerLabel: 'CommandCode',
+        upstream: 'deepseek-v4.1-flash',
+        shortName: 'Flash',
+        contextWindowTokens: 128000,
+      }),
       streamChat: async (opts = {}) => {
         chatCountRef.n++
         if (${json(spec.capture.sentMsgs)}) { sentMsgs.length = 0; sentMsgs.push.apply(sentMsgs, opts.messages || []) }

@@ -55,6 +55,10 @@ export interface UsageInput {
   cacheMissTokens: number | null
   sessionId?: string
   taskId?: string
+  /** 2026-12-04 ADR-022 A：真实用量校准来源——main 侧从本台账反查最近一次主流请求的
+   * **真实 promptTokens**（`UsageStore.lastMainPromptTokens`，无需 renderer 参与）。
+   * `aux`（压缩摘要等辅助请求）不计入校准：它压缩的是历史副本，其 prompt 量不代表主流请求的上下文占用。 */
+  kind?: 'main' | 'aux'
   /** 2026-11-29 审计修复（I19）：Provider 未返回可用 usage 时置 true。
    * 此时 token 数字段是 0 占位、**不参与汇总**——「未知」不得伪装成「真实 0」。 */
   usageUnknown?: boolean

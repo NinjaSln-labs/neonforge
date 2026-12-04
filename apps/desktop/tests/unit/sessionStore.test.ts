@@ -163,6 +163,45 @@ describe('sessionStore（断点续做——会话持久化）', () => {
     expect(loadSession()).toBeNull()
   })
 
+  it('2026-12-04 ADR-022 E：压缩标记随存档往返（消息存档仍完整）', () => {
+    const marker = { summary: '早期对话摘要', atMsgId: 'seed-a', at: '2026-12-04T00:00:00.000Z' }
+    const msgs = [
+      { role: 'user' as const, content: '一', id: 'seed-a' },
+      { role: 'assistant' as const, content: '二', id: 'seed-b' },
+    ]
+    saveSession(msgs, undefined, undefined, marker)
+    const snapshot = loadSessionSnapshot()
+    expect(snapshot?.messages).toHaveLength(2) // 存档不因压缩被拍平
+    expect(snapshot?.compaction).toEqual(marker)
+  })
+
+  it('压缩标记缺字段/非字符串 → 丢弃但消息仍可读（损坏容忍）', () => {
+    ;(
+      globalThis as unknown as { localStorage: { setItem(k: string, v: string): void } }
+    ).localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({
+        version: SESSION_VERSION,
+        messages: [{ role: 'user', content: '留存' }],
+        compaction: { summary: '', atMsgId: 'x', at: 'y' }, // 空摘要 → 非法
+      }),
+    )
+    const snapshot = loadSessionSnapshot()
+    expect(snapshot?.messages).toHaveLength(1)
+    expect(snapshot?.compaction).toBeUndefined()
+  })
+
+  it('无标记（未压缩）→ snapshot.compaction 为 undefined（不写空字段）', () => {
+    saveSession([{ role: 'user', content: '你好' }])
+    const raw = JSON.parse(
+      (
+        globalThis as unknown as { localStorage: { getItem(k: string): string | null } }
+      ).localStorage.getItem(SESSION_KEY) ?? 'null',
+    ) as Record<string, unknown>
+    expect('compaction' in raw).toBe(false)
+    expect(loadSessionSnapshot()?.compaction).toBeUndefined()
+  })
+
   it('serializeMessages：超过上限 → 截取末尾', () => {
     const msgs = Array.from({ length: SESSION_MAX + 10 }, (_, i) => ({
       role: 'user' as const,

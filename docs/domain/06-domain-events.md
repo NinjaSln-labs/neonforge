@@ -88,6 +88,7 @@
 | `conversation.status_change`（#1 补录）                                                          | 会话状态变化（活动/等待/错误）                                                                                                                                                                         |
 | `conversation.error`（#1 补录）                                                                  | 会话级错误                                                                                                                                                                                             |
 | `conversation.interrupted`（#1 补录）                                                            | 用户停止打断                                                                                                                                                                                           |
+| `conversation.compacted`（2026-12-04 ADR-022 F 补录）                                            | 历史压缩真实发生（main 发——beforeChars/afterChars/keptCount/summaryChars/ms；摘要已落账）                                                                                                              |
 
 ### 1.7 问题台账事件（Conversation BC——2026-08-15 补建模 M3）
 

@@ -12,6 +12,7 @@ import {
   normalizeModelId,
   modelParams,
   resolveModelProfileId,
+  modelCapabilities,
   resolveSelectedModel,
   toDeepSeekParams,
   classifyValidateResponse,
@@ -122,6 +123,14 @@ describe('providers catalog（ADR-010）', () => {
     expect(normalizeModelId('bad\nmodel')).toBeNull()
     expect(normalizeModelId('x'.repeat(513))).toBeNull()
     expect(normalizeModelId(42)).toBeNull()
+  })
+
+  it('modelCapabilities（2026-12-04 ADR-022 A）：窗口按模型族——DeepSeek 1M / 其他 128K', () => {
+    expect(
+      modelCapabilities('commandcode', 'deepseek/deepseek-v4.1-flash').contextWindowTokens,
+    ).toBe(1_000_000)
+    expect(modelCapabilities('commandcode', 'gpt-4o').contextWindowTokens).toBe(128_000)
+    expect(modelCapabilities('deepseek', 'deepseek-flash').contextWindowTokens).toBe(1_000_000)
   })
 })
 
