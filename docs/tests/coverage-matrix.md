@@ -310,6 +310,7 @@
 - WSL/Linux 渲染 ≠ 基线宿主——禁止在非 Mac 上 update 后入库。
 - 勿与 eslint / UAT 等重任务并行跑 L5（资源竞争假失败——p000114 / K8）。
 - `.nf-start` 超时（K8-C）：2026-09-30 WSL solo `start.visual` + 若干 `.nf-start` waiter 绿，未能证伪为产品/mock bug；关单前仍须 Mac solo 全量 L5（日志 `/tmp/nf-l5-solo-start.txt`）。
+- 2026-12-05 macOS 全量 L5 复查（ADR-023 P2 验收）：11 例失败 = 1 条陈旧断言（`ledger.visual.ts` 期待 D-9 已删除的 7 态文案，`1c72ccd` 收窄时未同步）+ 10 张 P1b 文案变更（输入占位符/信任档三标签）导致的基线漂移；修断言 + macOS `--update-snapshots` 重刷 12 张 PNG 后 **35/35 通过**（PR #259）。**教训：L5 不在 CI 门禁，套件长期未全量跑 → 断言/基线漂移不会被任何自动化发现，重大 UI 文案改动后须补一次 Mac 全量 L5。**
 
 ## 缺口清单
 
