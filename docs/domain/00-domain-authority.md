@@ -71,7 +71,9 @@
 
 > 2026-08-16 更名说明：执行确认→方案确认、达成确认→解决确认——用户在整个流程中确认的对象始终是「提议」（目标提议/方案提议/完成声明），不是「状态」；「执行」「达成」是确认后的自动结果。详见 §3.6 触发权与 `intent-confirmation-domain-design.md`。
 
-> **2026-12-05 ADR-023 快速路径（当前实现）**：三个确认点仍是唯一状态推进模型；轻任务分流不新增决策点，而是**用户发送动作授予一次性快速授权**后，系统自动完成与人工确认等价的 PlanConfirmed 转换（`same decision point, different trigger`——授权可追溯到用户指令，非模型自我授权）。ResolutionConfirmed 在快速任务里由证据核验通过自动完成（不弹「已解决」卡），执行条展示改动/证据/撤销。目标未知的轻任务仍要 `propose_goal`；谨慎档不产生快速授权（轻任务也走两卡）。完整裁决见 `docs/decisions/023-task-size-routing.md`。
+> **2026-12-05 ADR-023 快速路径（当前实现）**：三个确认点仍是唯一状态推进模型；轻任务分流不新增决策点，而是**用户发送动作授予一次性快速授权**后，系统自动完成与人工确认等价的 PlanConfirmed 转换（`same decision point, different trigger`——授权可追溯到用户指令，非模型自我授权）。ResolutionConfirmed 在快速任务里由证据核验通过自动完成（不弹「已解决」卡），执行条展示改动/证据/撤销。谨慎档不产生快速授权（轻任务也走确认卡）。完整裁决见 `docs/decisions/023-task-size-routing.md`。
+
+> **2026-12-06 ADR-024 合并单卡（当前实现）**：重任务不再「目标卡 → 方案卡」两张卡——**一张合并方案卡（顶部目标文本 + 方案三要素），一次确认 = 目标与方案同时确认**；`propose_goal` 工具与目标卡整体退场。`GoalConfirmed` 字段保留（旧快照兼容 + resolution 确认后的中间态），但不再是任何门/守卫的前置；`deriveDecisionPoint` 的 goal 提议分支删除（目标文本是合并卡内容而非独立决策点）。目标文本变化的新 `propose_plan` = 新任务提议（确认即任务边界）；方案拒绝清双确认位。完整裁决见 `docs/decisions/024-single-card-goal-retirement.md`。
 
 ### 3.1b 确认语义（行业共识）
 
@@ -85,8 +87,7 @@
 
 ```
 任何需要用户决策的点（卡弹出）──→ 【PENDING——等用户决策】
-    ├─ 目标确认卡（大阶段）
-    ├─ 方案确认卡（大阶段——PlanProposal 批准）
+    ├─ 方案合并卡（大阶段——PlanProposal + 目标文本；ADR-024 起取代目标卡+方案卡两卡）
     ├─ 解决确认卡（大阶段——完成声明+证据对账）
     └─ 授权卡（小阶段——工具级——但不批准则后续无法继续，影响大阶段）
                                         │
@@ -171,10 +172,10 @@ ActionAttribute {
   CompletionClaim{ summary, evidence }            // 完成声明（含证据——§4.2）
   ── 提议本身不产生任何状态变化，只进入「待求值」──
 系统派生决策点（确定性纯函数 deriveDecisionPoint(state, proposals, pendingActions)）：
-  - 目标提议存在 && !GoalConfirmed      → 决策点：goal（目标确认卡）
-  - GoalConfirmed && PlanProposal 存在 && !PlanConfirmed → 决策点：plan（方案卡）
-  - Goal+Plan 已确认 && 动作属性需授权  → 决策点：approval（授权卡）
+  - !PlanConfirmed && (PlanProposal 存在 || 用户请求方案) → 决策点：plan（方案合并卡——目标文本折入）  // ADR-024：无 goalConfirmed 前置
+  - PlanConfirmed && 动作属性需授权  → 决策点：approval（授权卡）
   - CompletionClaim 存在（证据完备）&& !ResolutionConfirmed → 决策点：resolution（解决确认卡）
+  // ADR-024：目标提议不再派生决策点（GoalProposal 已随 propose_goal 退场；goal 文本是合并卡内容）
 ```
 
 **关键性质**：
@@ -276,7 +277,7 @@ CompletionEvidence{ verification: [{command, output?, passed?}], diffs: [{path}]
 
 | 术语                             | 定义                                                                                                                                                                                                 |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 目标驱动（Goal-driven）          | 任务围绕「达成什么」组织——目标确认是推进的原点                                                                                                                                                       |
+| 目标驱动（Goal-driven）          | 任务围绕「达成什么」组织——目标是方案卡的内容与原点（ADR-024：目标卡退场，目标文本折入合并方案卡）                                                                                                    |
 | 确认点（Confirmation Point）     | 推进的门槛——目标/方案/解决三处用户确认（2026-08-16 更名：执行→方案、达成→解决——§3.1）                                                                                                                |
 | 推进（Progression）              | 跨确认点的状态转换——唯一通道是用户确认                                                                                                                                                               |
 | 自推进（Self-progression）       | 确认点内部的模型自主工作（工具链）                                                                                                                                                                   |

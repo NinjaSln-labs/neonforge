@@ -1,5 +1,7 @@
 # 04 — 战术设计（无阶段·目标驱动版）
 
+> 2026-12-06 收口注（ADR-024）：目标卡与 `propose_goal` 已退场——重任务为「目标文本折入方案卡」的合并单卡（一次确认 = 目标与方案同时确认）；本文保留为历史设计视图，当前实现语义以 `docs/domain/00-domain-authority.md` 与 `docs/decisions/024-single-card-goal-retirement.md` 为准。
+
 > 2026-08-07 重新生成——聚合、值对象、领域服务，基于无阶段目标驱动领域模型（02 领域模型 / 03 战略设计）。
 > 替代旧六阶段版（ContextEngine/Compaction/PrefixCache 等围绕产品流水线的战术设计）。
 

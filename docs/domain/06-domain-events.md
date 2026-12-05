@@ -1,5 +1,7 @@
 # 06 — 领域事件（无阶段·目标驱动版）
 
+> 2026-12-06 收口注（ADR-024）：目标卡与 `propose_goal` 已退场——重任务为「目标文本折入方案卡」的合并单卡（一次确认 = 目标与方案同时确认）；本文保留为历史设计视图，当前实现语义以 `docs/domain/00-domain-authority.md` 与 `docs/decisions/024-single-card-goal-retirement.md` 为准。
+
 > 2026-08-07 重新生成——事件目录基于无阶段目标驱动领域模型（02 领域模型 / 04 战术设计）。
 > 替代旧六阶段版（ContextEngine/Compaction/AgentChain 等产品流水线事件）。
 > **事件名权威（2026-08-16 第 16 轮审计 #1，2026-12-05 计数刷新）**：事件注册表实现（`timeline.ts` TIMELINE_EVENT_SPECS——当前 **94 事件**，含 2026-12-05 ADR-023 新增 `task.quick_authorized` / `plan.auto_confirmed` / `plan.quick_fallback` / `quick.authorization_skipped` / `completion.quick_resolved` 共 5 条快速路径事件）为**事件名实现权威**；本文档为**语义视图**（触发时机/携带数据/消费方）——本文已按注册表补录全部实现事件（§1.3/§1.5/§1.6）并标注文档声明但注册表未实现事件的承接/别名——S1 扩展注册表（proposal/decision/completion/gate）时以注册表为准逐名登记。

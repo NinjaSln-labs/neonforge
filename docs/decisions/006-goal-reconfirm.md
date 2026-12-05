@@ -30,3 +30,11 @@
 且它会让 sessionGate 在「目标未确认」的门上停住、却仍压制 plan 决策点派生）。
 已修：`userDecided` 的 goal 拒绝分支同步清 `planConfirmed`——与上述「拒绝 = 回到目标澄清」一致。
 旧存档中的该组合仍可恢复（`taskSnapshot` 不做一致性裁剪），仅作为历史数据兼容。
+
+## 追记 r2（2026-12-06，ADR-024 取代裁定）
+
+目标卡退场——本文的「目标提议 → goal 决策点」派生路径**不再存在**（`deriveDecisionPoint` 的 goal 提议永不派生，`userRequested==='goal'` 返回 none）。「换目标」语义并入合并方案卡（ADR-024）：
+
+- 目标文本变化的新 `propose_plan`（`p.goal !== confirmedGoalText`）即新任务提议 → 用户确认 = 任务边界（`beginNewTask` + 原子清单重置 + 信任清除）。
+- 拒绝 = 回方案协商（清双确认位、保留 `confirmedGoalText`——同任务修订不误触边界）；拒绝后的重提引导由 `shouldNudgeProposeAfterPlanReject` 承载（其 `!goalConfirmed` 条件同步删除）。
+- `confirm('goal')` / `reject('goal')` 分支保留为领域兼容壳——仅旧快照/单测可达，无 UI 触发点。
