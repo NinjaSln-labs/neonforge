@@ -142,6 +142,9 @@ function planResponse(plan = task.plan) {
     files: plan.files,
     assumptions: [],
     verification_plan: plan.verification,
+    // ADR-023：快速路径声明（intent:'quick' + goal）——模型判断轻任务时带上，产品机械门再判
+    ...(plan.intent ? { intent: plan.intent } : {}),
+    ...(plan.goal ? { goal: plan.goal } : {}),
   })
 }
 
@@ -311,6 +314,33 @@ function startMockServer() {
         let response
         if (lastUser.includes('已解决，谢谢')) {
           response = closingResponse()
+        } else if (task.quick) {
+          // ADR-023 快速路径剧本：首请求直接 propose_plan(intent:'quick')（不走 propose_goal——
+          // 授权即用户决策，硬序门因授权放行）；产品自动确认后同轮继续 → 我们收到 propose_plan
+          // 的协议 tool 结果时发 round 0。若机械门拒绝回退成卡片，用户点「确认，按方案执行」
+          // 之后同样发 round 0（回退路径兜底——负向用例走这里）。
+          const planResultReturned = lastRole === 'tool' && lastToolNames.includes('propose_plan')
+          if (lastUser.includes('确认，按方案执行') && !writeSent) {
+            writeSent = true
+            writeRoundSent = true
+            roundIndex = 1
+            response = roundResponse(0)
+          } else if (requestIndex === 0) {
+            response = planResponse({ ...task.plan, intent: 'quick', goal: task.goal })
+          } else if (planResultReturned && !writeSent) {
+            writeSent = true
+            writeRoundSent = true
+            roundIndex = 1
+            response = roundResponse(0)
+          } else if (normalToolResult && roundIndex < task.rounds.length) {
+            response = roundResponse(roundIndex)
+            roundIndex++
+          } else if (normalToolResult || (writeSent && roundIndex >= task.rounds.length)) {
+            response = completionResponse()
+            completionSent = true
+          } else {
+            response = closingResponse()
+          }
         } else if (task.rejection === 'goal') {
           // 拒绝路径剧本（目标）：首次 propose 一个「合理但被用户否掉」的目标；
           // 用户点「重新描述」后发修正版目标（含用户方向），之后的流程同正向任务。
@@ -657,9 +687,17 @@ async function scanUi(wc) {
         // 授权卡类型：need-approval（write/bash 等文字授权） vs file-approval（approve-files 批量清单）
         needApprovalCard: q('.nf-toolcall--need-approval .nf-toolcall__approve'),
         fileApprovalCard: q('.nf-toolcall--file-approval .nf-toolcall__approve'),
+        // 诊断（2026-12-05）：卡出现但未匹配到按钮时定位原因
+        approvalCardsRaw: document.querySelectorAll('.nf-toolcall--need-approval').length,
+        toolcallClasses: [...document.querySelectorAll('.nf-toolcall')].map((el) => el.className),
+        chatFooterText: (document.querySelector('.nf-chat__status, .nf-working')?.textContent || '').slice(0, 160),
         // ask_user / <candidates> 澄清选项（拒绝后模型常先追问方向）——拒绝路径任务点第一个可用选项
         clarify: q('.nf-candidates .nf-candidates__btn:not([disabled])'),
         errorToolCalls: document.querySelectorAll('.nf-toolcall--error').length,
+        // ADR-023 快速路径执行条（轻任务零确认卡的收口证据 + 一键撤销入口）
+        quickbar: q('.nf-quickbar'),
+        quickbarDone: q('.nf-quickbar--done'),
+        quickbarRevoked: q('.nf-quickbar--revoked'),
         // 网络彻底失败后的错误气泡「重试」按钮（retryAfterNetworkExhausted 任务点击一次）
         retry: q('.nf-msg__retry:not([disabled])'),
         working: q('.nf-working'),
@@ -788,6 +826,10 @@ async function driveToResolution(wc) {
     needApprovalClicks: 0,
     fileApprovalClicks: 0,
     firstApprovalMs: null,
+    // ADR-023 快速路径：执行条 done / 撤销点击 / 已撤销态
+    quickbarDoneMs: null,
+    quickUndoMs: null,
+    quickbarRevoked: false,
   }
   const t0 = Date.now()
   let goalClicked = false
@@ -811,6 +853,9 @@ async function driveToResolution(wc) {
   // 只消费一次每类卡（打字后卡片消失即视为已确认；若未消失说明仍被判拒绝，由检查项兜底）。
   let typedGoalDone = false
   let typedPlanDone = false
+  // ADR-023 快速路径：执行条 done 出现即收口（轻任务没有已解决卡）；可选点一键撤销
+  let quickbarClosed = false
+  let quickUndoClicked = false
   const deadline = t0 + TIMEOUT_MS
   let lastUi = null
   let idleMs = 0
@@ -835,7 +880,27 @@ async function driveToResolution(wc) {
     lastUi = ui
     const at = Date.now() - t0
 
-    if (ui.forcedOk) {
+    // ADR-023 快速路径收口：执行条 done（自动收口完成）→ 可选点一键撤销 → 结束驱动。
+    // 放在所有卡片分支之前——快速任务不应出现任何确认卡，出现了让下面的分支照常处理
+    // （回退路径的负向用例依赖它），收口判定只认执行条。
+    // 注意：撤销后执行条渲染为 --revoked（不再是 --done），撤销完成分支必须先于 done 分支。
+    if (task.quickClose && quickUndoClicked && ui.quickbarRevoked) {
+      stages.quickbarRevoked = true
+      quickbarClosed = true
+      break
+    } else if (task.quickClose && ui.quickbarDone) {
+      if (stages.quickbarDoneMs === null) stages.quickbarDoneMs = at
+      if (task.undoQuick && !quickUndoClicked) {
+        const clicked = await clickSelector(wc, '.nf-quickbar__undo')
+        if (clicked) {
+          quickUndoClicked = true
+          stages.quickUndoMs = at
+        }
+      } else if (!task.undoQuick) {
+        quickbarClosed = true
+        break
+      }
+    } else if (ui.forcedOk) {
       // 强制澄清卡优先处理：点「确认执行」= 确认 underlying 决策点并发对应确认文本。
       if (stages.forcedCardMs === null) stages.forcedCardMs = at
       const clicked = await clickSelector(wc, '.nf-forcedcard__btn--ok')
@@ -1052,11 +1117,18 @@ async function driveToResolution(wc) {
     await new Promise((r) => setTimeout(r, 200))
   }
 
-  if (!resolutionClicked) {
-    throw Object.assign(new Error('任务未到达并确认「已解决」卡'), {
-      stages,
-      ui: lastUi,
-    })
+  if (!resolutionClicked && !quickbarClosed) {
+    throw Object.assign(
+      new Error(
+        task.quickClose
+          ? '快速任务未到达执行条 done（自动收口未发生）'
+          : '任务未到达并确认「已解决」卡',
+      ),
+      {
+        stages,
+        ui: lastUi,
+      },
+    )
   }
   // 给已解决文本与最终 closing 流一点时间，避免验证时仍在写文件。
   // 2026-11-30 更正：曾以为检查超时是「与模型并发的资源竞争」，把这里改成轮询 working 变 false——
@@ -1125,6 +1197,8 @@ function collectDelegateAudit() {
   const audit = {
     delegateExecutions: 0,
     autoFileExecutions: 0,
+    // ADR-023：快速路径来源的文件自动放行（轻任务零卡执行证据）
+    quickExecutions: 0,
     delegateDenials: 0,
     fileApprovalDenials: 0,
     bashApprovalCards: 0,
@@ -1175,6 +1249,9 @@ function collectDelegateAudit() {
         audit.problemTitles.push(detail.title)
       } else if (evt?.type === 'tool.executing' && detail.approvalSource === 'delegate') {
         audit.delegateExecutions++
+      } else if (evt?.type === 'tool.executing' && detail.approvalSource === 'quick') {
+        // ADR-023：快速任务自动放行的文件操作——轻任务的核心审计证据。
+        audit.quickExecutions++
       } else if (
         evt?.type === 'tool.executing' &&
         detail.approvalSource === 'auto' &&
@@ -1353,6 +1430,13 @@ async function run() {
     planRejects: driven?.stages?.planRejects ?? 0,
     approvalRejects: driven?.stages?.approvalRejects ?? 0,
     forcedClicks: driven?.stages?.forcedClicks ?? 0,
+    // ADR-023 快速路径探针证据：三卡时刻（null = 未出现）+ 执行条收口/撤销时刻
+    goalCardMs: driven?.stages?.goalCardMs ?? null,
+    planCardMs: driven?.stages?.planCardMs ?? null,
+    resolutionCardMs: driven?.stages?.resolutionCardMs ?? null,
+    quickbarDoneMs: driven?.stages?.quickbarDoneMs ?? null,
+    quickUndoMs: driven?.stages?.quickUndoMs ?? null,
+    quickbarRevoked: driven?.stages?.quickbarRevoked ?? false,
     // S5 P1-D 回归：打字确认通道证据（打字时刻 + 点卡次数——typedConfirm 任务要求纯打字）
     goalClicks: driven?.stages?.goalClicks ?? 0,
     planClicks: driven?.stages?.planClicks ?? 0,

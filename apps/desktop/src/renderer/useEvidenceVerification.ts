@@ -31,6 +31,8 @@ export interface EvidenceVerificationDeps {
   setPendingState: SetPending
   /** 2026-11-30 P1-1：同一会话再次进入 resolution 前重新打开确认位（否则卡不渲染 → 死锁） */
   reopenResolution: () => void
+  /** ADR-023：快速路径自动收口（证据核验通过即确认解决——不弹完成卡） */
+  autoResolveQuick: () => void
   stateRef: RefObject<ConversationState>
   tlog: TimelineLog
   workingRef: RefObject<boolean>
@@ -40,6 +42,7 @@ export function useEvidenceVerification(
   deps: EvidenceVerificationDeps,
 ): (claim: CompletionClaim) => Promise<void> {
   const {
+    autoResolveQuick,
     evidenceGuideCountRef,
     onActionPromiseHint,
     pendingSendRef,
@@ -122,6 +125,21 @@ export function useEvidenceVerification(
       }
       if (sessionRef.current !== sid) return
       if (stateRef.current.pending !== 'none') return
+      // ADR-023 快速路径：本次任务是用户授权的一次性快速任务（quickAuthorization.autoConfirmed）
+      // → 证据核验通过即自动收口（不弹「已解决」卡；执行条展示改动/证据/撤销）。
+      // 大任务（无快速授权）保持现有 resolution 决策点流程。
+      if (stateRef.current.quickAuthorization?.autoConfirmed) {
+        autoResolveQuick()
+        tlog(
+          'completion.quick_resolved',
+          {
+            files: [...stateRef.current.producedFiles].slice(0, 12),
+            verified: verifiedCommands.length,
+          },
+          'system',
+        )
+        return
+      }
       // 2026-11-30 全量审计 P1-1：**第二次进入 resolution 必须先重新打开确认位**。
       //
       // `userDecided(resolution, confirm)` 只重置 planConfirmed（A-025：resolution = 任务边界），

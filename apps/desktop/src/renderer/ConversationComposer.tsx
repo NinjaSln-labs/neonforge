@@ -55,7 +55,7 @@ export function ConversationComposer({
           value={input}
           placeholder={
             pending === 'system_clarify'
-              ? '请先在上方卡片做出选择（文字回复不能替代确认）'
+              ? '点上方卡片选择，或直接打字说明你的想法'
               : '输入想法…（Enter 发送 · Shift+Enter 换行）'
           }
           aria-label="给搭档的消息"

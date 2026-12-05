@@ -220,7 +220,7 @@ export function detectStuck(input: { turn: TurnProgress; prev: StuckState }): {
         state: { consecutiveNoProgress: 0, escalations },
         event: {
           type: 'needs-human',
-          message: '搭档连续几轮没产出改动——可能卡住了，你发个具体指令或点「继续」催它动手',
+          message: '搭档连续几轮没产出改动——可能卡住了，你发个具体指令催它动手',
         },
       }
     }
@@ -231,7 +231,7 @@ export function detectStuck(input: { turn: TurnProgress; prev: StuckState }): {
       state: { consecutiveNoProgress: 0, escalations },
       event: {
         type: 'escalate',
-        message: `${remaining}你连续几轮只读文件/停在分析，没有产出改动——现在直接调用 edit/write 修改代码（说「改 X」就同一轮发 edit X，不要停在分析）`,
+        message: `【系统提示·非用户发言】${remaining}你连续几轮只读文件/停在分析，没有产出改动——现在直接调用 edit/write 修改代码（说「改 X」就同一轮发 edit X，不要停在分析）`,
       },
     }
   }

@@ -36,6 +36,7 @@ import { validateProtocolArgs } from '../domain/protocolTools'
 import { useConversationState } from './useConversationState'
 // 2026-08-15 Q1b：工具授权 handler 封装（组件瘦身）
 import { useToolApproval } from './useToolApproval'
+import { QuickTaskBar } from './QuickTaskBar'
 // S5：turnPolicy.ts 已移除（decideTurnPolicy 语义并入 decideProgressGuarantee——§6 S5 唯一推进判定器）
 // 2026-08-07 无阶段重构 S4：buildAdvanceInstruction/stageFlow import 删除（advanceChat 随阶段体系移除）
 // 2026-08-05 方案 3：结构化候选按钮——<candidates> 块解析/剥离（点选文本替代序号，消除模型序号解析漂移）
@@ -286,6 +287,10 @@ export default function ConversationPanel({
     setFilesApproved,
     restorePlanned,
     restoreTaskState,
+    authorizeQuick,
+    clearQuick,
+    autoConfirmPlanQuick,
+    autoResolveQuick,
   } = useConversationState({
     emit: (type, detail) => tlog(type, detail, 'system'),
     // BC-14：方案确认 → 验收标准从 verificationPlan 派生（权威记录在 main；无来源记录为空）
@@ -483,6 +488,7 @@ export default function ConversationPanel({
   }, [working])
   // P1-05 阶段 5：完成声明系统对账（V1a 代跑 + V1b diff → resolution 决策点/回填引导）
   const verifyThenResolve = useEvidenceVerification({
+    autoResolveQuick,
     evidenceGuideCountRef,
     onActionPromiseHint,
     pendingSendRef,
@@ -517,6 +523,7 @@ export default function ConversationPanel({
   // P1-05 阶段 4b：流式事件处理（依赖在定义处全部就绪后创建；applyChunkRef 在 effect 中同步）
   const applyChunk = createApplyChunk({
     applyTool,
+    autoConfirmPlanQuick,
     trustMode,
     doneNotifierRef,
     evidenceGuideCountRef,
@@ -587,6 +594,9 @@ export default function ConversationPanel({
     recentFilesExternal,
     confirm,
     reject,
+    authorizeQuick,
+    clearQuick,
+    trustMode,
     rootPath,
     sendRef,
     sessionId,
@@ -937,13 +947,21 @@ export default function ConversationPanel({
                         后的执行确认面；V1.5-S4 起文本征询 execFallback 已退场）。拒绝后由 rejectedCardIdx 抑制
                         （无快照卡）——结构化卡（dcKind）拒绝后经领域状态自然消失 */}
                     {(dcKind === 'plan' || execSignal) &&
-                    !!goalConfirmed &&
+                    // 2026-12-05 ADR-023：同授权卡——读领域权威不读镜像 prop（快速路径自动确认只
+                    // 推进领域状态；回退卡片时镜像 goalConfirmed 恒 false，读 prop 会让回退卡
+                    // 有卡无按钮）。人工路径下两者等价（handleGoalConfirmed 镜像同步置 true）。
+                    !!stateRef.current.goalConfirmed &&
                     // 2026-11-23 真机 reject-goal：方案确认后模型再次 propose_plan（确认位仍为 true）——
                     // 协议层「重复提议幂等覆盖」会置 pending=plan + dcKind 快照；若这里仍要求 !planConfirmed，
                     // 卡不渲染而 pending 冻结 → 死锁。结构化方案快照（dcKind==='plan'）按「新提议需再确认」
                     // 渲染（与 ADR-006 目标重提议对称）；信号兜底/占位卡仍只在方案未确认时显示。
                     (!planConfirmed || dcKind === 'plan') &&
-                    stateRef.current.pending !== 'none' &&
+                    // 2026-12-05 ADR-023 修复（mock 探针实抓）：原条件 pending !== 'none' 过宽——
+                    // 快速路径 confirmed 方案后，bash 授权卡 pending='approval' 期间，本消息的
+                    // propose_plan 协议调用仍命中 execSignal（hasPlan）→ 占位方案卡与授权卡同屏
+                    // （用户看到一张没有对应决策点的方案卡）。触发判定收严为 pending==='plan'
+                    // （A-004 语义：pending + 快照才是弹卡唯一依据；占位卡 = write 被拦后的 plan pending）。
+                    stateRef.current.pending === 'plan' &&
                     ((execSignal && i === lastSignalIdx.exec) ||
                       (lastSignalIdx.exec === -1 && isLastAssistant && !hasCandidates)) &&
                     (dcKind === 'plan' || i !== rejectedCardIdx.execution) ? (
@@ -1179,7 +1197,7 @@ export default function ConversationPanel({
                       {/* 2026-08-04 规划级授权（用户「一次性要授权」）：计划文件清单卡——模型动手前列出全部文件 → 一次批准整批（后续 write/edit 自动放行） */}
                       {/* 2026-08-14 用户实测：授权卡与确认卡互斥——目标未确认时不渲染（副作用工具已被 canExecute 拦截不执行；渲染保险防残留） */}
                       {/* 2026-11-30 全量审计 P1-21：与下方授权卡同源——其它决策点待定时不渲染（见该处注释） */}
-                      {goalConfirmed &&
+                      {stateRef.current.goalConfirmed &&
                         tc.status === 'file-approval' &&
                         (stateRef.current.pending === 'none' ||
                           stateRef.current.pending === 'approval') && (
@@ -1233,7 +1251,12 @@ export default function ConversationPanel({
                           却无卡可点，模型停等授权，回合永久卡死（真机实测 >3 min）。
                           只读访问不产生副作用，不受「目标确认」语义保护；副作用工具（write/edit/
                           bash/外网 GET）仍保持 goalConfirmed 守卫（P1-21：防方案未确认时绕过 pending 门）。 */}
-                      {(goalConfirmed ||
+                      {/* 2026-12-05 ADR-023 修复（mock 探针实抓）：守卫读**领域权威**
+                          stateRef.current.goalConfirmed，不读 MainWorkspace 的镜像 prop。
+                          快速路径自动确认只推进领域状态（autoConfirmPlan），镜像 prop 只在
+                          「点目标卡」回调里置位——读 prop 会让轻任务里危险 bash 的授权卡
+                          有卡无按钮（用户看到「需要你批准」却点不了「允许执行」，回合冻结）。 */}
+                      {(stateRef.current.goalConfirmed ||
                         !isSideEffectAction(tc.name, String(tc.args?.command ?? ''))) &&
                         tc.status === 'need-approval' &&
                         (stateRef.current.pending === 'none' ||
@@ -1355,7 +1378,7 @@ export default function ConversationPanel({
           return (
             <div className="nf-forcedcard" role="alertdialog" aria-label="需要你做出选择">
               <div className="nf-forcedcard__head">
-                对话出现循环——请直接选择（文字回复不能替代确认）
+                对话出现循环——点卡片选择，或直接打字说明想法
               </div>
               <div className="nf-forcedcard__body">{prop.statement}</div>
               <div className="nf-forcedcard__actions">
@@ -1438,6 +1461,7 @@ export default function ConversationPanel({
             </div>
           )
         })()}
+      <QuickTaskBar sessionId={sessionId} state={stateRef.current} version={stateVersion} />
       <ConversationComposer
         input={input}
         setInput={setInput}

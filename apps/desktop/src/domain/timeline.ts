@@ -35,6 +35,7 @@ export type TimelineEventType =
   | 'conversation.compaction_failed' // 2026-12-05：压缩失败（截断/空摘要——main 发，诊断用）
   // —— Task 聚合：确认点（06 §1.1）——
   | 'task.goal_proposed' // 模型提议目标（【目标确认】标记）
+  | 'task.quick_authorized' // 2026-12-05（ADR-023）：用户发送动作授予快速路径执行授权（审计链起点）
   | 'task.goal_confirmed' // 用户确认目标
   | 'task.goal_rejected' // 用户重新描述
   | 'task.plan_proposed' // P2-01：方案提议（规范名）
@@ -54,6 +55,9 @@ export type TimelineEventType =
   // 「转人工」由 stuck.needs_human 承载——见 ADR-019）
   // —— PlannedFiles：宿主边界（06 §1.2）——
   | 'plan.approved' // approve-files 批准（载荷：files 新增清单——追加语义）
+  | 'plan.auto_confirmed' // 2026-12-05（ADR-023）：快速路径自动确认（载荷：goal/files——不置决策点）
+  | 'plan.quick_fallback' // 2026-12-05（ADR-023）：快速路径回退卡片（载荷：reason——机械门拒绝原因）
+  | 'quick.authorization_skipped' // 2026-12-05（ADR-023）：用户「先给我方案」覆盖（载荷：reason）
   // 2026-11-28 审计：plan.rejected 删除（清单外拦截由 tool.blocked gate=out-of-plan 承载——见 ADR-019）
   // 2026-11-28 审计：6 个历史别名（task.execution_*/task.achievement_*）删除——「读取窗口」不存在
   // （时间线是 write-only：重放/DLQ 按原始 type 字符串直写，不查注册表；query 也不按旧名过滤——ADR-019）
@@ -140,6 +144,7 @@ export type TimelineEventType =
   | 'protocol.text_fallback' // 文本标记降级命中（载荷：marker/goal|plan|completion + content_snip——S3 打点）
   // —— Completion：完成对账（S4 登记——§3.5；证据不足诊断事件）——
   | 'completion.evidence_missing' // 完成声明被拒原因（载荷：ok/missing/unverifiable 清单——S4 打点）
+  | 'completion.quick_resolved' // 2026-12-05（ADR-023）：快速任务证据通过自动收口（载荷：files/verified）
   // —— Gate：机制拒绝（ADR-016 / GitHub #16——§3.5）——
   | 'gate.denied' // ActionGate/rejection-memory 机制拒绝（非 ask；载荷：name/gate/reason/attribute/risk）
   // —— 元事件（运行时可观测——诊断/状态）——
@@ -222,13 +227,26 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     emitter: 'main',
   },
   'task.goal_proposed': { domain: 'task', role: 'assistant', detailKeys: ['goalText'] },
+  // ADR-023：用户发送动作授予快速路径授权（审计链起点——用户指令 → 授权 → 自动确认 → 执行）
+  'task.quick_authorized': {
+    domain: 'task',
+    role: 'system',
+    detailKeys: ['instruction', 'policy', 'rootPath', 'since'],
+  },
+  // ADR-023：快速路径自动确认成功（模型声明 intent:quick 且机械门通过——不置决策点）
+  'plan.auto_confirmed': { domain: 'plan', role: 'system', detailKeys: ['goal', 'files'] },
+  // ADR-023：快速路径回退卡片（canAutoConfirmPlan 拒绝——原因必须进审计链，否则误判不可复盘）
+  'plan.quick_fallback': { domain: 'plan', role: 'system', detailKeys: ['reason'] },
+  // ADR-023：用户自然语言覆盖（「先给我方案」）——本回合不创建快速授权
+  'quick.authorization_skipped': { domain: 'task', role: 'system', detailKeys: ['reason'] },
   'task.goal_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.goal_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.plan_proposed': { domain: 'task', role: 'assistant', detailKeys: ['plan', 'files'] },
-  'task.plan_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
+  // ADR-023：确认来源可区分（card=点卡 / text=打字确认 / quick=快速路径自动确认）
+  'task.plan_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
   'task.plan_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.resolution_proposed': { domain: 'task', role: 'assistant', detailKeys: ['summary'] },
-  'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
+  'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
   'task.resolution_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.files_produced': { domain: 'task', role: 'tool', detailKeys: ['files'] },
   'session.pending_set': { domain: 'session', role: 'system', detailKeys: ['kind'] },
@@ -516,6 +534,12 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     // S4：ok 必选（false——被拒）+ missing/unverifiable 清单（两形态可缺省）
     detailKeys: ['ok', '?missing', '?unverifiable'],
   },
+  // ADR-023：快速任务自动收口（证据核验通过 → 直接确认解决，不弹「已解决」卡）
+  'completion.quick_resolved': {
+    domain: 'completion',
+    role: 'system',
+    detailKeys: ['files', 'verified'],
+  },
   // ADR-016：机制拒绝（与 tool.blocked 分层——gate=领域机制拒绝，tool.blocked=工具执行层拦截）
   'gate.denied': {
     domain: 'gate',
@@ -562,10 +586,12 @@ export interface DerivedStateEvent {
 }
 
 /** 转换原因（应用层在唯一写入口传入——确认/拒绝不能只靠确认位 diff 推断：
- * goal 重确认时 goalConfirmed 已为 true，确认位无「上升」；而任务边界重置会让确认位掉落。 */
+ * goal 重确认时 goalConfirmed 已为 true，确认位无「上升」；而任务边界重置会让确认位掉落。
+ * ADR-023：via 区分确认来源（card=点卡 / text=打字确认 / quick=快速路径自动确认）——审计链用。 */
 export interface StateTransitionCause {
   action: 'confirm' | 'reject' | 'system'
   point: 'goal' | 'plan' | 'resolution' | 'approval' | 'system_clarify'
+  via?: 'card' | 'text' | 'quick'
 }
 
 const TASK_DECISION_POINTS = new Set(['goal', 'plan', 'resolution'])
@@ -607,7 +633,7 @@ export function deriveStateEvents(
         : point === 'plan'
           ? 'task.plan_confirmed'
           : 'task.resolution_confirmed'
-    events.push({ type, detail: { point } })
+    events.push({ type, detail: { point, ...(cause?.via ? { via: cause.via } : {}) } })
   }
   const pushRejection = (point: 'goal' | 'plan' | 'resolution'): void => {
     if (rejectedPoints.has(point)) return

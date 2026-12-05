@@ -12,13 +12,15 @@ import {
   type GoalProposal,
   type PendingKind,
   type PlanProposal,
+  type QuickAuthorization,
   type RejectKind,
   type RejectReason,
 } from './conversationState.js'
 
-export const TASK_SNAPSHOT_VERSION = 2 as const
-/** 兼容版本：1 = ADR-013 初版（假设为 string[]）；2 = ADR-014（假设为 Assumption[]） */
-const SUPPORTED_SNAPSHOT_VERSIONS = [1, 2] as const
+export const TASK_SNAPSHOT_VERSION = 3 as const
+/** 兼容版本：1 = ADR-013 初版（假设为 string[]）；2 = ADR-014（假设为 Assumption[]）；
+ *  3 = ADR-023（confirmedGoalText + quickAuthorization + PlanProposal.goal/intent） */
+const SUPPORTED_SNAPSHOT_VERSIONS = [1, 2, 3] as const
 
 export interface DeniedApproval {
   toolName: string
@@ -41,6 +43,10 @@ export interface TaskSnapshot {
   lastRejectReason?: RejectReason | null
   pendingRepeatCount: number
   unresolvedTextReplies: number
+  /** ADR-023（v3）：当前任务已确认的目标文本 */
+  confirmedGoalText?: string
+  /** ADR-023（v3）：快速路径授权（旧版本恢复时为 undefined——旧会话永不自动确认） */
+  quickAuthorization?: QuickAuthorization
 }
 
 const PENDING_KINDS: readonly PendingKind[] = [
@@ -95,6 +101,8 @@ export function toTaskSnapshot(state: ConversationState): TaskSnapshot {
     lastRejectReason: state.lastRejectReason ?? null,
     pendingRepeatCount: state.pendingRepeatCount,
     unresolvedTextReplies: state.unresolvedTextReplies,
+    confirmedGoalText: state.confirmedGoalText,
+    ...(state.quickAuthorization ? { quickAuthorization: state.quickAuthorization } : {}),
   }
 }
 
@@ -144,11 +152,18 @@ function parsePlanProposal(raw: unknown): PlanProposal | undefined {
   }
   const assumptions = parseAssumptions(raw.assumptions)
   if (!assumptions || !isStringArray(raw.verificationPlan)) return undefined
+  // ADR-023：goal/intent 可选（v2 快照无这两个字段——保持向后兼容）
+  if (raw.goal !== undefined && (typeof raw.goal !== 'string' || !raw.goal.trim())) return undefined
+  if (raw.intent !== undefined && raw.intent !== 'quick' && raw.intent !== 'plan') return undefined
   return {
     summary: raw.summary,
     files: raw.files.map((f) => ({ path: f.path as string, reason: f.reason as string })),
     assumptions,
     verificationPlan: raw.verificationPlan,
+    ...(typeof raw.goal === 'string' && raw.goal.trim() ? { goal: raw.goal.trim() } : {}),
+    ...(raw.intent === 'quick' || raw.intent === 'plan'
+      ? { intent: raw.intent as 'quick' | 'plan' }
+      : {}),
   }
 }
 
@@ -249,10 +264,29 @@ function parseRejectReason(raw: unknown): RejectReason | undefined {
   }
 }
 
+/** 快速授权解析（ADR-023 v3）：存在时全部字段必须合法（损坏 → 整快照拒绝）。
+ *  v1/v2 快照无此字段 → undefined（旧会话永不自动确认）。 */
+function parseQuickAuthorization(raw: unknown): QuickAuthorization | null | undefined {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw)) return null
+  if (typeof raw.instruction !== 'string' || !raw.instruction.trim()) return null
+  if (raw.policy !== 'standard' && raw.policy !== 'auto') return null
+  if (typeof raw.since !== 'string' || !raw.since) return null
+  if (typeof raw.rootPath !== 'string' || !raw.rootPath) return null
+  if (typeof raw.autoConfirmed !== 'boolean') return null
+  return {
+    instruction: raw.instruction,
+    policy: raw.policy,
+    since: raw.since,
+    rootPath: raw.rootPath,
+    autoConfirmed: raw.autoConfirmed,
+  }
+}
+
 /** 快照 → 任务状态；版本/类型/枚举非法 → null（调用方回退 initialState，不崩）。 */
 export function fromTaskSnapshot(raw: unknown): ConversationState | null {
   if (!isRecord(raw)) return null
-  if (!SUPPORTED_SNAPSHOT_VERSIONS.includes(raw.version as 1 | 2)) return null
+  if (!SUPPORTED_SNAPSHOT_VERSIONS.includes(raw.version as 1 | 2 | 3)) return null
   if (typeof raw.pending !== 'string' || !PENDING_KINDS.includes(raw.pending as PendingKind)) {
     return null
   }
@@ -282,6 +316,10 @@ export function fromTaskSnapshot(raw: unknown): ConversationState | null {
   }
   const decisionContent = normalizeDecisionContent(raw.decisionContent)
   const lastRejectReason = parseRejectReason(raw.lastRejectReason)
+  // ADR-023（v3）：confirmedGoalText 可选（v1/v2 无——兜底空串）；quickAuthorization 存在则必须合法
+  if (raw.confirmedGoalText !== undefined && typeof raw.confirmedGoalText !== 'string') return null
+  const quickAuthorization = parseQuickAuthorization(raw.quickAuthorization)
+  if (quickAuthorization === null) return null
   // 非 approval 决策点必须有可渲染内容；approval 卡由消息中的授权工具调用承载（可无 decisionContent）
   if (raw.pending !== 'none' && raw.pending !== 'approval' && !decisionContent) return null
   return {
@@ -299,5 +337,7 @@ export function fromTaskSnapshot(raw: unknown): ConversationState | null {
     lastRejectReason: lastRejectReason ?? null,
     pendingRepeatCount: raw.pendingRepeatCount,
     unresolvedTextReplies: raw.unresolvedTextReplies,
+    confirmedGoalText: typeof raw.confirmedGoalText === 'string' ? raw.confirmedGoalText : '',
+    ...(quickAuthorization ? { quickAuthorization } : {}),
   }
 }

@@ -370,7 +370,12 @@ async function main() {
     }),
     outPath,
   }
-  writeFileSync(outPath.replace(/\.jsonl$/, '-summary.json'), JSON.stringify(summary, null, 2))
+  // 2026-12-05 修复：原 `outPath.replace(/\.jsonl$/, '-summary.json')` 在 --out 传 .json 时
+  // 不命中 → writeFileSync 直接覆盖 outPath，把任务行全部冲掉（诊断时实际踩中：只剩摘要）。
+  const summaryPath = outPath.endsWith('.jsonl')
+    ? outPath.replace(/\.jsonl$/, '-summary.json')
+    : outPath + '.summary.json'
+  writeFileSync(summaryPath, JSON.stringify(summary, null, 2))
   appendFileSync(outPath, JSON.stringify(summary) + '\n')
   console.log(
     `\nSUMMARY ${passed}/${rows.length} 通过（${failed} 失败）` +

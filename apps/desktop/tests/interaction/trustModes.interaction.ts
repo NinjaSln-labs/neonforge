@@ -23,7 +23,8 @@ test('ADR-015：旧 delegate 开关迁移到 delegated + 设置页三档切换/�
   await expect(page.locator('.nf-settings')).toBeVisible()
   const strict = page.getByRole('radio', { name: '谨慎' })
   const standard = page.getByRole('radio', { name: '标准' })
-  const delegated = page.getByRole('radio', { name: '低危委托' })
+  // ADR-023：展示名「低危委托」→「自动」（底层 delegated 值链不变）
+  const delegated = page.getByRole('radio', { name: '自动' })
   await expect(delegated).toHaveAttribute('aria-checked', 'true')
   await strict.click()
   await expect.poll(async () => (await h.trustSetCalls()).at(-1)).toBe('strict')

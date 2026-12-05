@@ -308,20 +308,21 @@ describe('Inv 3 门控顺序——sessionGate × actionGate 双维正交', () =>
     expect(sessionGate(s, { name: 'bash', command: 'which node && node --version' }).ok).toBe(true)
   })
 
-  // #8（拦截引导优化）：拒绝回填给出下一步明确动作（对齐 sysPrompt ⑬⑭ 提议格式契约——模型按引导重提议）
-  it('sessionGate：#8 目标未确认拒绝回填引导【目标确认】提议格式', () => {
+  // #8（拦截引导优化）：拒绝回填给出下一步明确动作（对齐 sysPrompt ⑬⑭ 协议工具契约——
+  // 2026-12-05 P1b：引导文本从文本标记改为 propose 工具调用口径）
+  it('sessionGate：#8 目标未确认拒绝回填引导 propose_goal', () => {
     const s = initialState()
     const r = sessionGate(s, { name: 'write', path: '/test/a.js' })
     expect(r.ok).toBe(false)
-    expect(r.reason).toContain('【目标确认') // 引导模型输出目标提议标记（触发权在系统——只能提议）
+    expect(r.reason).toContain('propose_goal') // 引导模型调用目标提议工具（触发权在系统——只能提议）
     expect(r.reason).toContain('确认后工具才放行')
   })
 
-  it('sessionGate：#8 方案未确认拒绝回填引导【执行方案】清单格式', () => {
+  it('sessionGate：#8 方案未确认拒绝回填引导 propose_plan', () => {
     const s = userConfirmed(initialState(), 'goal')
     const r = sessionGate(s, { name: 'write', path: '/test/a.js' })
     expect(r.ok).toBe(false)
-    expect(r.reason).toContain('【执行方案') // 引导模型输出方案清单（文件+原因）等确认
+    expect(r.reason).toContain('propose_plan') // 引导模型调用方案提议工具（文件+原因）等确认
     expect(r.reason).toContain('确认后工具才放行')
   })
 

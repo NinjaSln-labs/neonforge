@@ -2551,3 +2551,52 @@ models*/model-btn/hint/
   background: rgba(124, 92, 255, 0.2);
   cursor: pointer;
 }
+
+/* ADR-023 快速路径执行条（轻任务零卡后置——可见/可撤销） */
+.nf-quickbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 12px 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(63, 185, 80, 0.35);
+  background: rgba(63, 185, 80, 0.08);
+  font-size: 12.5px;
+  color: var(--nf-text, #d7dade);
+}
+.nf-quickbar--done {
+  border-color: rgba(63, 185, 80, 0.55);
+  background: rgba(63, 185, 80, 0.12);
+}
+.nf-quickbar--revoked {
+  border-color: rgba(120, 120, 120, 0.4);
+  background: rgba(120, 120, 120, 0.1);
+  color: rgba(215, 218, 222, 0.75);
+}
+.nf-quickbar__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-quickbar__undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(214, 93, 93, 0.55);
+  background: rgba(214, 93, 93, 0.12);
+  color: #e8a0a0;
+  cursor: pointer;
+  font-size: 12px;
+}
+.nf-quickbar__undo:hover {
+  background: rgba(214, 93, 93, 0.2);
+}
+.nf-quickbar__err {
+  color: #e8a0a0;
+  font-size: 12px;
+}

@@ -32,10 +32,11 @@ export interface StandardPrefix {
   builtAt: string
 }
 
+// 2026-12-05 P1b：叙事只留身份与输出风格——流程规则已由 sysPrompt 单源承载（重复会让
+// 预热前缀与每轮系统提示互相漂移）；前缀变化会使旧缓存 hash 失效重建（可接受）。
 const SYS_NARRATIVE =
   '你是 NeonForge 搭档——帮用户解决当前的问题（一切能被数字工具解决的）。' +
-  '流程：理解问题 → 给出方案/执行 → 交付结果。工具调用一次一个，执行完看结果再决定；' +
-  '找不到文件就告诉用户；写操作前说明影响。'
+  '回答简洁口语化，纯文本，不输出 Markdown 标记。'
 
 // 构建标准前缀：system 叙述 + 工具定义 + 项目文件树摘要
 export function buildStandardPrefix(rootPath: string, files: string[]): StandardPrefix {

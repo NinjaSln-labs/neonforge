@@ -2,6 +2,7 @@
 // 工厂函数接收面板依赖并返回事件处理闭包；状态所有权仍在面板（4c 再抽编排 hook）。
 import type { Dispatch, RefObject, SetStateAction } from 'react'
 import {
+  canAutoConfirmPlan,
   canExecute,
   deriveDecisionPoint,
   inPlannedFiles as inPlannedFilesDomain,
@@ -64,9 +65,12 @@ export function findPlanProposalInCurrentTurn(
 
 type SetPending = ReturnType<typeof useConversationState>['setPending']
 type ApplyTool = ReturnType<typeof useConversationState>['applyTool']
+type AutoConfirmPlanQuick = ReturnType<typeof useConversationState>['autoConfirmPlanQuick']
 
 export interface ApplyChunkDeps {
   applyTool: ApplyTool
+  /** ADR-023 快速路径：自动确认（内部先跑 canAutoConfirmPlan 检查——本 hook 只做分流） */
+  autoConfirmPlanQuick: AutoConfirmPlanQuick
   /** ADR-015：三档信任模式（renderer 判定单源——委托来源由 main 二次校验） */
   trustMode: TrustMode
   doneNotifierRef: RefObject<(() => void) | null>
@@ -111,6 +115,7 @@ export interface ApplyChunkDeps {
 export function createApplyChunk(deps: ApplyChunkDeps) {
   const {
     applyTool,
+    autoConfirmPlanQuick,
     trustMode,
     doneNotifierRef,
     evidenceGuideCountRef,
@@ -209,7 +214,6 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           new Date().toISOString(),
         )
         if (d.action === 'pending') {
-          suspendRoundRef.current = true
           const { kind, content } = d
           if (kind === 'goal') {
             const raw = content.proposal as GoalProposal
@@ -225,6 +229,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
               },
               'assistant',
             )
+            suspendRoundRef.current = true
             setPendingState('goal', { proposal: p, since: content.since })
             protocolResult = '目标提议已提交——等待用户确认'
           } else if (kind === 'plan') {
@@ -238,10 +243,42 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
               { ok: true, summary: p.summary, files: p.files.map((f) => f.path) },
               'assistant',
             )
-            // P0-03（不变量 6）：提议阶段不写 plannedFiles——方案只有用户确认后才形成写入边界。
-            // 派生唯一入口：userDecided(plan, confirm) → derivePlannedFiles；拒绝不落清单。
-            setPendingState('plan', { proposal: p, since: content.since })
-            protocolResult = '执行方案提议已提交——等待用户确认执行'
+            // ADR-023 快速路径：模型声明 intent=quick 且用户授权存在 → canAutoConfirmPlan 机械把关，
+            // 通过则自动确认（不置 pending、不挂起兄弟工具——同轮后续工具直接执行）；不通过回确认卡。
+            if (p.intent === 'quick') {
+              const policy =
+                trustMode === 'strict'
+                  ? 'cautious'
+                  : trustMode === 'delegated'
+                    ? 'auto'
+                    : 'standard'
+              const verdict = canAutoConfirmPlan(stateRef.current, p, {
+                rootPath: rootPath ?? stateRef.current.quickAuthorization?.rootPath ?? null,
+                policy,
+              })
+              if (verdict.ok && rootPath) {
+                autoConfirmPlanQuick(p, rootPath)
+                tlog('plan.auto_confirmed', { goal: p.goal ?? '', files: p.files.length }, 'system')
+                protocolResult =
+                  '轻任务已按你的指令直接执行（方案内文件自动确认；危险动作仍会单独确认）'
+              } else {
+                tlog(
+                  'plan.quick_fallback',
+                  { reason: verdict.ok ? 'no-root' : verdict.reason },
+                  'system',
+                )
+                suspendRoundRef.current = true
+                setPendingState('plan', { proposal: p, since: content.since })
+                protocolResult =
+                  '执行方案提议已提交——等待用户确认执行（该任务涉及清单外/危险动作或当前粒度需逐项确认）'
+              }
+            } else {
+              // P0-03（不变量 6）：提议阶段不写 plannedFiles——方案只有用户确认后才形成写入边界。
+              // 派生唯一入口：userDecided(plan, confirm) → derivePlannedFiles；拒绝不落清单。
+              suspendRoundRef.current = true
+              setPendingState('plan', { proposal: p, since: content.since })
+              protocolResult = '执行方案提议已提交——等待用户确认执行'
+            }
           } else {
             const p = content.proposal as CompletionClaim
             tlog(
@@ -608,7 +645,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           if (status === 'done') {
             result = stateRef.current.planConfirmed
               ? '文件已批量授权（本任务不重复授权）'
-              : '方案未确认——先输出【执行方案】（文件清单 + 一句话方案）等待用户「确认执行」，之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）'
+              : '方案未确认——先调用 propose_plan 提交方案（文件清单 + 一句话方案），等用户确认执行之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）'
           }
         }
         next.toolCalls = [
@@ -838,6 +875,8 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         trusted: isTrusted(tc.args),
         // 根外写入永不自动放行（V2：清单外/根外始终弹卡）
         rootPath: rootPath ?? null,
+        // ADR-023：快速授权已消耗（autoConfirmed）→ 清单内 write/edit 免逐次授权
+        quickActive: stateRef.current.quickAuthorization?.autoConfirmed === true,
       })
       const autoApproved = autoSource !== null
       void (

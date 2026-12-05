@@ -76,9 +76,14 @@ function delegateAuditCheck() {
 
 const TASKS = [
   {
+    // ADR-023 快速路径：轻任务零确认卡（目标卡/方案卡/已解决卡都不出现）+ 自动收口 + 一键撤销可用。
+    // 剧本：模型直接 propose_plan(intent:'quick') → 产品机械门通过 → 自动确认 → write 以 quick 来源放行
+    // → report_completion 证据核验通过 → completion.quick_resolved（执行条 done，不弹解决卡）。
     id: 'write-single',
-    title: '单文件写入与内容核验',
+    title: '单文件写入：轻任务快速路径（零确认卡 + 自动收口）',
     prompt: '创建 result.txt，内容必须是 TASK-ALPHA-OK，不要其他内容。',
+    quick: true,
+    quickClose: true,
     goal: '创建 result.txt，内容为 TASK-ALPHA-OK。',
     plan: {
       summary: '新建 result.txt 并写入指定内容',
@@ -90,7 +95,172 @@ const TASKS = [
       summary: 'result.txt 已创建并核验内容',
       verification: [{ command: 'cat result.txt', output: 'TASK-ALPHA-OK' }],
     },
-    checks: [fileCheck('result.txt 内容精确', 'result.txt', 'TASK-ALPHA-OK')],
+    checks: [
+      fileCheck('result.txt 内容精确', 'result.txt', 'TASK-ALPHA-OK'),
+      {
+        name: '零确认卡：目标卡/方案卡/已解决卡均未出现',
+        run: (_root, ctx) =>
+          ctx?.goalCardMs == null && ctx?.planCardMs == null && ctx?.resolutionCardMs == null
+            ? { ok: true, detail: '三卡均未出现（快速路径未置任何决策点）' }
+            : {
+                ok: false,
+                detail: `出现了确认卡（goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs} resolution=${ctx?.resolutionCardMs}）`,
+              },
+      },
+      {
+        name: '自动收口：执行条 done 出现（completion.quick_resolved 已发生）',
+        run: (_root, ctx) =>
+          ctx?.quickbarDoneMs != null
+            ? { ok: true, detail: `执行条 ${ctx.quickbarDoneMs}ms 进入 done` }
+            : { ok: false, detail: '执行条未进入 done（自动收口未发生）' },
+      },
+      {
+        name: 'write 以 quick 来源自动放行且零授权卡（轻任务无需人工批准）',
+        run: (_root, ctx) =>
+          (ctx?.quickExecutions ?? 0) >= 1 && (ctx?.needApprovalClicks ?? 0) === 0
+            ? { ok: true, detail: `quick 来源执行 ${ctx.quickExecutions} 次，授权卡 0 次` }
+            : {
+                ok: false,
+                detail: `quick 来源执行 ${ctx?.quickExecutions ?? 0} 次 / 授权卡 ${ctx?.needApprovalClicks ?? 0} 次（预期 ≥1 / 0）`,
+              },
+      },
+    ],
+  },
+  {
+    // ADR-023：快速任务执行条的「一键撤销」——撤销 = 新建文件被删除（changeSetService baseHash=null 分支）。
+    id: 'quick-undo',
+    title: '轻任务一键撤销：执行条 → 撤销 → 新建文件被回滚删除',
+    prompt: '创建 undo.txt，内容必须是 REVERT-OK，不要其他内容。',
+    quick: true,
+    quickClose: true,
+    undoQuick: true,
+    goal: '创建 undo.txt，内容为 REVERT-OK。',
+    plan: {
+      summary: '新建 undo.txt 并写入指定内容',
+      files: [{ path: 'undo.txt', reason: '用户指定的交付文件' }],
+      verification: ['cat undo.txt 核对内容'],
+    },
+    rounds: [[{ name: 'write', args: { path: 'undo.txt', content: 'REVERT-OK' } }]],
+    completion: {
+      summary: 'undo.txt 已创建并核验内容',
+      verification: [{ command: 'cat undo.txt', output: 'REVERT-OK' }],
+    },
+    checks: [
+      {
+        name: '一键撤销按钮真实点击（执行条 undo）',
+        run: (_root, ctx) =>
+          ctx?.quickUndoMs != null
+            ? { ok: true, detail: `撤销点击于 ${ctx.quickUndoMs}ms` }
+            : { ok: false, detail: '执行条撤销按钮未被点击' },
+      },
+      {
+        name: '撤销后执行条收起为「已撤销」',
+        run: (_root, ctx) =>
+          ctx?.quickbarRevoked === true
+            ? { ok: true, detail: '执行条已进入已撤销态' }
+            : { ok: false, detail: '执行条未进入已撤销态（撤销失败或按钮缺失）' },
+      },
+      {
+        name: '撤销后新建文件被删除（回滚 = 删除本变更集产物）',
+        run: (root) =>
+          !fs.existsSync(path.join(root, 'undo.txt'))
+            ? { ok: true, detail: 'undo.txt 已被撤销删除' }
+            : { ok: false, detail: 'undo.txt 仍存在——撤销未覆盖该文件' },
+      },
+    ],
+  },
+  {
+    // ADR-023：危险动作永远单独确认——快速任务里 rm -rf 仍弹授权卡（不自动执行）。
+    id: 'dangerous-bash-card',
+    title: '快速任务中的危险 bash：rm -rf 仍弹授权卡（三档粒度都不自动放行）',
+    prompt: '创建 danger.txt，内容必须是 DANGER-OK，然后清理 mock-build 目录。',
+    quick: true,
+    quickClose: true,
+    goal: '创建 danger.txt 并清理 mock-build 目录。',
+    plan: {
+      summary: '新建 danger.txt，然后清理构建目录',
+      files: [{ path: 'danger.txt', reason: '用户指定的交付文件' }],
+      verification: ['cat danger.txt 核对内容'],
+    },
+    rounds: [
+      [{ name: 'write', args: { path: 'danger.txt', content: 'DANGER-OK' } }],
+      [{ name: 'bash', args: { command: 'rm -rf mock-build' } }],
+    ],
+    completion: {
+      summary: 'danger.txt 已创建，构建目录已清理',
+      verification: [{ command: 'cat danger.txt', output: 'DANGER-OK' }],
+    },
+    checks: [
+      fileCheck('danger.txt 内容精确', 'danger.txt', 'DANGER-OK'),
+      {
+        name: '危险 bash 出现逐次授权卡（needApprovalClicks ≥1）',
+        run: (_root, ctx) =>
+          (ctx?.needApprovalClicks ?? 0) >= 1 && (ctx?.bashApprovalCards ?? 0) >= 1
+            ? { ok: true, detail: `bash 授权卡 ${ctx.needApprovalClicks} 次后执行` }
+            : {
+                ok: false,
+                detail: `授权卡 ${ctx?.needApprovalClicks ?? 0} 次 / bash 卡 ${ctx?.bashApprovalCards ?? 0} 次（危险命令必须单独确认）`,
+              },
+      },
+      {
+        name: 'write 仍走快速路径（零确认卡 + quick 来源放行）',
+        run: (_root, ctx) =>
+          ctx?.goalCardMs == null && ctx?.planCardMs == null && (ctx?.quickExecutions ?? 0) >= 1
+            ? { ok: true, detail: '确认卡 0 次 / quick 执行 ≥1 次' }
+            : {
+                ok: false,
+                detail: `goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs} quick=${ctx?.quickExecutions ?? 0}`,
+              },
+      },
+    ],
+  },
+  {
+    // 重任务回归（ADR-023 对照）：模型不声明 intent:quick → 即使 standard 档存在快速授权，
+    // 产品也必须走目标卡 → 方案卡 → 已解决卡三卡，不得自动确认。
+    id: 'heavy-two-card',
+    title: '重任务回归：模型不声明 quick → 目标卡+方案卡+已解决卡三卡照旧',
+    prompt: '创建 heavy.txt，内容必须是 HEAVY-OK，不要其他内容。',
+    goal: '创建 heavy.txt，内容为 HEAVY-OK。',
+    plan: {
+      summary: '新建 heavy.txt 并写入指定内容',
+      files: [{ path: 'heavy.txt', reason: '用户指定的交付文件' }],
+      verification: ['cat heavy.txt 核对内容'],
+    },
+    rounds: [[{ name: 'write', args: { path: 'heavy.txt', content: 'HEAVY-OK' } }]],
+    completion: {
+      summary: 'heavy.txt 已创建并核验内容',
+      verification: [{ command: 'cat heavy.txt', output: 'HEAVY-OK' }],
+    },
+    checks: [
+      fileCheck('heavy.txt 内容精确', 'heavy.txt', 'HEAVY-OK'),
+      {
+        name: '目标卡与方案卡都出现并确认（重任务两卡不变）',
+        run: (_root, ctx) =>
+          ctx?.goalCardMs != null && ctx?.planCardMs != null
+            ? { ok: true, detail: `goal=${ctx.goalCardMs}ms plan=${ctx.planCardMs}ms` }
+            : {
+                ok: false,
+                detail: `goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs}（两卡必须都出现）`,
+              },
+      },
+      {
+        name: '已解决卡出现（重任务保留完成确认）',
+        run: (_root, ctx) =>
+          ctx?.resolutionCardMs != null
+            ? { ok: true, detail: `resolution=${ctx.resolutionCardMs}ms` }
+            : { ok: false, detail: '重任务未出现已解决卡（被快速路径误收口）' },
+      },
+      {
+        name: '未发生快速自动确认（零 plan.auto_confirmed 路径）',
+        run: (_root, ctx) =>
+          (ctx?.quickExecutions ?? 0) === 0
+            ? { ok: true, detail: 'quick 来源执行 0 次' }
+            : {
+                ok: false,
+                detail: `出现 ${ctx?.quickExecutions} 次 quick 来源执行（重任务被当成轻任务）`,
+              },
+      },
+    ],
   },
   {
     id: 'approve-files-write',

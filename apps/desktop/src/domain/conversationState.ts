@@ -38,6 +38,14 @@ export interface PlanProposal {
   files: Array<{ path: string; reason: string }> // 文件清单（含理由——A0 §5 派生源）
   assumptions: Assumption[] // 方案假设（技术选型/行为细节——用户审阅点）
   verificationPlan: string[] // 验证计划（怎么证明做成了——「已解决」的证据承诺）
+  /**
+   * 2026-12-05 ADR-023（快速路径）：轻任务的合并目标文本。
+   * 轻任务不产生独立目标决策点——目标随方案一起声明；大任务仍走 propose_goal 两卡流程。
+   */
+  goal?: string
+  /** ADR-023：模型的任务大小声明（quick=轻任务——能否自动确认由 canAutoConfirmPlan 决定，
+   *  模型不能自我授权；缺省/plan=走确认卡）。 */
+  intent?: 'quick' | 'plan'
 }
 
 /** 可核验证据条目 */
@@ -137,6 +145,25 @@ export interface ConversationState {
   lastRejectReason?: RejectReason | null // S7（A0 审校 P1-4）：最近一次拒绝的原因（诊断——decision.resolved 载荷；confirm/其他转换清除为 null——ADR-013 快照显式空值）
   pendingRepeatCount: number // ADR-010 T1：同 kind 决策点连续 pending_set 次数（换 kind/决策清零）
   unresolvedTextReplies: number // ADR-010 T2：pending 存在期间用户连续文本回复数（决策清零）
+  /** 2026-12-05 ADR-023 快速路径：当前任务已确认的目标文本（新任务边界判定 + 合并卡展示） */
+  confirmedGoalText: string
+  /** 2026-12-05 ADR-023 快速路径：用户发送动作授予的一次性执行授权（模型不可写——
+   *  只有应用层的真实用户消息会创建它；详情见 authorizeQuickTask 注释）。 */
+  quickAuthorization?: QuickAuthorization
+}
+
+/** 快速路径授权（ADR-023）：由**用户发送动作**创建，模型只能声明 intent 不能创建/扩权。
+ *  - instruction：用户原始指令（审计链起点）
+ *  - policy：创建时的粒度档（standard/auto；cautious 不创建）
+ *  - since：创建时间
+ *  - rootPath：创建时项目根（可为空——从零开始首条消息发送时目录尚未创建；确认时 canAutoConfirmPlan 仍要求已知根）
+ *  - autoConfirmed：一次性消耗标记（autoConfirmPlan 置真；后续快速任务需新授权） */
+export interface QuickAuthorization {
+  instruction: string
+  policy: 'standard' | 'auto'
+  since: string
+  rootPath: string
+  autoConfirmed: boolean
 }
 
 export const initialState = (): ConversationState => ({
@@ -152,6 +179,7 @@ export const initialState = (): ConversationState => ({
   rejectStreak: 0,
   pendingRepeatCount: 0,
   unresolvedTextReplies: 0,
+  confirmedGoalText: '',
 })
 
 // ============================================================================
@@ -210,6 +238,13 @@ export function userDecided(
       next.filesApproved = false
       next.lastToolFailed = false
       next.deniedApprovals = []
+      // ADR-023：目标文本入状态（合并卡展示与「同任务修订 vs 新任务」判定）
+      const dcGoal = s.decisionContent
+      if (dcGoal?.kind === 'goal' && dcGoal.proposal) {
+        next.confirmedGoalText = (dcGoal.proposal as GoalProposal).statement ?? ''
+      }
+      // ADR-023：任何人工卡片确认都作废快速授权（授权语义只属于用户发送动作那一次）
+      next.quickAuthorization = undefined
     }
     if (point === 'plan') {
       // 方案确认蕴含目标确认（继承 handleExecutionConfirmed 现状语义）；plannedFiles 只由已确认方案派生（不变量 6）
@@ -222,8 +257,12 @@ export function userDecided(
         dc.proposal &&
         Array.isArray((dc.proposal as PlanProposal).files)
       ) {
-        next.plannedFiles = derivePlannedFiles(s, dc.proposal as PlanProposal, rootPath)
+        const proposal = dc.proposal as PlanProposal
+        next.plannedFiles = derivePlannedFiles(s, proposal, rootPath)
+        if (proposal.goal) next.confirmedGoalText = proposal.goal
       }
+      // ADR-023：卡片确认作废快速授权（同一任务内后来再声明 quick 不得自动确认）
+      next.quickAuthorization = undefined
     }
     if (point === 'resolution') {
       next.resolutionConfirmed = true
@@ -270,6 +309,122 @@ export function notePendingSet(s: ConversationState, kind: PendingKind): Convers
 /** T2：pending 存在期间用户文本回复 +1（用户在试图用文字确认/回应——A-024 主动检测）；无 pending 清零 */
 export function noteUserTextReply(s: ConversationState): ConversationState {
   return { ...s, unresolvedTextReplies: s.pending !== 'none' ? s.unresolvedTextReplies + 1 : 0 }
+}
+
+// ============================================================================
+// ADR-023：快速路径（按任务大小分流执行——轻任务零确认卡直执行）
+// 不变量 1 的落地方式：授权只能由**用户发送动作**创建（应用层调用 authorizeQuickTask），
+// 模型只能声明 intent（「我认为这是轻任务」），无法写入/扩展本授权；自动确认的每一步都要
+// 同时通过 canAutoConfirmPlan 的检查（有授权、档位允许、未消耗、根已知、文件全在根内）。
+// 安全网：危险动作永远单独确认（dangerousAction.ts 单一判定）+ 执行条可见改动 + 一键撤销。
+// ============================================================================
+
+/** 用户发送动作授予的一次性执行授权（应用层唯一入口——模型工具路径不可达）。
+ *  2026-12-05 修正：创建时不强制要求 rootPath——从零开始的首条消息发送时项目目录尚未创建
+ *  （rootPath 在 onUserMessage 后才落定），若此处 fail-closed 则真实用户的第一条轻任务
+ *  永远不会直执行。根校验后移到 canAutoConfirmPlan（确认时必须已知根，否则 no-root 拒绝）。 */
+export function authorizeQuickTask(
+  s: ConversationState,
+  a: { instruction: string; policy: 'standard' | 'auto'; since: string; rootPath?: string },
+): ConversationState {
+  const instruction = a.instruction.trim()
+  if (!instruction) return s // fail-closed：无指令不授权
+  return {
+    ...s,
+    quickAuthorization: {
+      instruction,
+      policy: a.policy,
+      since: a.since,
+      rootPath: a.rootPath ?? '',
+      autoConfirmed: false,
+    },
+  }
+}
+
+/** 作废当前授权（用户说「先给我方案」、卡片确认、任务边界切换时调用）。 */
+export function clearQuickAuthorization(s: ConversationState): ConversationState {
+  if (!s.quickAuthorization) return s
+  return { ...s, quickAuthorization: undefined }
+}
+
+/** 自动确认前检查（纯函数——不变量 1/6 的机械防线）。
+ *  reason ∈ no-auth(无授权) | cautious(谨慎档) | used(已消耗) | no-root(缺根) | empty(空清单) | root-out(根外文件) */
+export function canAutoConfirmPlan(
+  s: ConversationState,
+  p: PlanProposal,
+  opts: { rootPath?: string | null; policy: 'cautious' | 'standard' | 'auto' },
+):
+  | { ok: true }
+  | { ok: false; reason: 'no-auth' | 'cautious' | 'used' | 'no-root' | 'empty' | 'root-out' } {
+  const auth = s.quickAuthorization
+  if (!auth) return { ok: false, reason: 'no-auth' }
+  if (opts.policy === 'cautious') return { ok: false, reason: 'cautious' }
+  if (auth.autoConfirmed) return { ok: false, reason: 'used' }
+  const rootPath = opts.rootPath ?? auth.rootPath
+  if (!rootPath) return { ok: false, reason: 'no-root' }
+  const files = p.files ?? []
+  if (files.length === 0) return { ok: false, reason: 'empty' }
+  for (const f of files) {
+    const raw = String(f?.path ?? '').trim()
+    if (!raw) return { ok: false, reason: 'empty' }
+    const abs = resolveSandboxPath(rootPath, raw)
+    if (!isPathInsideRoot(abs, rootPath)) return { ok: false, reason: 'root-out' }
+  }
+  return { ok: true }
+}
+
+/** 新任务边界判定（ADR-023：原「目标确认=任务边界」迁移到「新任务方案确认」）。
+ *  首任务 / 上一任务已解决 / 合并卡目标文本变化 → 新任务；同任务修订 → false。 */
+export function planConfirmIsNewTask(s: ConversationState, p: PlanProposal): boolean {
+  if (!s.goalConfirmed) return true
+  if (s.resolutionConfirmed) return true
+  if (p.goal && s.confirmedGoalText && p.goal !== s.confirmedGoalText) return true
+  return false
+}
+
+/** 新任务边界清理（原 userDecided('goal', confirm) 的清理职责——ADR-023 迁移目标）。
+ *  pending 保持调用方掌控（autoConfirmPlan 会一并置 none）。 */
+export function beginNewTask(s: ConversationState): ConversationState {
+  return {
+    ...s,
+    planConfirmed: false,
+    resolutionConfirmed: false,
+    plannedFiles: new Set(),
+    producedFiles: new Set(),
+    filesApproved: false,
+    lastToolFailed: false,
+    deniedApprovals: [],
+  }
+}
+
+/** 自动确认（只由应用层在 canAutoConfirmPlan 通过后调用；一次性——消耗授权）。
+ *  - 新任务：beginNewTask 清理 + plannedFiles 从方案派生（不变量 6 唯一来源）
+ *  - 同任务修订：不清进度，仅追加派生清单
+ *  - pending 置 none、清 decisionContent；授权标记 autoConfirmed（不可再用） */
+export function autoConfirmPlan(
+  s: ConversationState,
+  p: PlanProposal,
+  rootPath: string,
+): ConversationState {
+  const base = planConfirmIsNewTask(s, p) ? beginNewTask(s) : { ...s }
+  const next: ConversationState = {
+    ...base,
+    goalConfirmed: true,
+    planConfirmed: true,
+    resolutionConfirmed: false,
+    pending: 'none',
+    decisionContent: undefined,
+    plannedFiles: derivePlannedFiles(base, p, rootPath),
+    confirmedGoalText: p.goal ?? s.confirmedGoalText,
+    quickAuthorization: s.quickAuthorization
+      ? { ...s.quickAuthorization, autoConfirmed: true }
+      : undefined,
+  }
+  next.pendingRepeatCount = 0
+  next.unresolvedTextReplies = 0
+  next.rejectStreak = 0
+  next.lastRejectReason = null
+  return next
 }
 
 /** 触发判定：loop-guard（软重定向——引导模型让用户点卡）/ forced-clarify（系统强制澄清卡）/ null */
@@ -808,13 +963,14 @@ export function sessionGate(
   if (!s.goalConfirmed) {
     return {
       ok: false,
-      reason: '目标未确认——先输出【目标确认：一句话目标】提议目标（用户确认后工具才放行）',
+      reason: '目标未确认——先调用 propose_goal 提议目标（用户确认后工具才放行）',
     }
   }
   if (!s.planConfirmed) {
     return {
       ok: false,
-      reason: '方案未确认——先输出【执行方案】清单（文件+原因）等用户确认（确认后工具才放行）',
+      reason:
+        '方案未确认——先调用 propose_plan 提交方案（文件清单+理由）等用户确认（确认后工具才放行）',
     }
   }
   // A0 §3.5：方案已确认 → 按计划清单判定（write/edit 新建/清单外 → 拒绝）

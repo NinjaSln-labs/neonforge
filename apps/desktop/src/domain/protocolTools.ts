@@ -107,11 +107,22 @@ export const PROTOCOL_TOOL_DEFS: readonly ProtocolToolDef[] = [
   {
     name: 'propose_plan',
     description:
-      '执行方案提议：files[{path,reason}] 文件清单 + summary 一句话方案；assumptions 放定位策略等假设，verification_plan 写明怎么证明做成了',
+      '执行方案提议：files[{path,reason}] 文件清单 + summary 一句话方案；assumptions 放定位策略等假设，verification_plan 写明怎么证明做成了。intent=quick 表示轻任务（配合用户粒度档自动确认执行）；intent=plan（缺省）走确认卡。goal 一句话目标（轻任务必填，重任务可并入方案）。',
     parameters: {
       type: 'object',
       properties: {
         summary: { type: 'string', description: '一句话方案' },
+        intent: {
+          type: 'string',
+          description:
+            '任务大小声明：quick=轻任务（单文件/少量文件、目标明确；受用户粒度档与清单边界约束自动确认）；plan=重任务（缺省，走方案确认卡）',
+          enum: ['quick', 'plan'],
+        },
+        goal: {
+          type: 'string',
+          description:
+            '一句话目标（intent=quick 时必填——轻任务不产生独立目标卡，目标随方案声明；intent=plan 时可省略，走 propose_goal 两卡流程或并入方案卡展示）',
+        },
         files: {
           type: 'array',
           description: '文件清单（每条 = 一个文件路径 + 为什么动它）',
@@ -326,6 +337,16 @@ export function validateProtocolArgs(tool: string, args: unknown): ProtocolArgsV
     if (typeof args.summary !== 'string' || !args.summary.trim()) {
       errors.push('summary: 必填字符串（一句话方案）')
     }
+    // ADR-023：intent 可选（缺省 plan）；quick 必须带一句非空 goal（轻任务无独立目标卡）
+    if (args.intent !== undefined && args.intent !== 'quick' && args.intent !== 'plan') {
+      errors.push('intent: 只能是 quick 或 plan（缺省 plan）')
+    }
+    if (args.goal !== undefined && (typeof args.goal !== 'string' || !args.goal.trim())) {
+      errors.push('goal: 非空字符串（一句话目标）')
+    }
+    if (args.intent === 'quick' && (typeof args.goal !== 'string' || !args.goal.trim())) {
+      errors.push('goal: intent=quick 时必填（一句话目标——轻任务不产生独立目标卡）')
+    }
     if (!Array.isArray(args.files) || args.files.length === 0) {
       errors.push('files: 必填非空数组（至少一个 {path, reason} 文件条目）')
     } else {
@@ -504,7 +525,11 @@ export function decideProtocolToolCall(
   }
 
   if (tool === 'propose_plan') {
-    if (!state.goalConfirmed) {
+    // ADR-023：intent=quick 是轻任务声明——有用户授权时授权即用户决策（不再要求独立目标确认）；
+    // 无授权时保持硬序拒绝（模型走 propose_goal 两卡流程）。重路径（缺省 plan）行为不变。
+    const intent = a.intent === 'quick' ? 'quick' : 'plan'
+    const quickAuthorized = intent === 'quick' && state.quickAuthorization !== undefined
+    if (!state.goalConfirmed && !quickAuthorized) {
       return rejectWith(
         '目标未确认——先调用 propose_goal 提议目标（statement 一句话准确目标），用户确认后才能提出执行方案',
       )
@@ -513,6 +538,11 @@ export function decideProtocolToolCall(
       'plan',
       {
         summary: a.summary as string,
+        // 只在显式声明时携带 intent（重路径缺省——保持既有 proposal 载荷形状不变）
+        ...(a.intent === 'quick' ? { intent, goal: (a.goal as string).trim() } : {}),
+        ...(a.intent !== 'quick' && typeof a.goal === 'string' && a.goal.trim()
+          ? { goal: a.goal.trim() }
+          : {}),
         // 2026-11-30 全量审计 P1-11：**持久化的必须是校验时使用的那个路径**。
         //
         // checkPlanFilePath 用 splitPathReason(rawPath).path 通过校验（「index.html（新建首页）」

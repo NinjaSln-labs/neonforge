@@ -87,6 +87,15 @@ export interface ChatEngineDeps {
   recentFilesExternal?: string[]
   confirm: Confirm
   reject: Reject
+  /** ADR-023 快速路径：授权创建/作废（应用层在真实用户消息发送时调用；rootPath 可为空） */
+  authorizeQuick: (a: {
+    instruction: string
+    policy: 'standard' | 'auto'
+    rootPath?: string
+  }) => void
+  clearQuick: () => void
+  /** ADR-023：当前信任档（判定用户消息是否授予快速授权——strict 不创建） */
+  trustMode?: 'strict' | 'standard' | 'delegated'
   rootPath?: string | null
   /** externalRequest / verifyThenResolve / applyChunk 共享的发送入口引用 */
   sendRef: RefObject<SendFn>
@@ -157,6 +166,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     recentFilesExternal,
     confirm,
     reject,
+    authorizeQuick,
+    clearQuick,
+    trustMode,
     rootPath,
     sendRef,
     sessionId,
@@ -676,12 +688,14 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // 不用 bash 探索确认目录/依赖/能力（冒烟 5 实测：模型「先检查一下环境和目录情况」但不知道环境 → 卡住）
     let envHint = ''
     if (rootPath) {
+      let probed = false
       try {
         const cap = await window.neonforge.tools.execute('check-capability', {
           dir: rootPath,
           sessionId,
         })
         if (cap.ok) {
+          probed = true
           const data = cap.data as
             | {
                 capabilities?: Array<{ id: string; status: string }>
@@ -715,13 +729,20 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       } catch {
         /* 环境注入失败不影响发送 */
       }
+      // 2026-12-05 P1b：探测失败时提示词 ⑫ 引用的【当前环境】会缺失——注入明确语义，
+      // 防止模型把「没有环境段」当成「环境没问题」（原实现静默无段）。
+      if (!probed) {
+        envHint = `【当前环境】未探测到（${rootPath}）——不要假设端口/依赖可用；需要时先调 check-capability。`
+      }
     }
     // 2026-08-07 批准清单可见性（竞品源码调研：Aider abs_fnames / Codex rules / Goose judge——边界对模型显式可见）：
     // approve-files 批准后 → 清单注入系统提示——模型每轮知道「可写哪几个文件」——写文件对照清单，不写清单外
+    // 2026-12-05 P1b：清单注入**根相对全路径**（原来只给 basename——同名文件在不同目录时模型分不清，
+    // 且与 sessionGate 的全路径匹配不一致）。
     let planHint = ''
     const plannedFiles = stateRef.current.plannedFiles
     if (plannedFiles.size > 0) {
-      const names = [...plannedFiles].map((p) => p.split('/').pop()).join('、')
+      const names = [...plannedFiles].join('、')
       planHint = `【已批准文件清单】${names}——**写文件只能写清单内的**；写清单外文件会被拒绝。被拒=该文件不在已批准范围——**改写清单内文件**；确需写新文件，先调 approve-files 补充（列出文件+原因）再写。`
     }
     const lastUserMsg = [...msgs].reverse().find((m) => m.role === 'user')
@@ -746,6 +767,17 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     } else if (st.goalConfirmed && st.planConfirmed && !st.resolutionConfirmed) {
       confirmHint +=
         '目标与方案均已确认——可以执行工具；写完请用只读命令自检后调用 report_completion。'
+    }
+    // ADR-023：本回合执行模式注入（轻/重判定标准在 sysPrompt；这里给当前档位与授权事实）
+    if (st.quickAuthorization && !st.quickAuthorization.autoConfirmed) {
+      confirmHint +=
+        ' 本回合有用户的一次性执行授权——判断为轻任务时用 propose_plan(intent:"quick", goal, files) 声明，符合边界会自动执行、不弹卡；重任务仍用 propose_plan（不带 intent）走确认卡。'
+    } else if (st.quickAuthorization?.autoConfirmed && !st.resolutionConfirmed) {
+      confirmHint +=
+        ' 本任务是用户授权的轻任务（已自动执行）——完成后照常调 report_completion；系统核验通过会自动收口，不弹完成卡。'
+    }
+    if (trustMode === 'strict') {
+      confirmHint += ' 当前为谨慎模式：即使轻任务也走「目标 → 方案」两卡确认，不直接执行。'
     }
     // 2026-08-15 Q6：系统提示词外置（sysPrompt.ts——原 4812 字符模板内嵌组件）
     const sysHint = buildSysHint(envHint, planHint, langRule, confirmHint)
@@ -845,7 +877,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
           'system',
         )
         loopGuardSuffix =
-          '\n\n【系统对账·非用户发言】对话出现循环：用户文本回复不能替代结构化确认。请检查你的提议（目标 propose_goal / 执行方案 propose_plan）是否已提交——若尚未提交（或刚被用户拒绝），必须重新调用对应提议工具提交修订后的提议（吸收用户反馈），否则界面上不会出现确认卡；提交后停止输出，等待用户点击确认卡。如需用户选择，请用 ask_user 提供明确选项。'
+          '\n\n【系统对账·非用户发言】对话出现循环：卡片与文本确认等效；禁止要求用户改说固定措辞。请检查你的提议（目标 propose_goal / 执行方案 propose_plan）是否已提交——若尚未提交（或刚被用户拒绝），必须重新调用对应提议工具提交修订后的提议（吸收用户反馈），否则界面上不会出现确认卡；提交后停止输出，等待用户点击确认卡。如需用户选择，请用 ask_user 提供明确选项。'
         console.log('[adr010] loop guard injected')
       } else if (dialogueVerdict === 'forced-clarify') {
         // 二级（强制澄清卡）：系统直接置 system_clarify 决策点（不经模型）——本回合不再调用模型
@@ -1105,6 +1137,26 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       // 目标决策点 → 走隐式拒绝 → 用户亲手点的「确认」把刚到的方案卡拒掉，
       // 且 pending 落回 none，历史授权卡重新可点（正是 P1-21 要防的绕过路径）。
       if (!opts?.clarification && !opts?.fromCard) {
+        // ADR-023 快速路径：真实用户消息 = 一次性执行授权的来源（模型不可创建）。
+        // 只在无待决策点时创建（pending 期的文本是在回答决策点，不是新指令）；
+        // silent/系统 nudge 永远不创建（防止系统消息自我授权）。
+        if (!silent && stateRef.current.pending === 'none') {
+          const wantsPlan = /先给我方案|给我方案|先看方案|先出方案|先规划|plan first/i.test(text)
+          const wantsDirect =
+            /直接改|直接做|直接上手|按这个做|直接执行|别问了我直接要|直接给我改/i.test(text)
+          if (wantsPlan) {
+            // 用户显式要求先看方案 → 本回合不创建快速授权（轻任务也会走确认卡）
+            clearQuick()
+            tlog('quick.authorization_skipped', { reason: 'user-wants-plan' }, 'system')
+          } else if (wantsDirect || trustMode !== 'strict') {
+            const policy: 'standard' | 'auto' = wantsDirect
+              ? 'auto'
+              : trustMode === 'delegated'
+                ? 'auto'
+                : 'standard'
+            authorizeQuick({ instruction: text, policy, rootPath: rootPath ?? undefined })
+          }
+        }
         // S7（A0 审校 P1-5 + C2 完善——e2e-0to1 场景 B 暴露）：pending 期用户文本分流——
         // 确认语义（isConfirmIntent——「行/按这个方案」）→ 自动确认当前决策点（等价点按钮——确认卡时代
         // 遗漏文本确认——真实用户打字确认）；新意图文本 → 隐式拒绝（C2——reason.direction + text——

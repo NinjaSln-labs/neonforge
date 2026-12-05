@@ -615,6 +615,47 @@ describe('ToolRegistry decide：只裁决不执行（评估桥复用）', () => 
     expect(r?.ok).toBe(false)
     expect(r?.error).toContain('未知工具')
   })
+
+  // ADR-023：「危险永远单独确认」的主进程侧单一判定源（dangerousAction.ts）。
+  // 非 user 来源（quick/auto/delegate）遇到危险命令一律回授权卡——不信任 renderer 的判定。
+  it('ADR-023 危险判定：rm -rf（quick 来源）→ needApproval，不进自动放行分支', async () => {
+    const r = await toolRegistry.decide(
+      'bash',
+      { command: 'rm -rf /tmp/whatever' },
+      { approved: true, approvalSource: 'quick', rootPath: TMP },
+    )
+    expect(r?.ok).toBe(false)
+    expect(r?.needApproval).toBe(true)
+    expect(r?.error).toContain('bash-delete')
+  })
+
+  it('ADR-023 危险判定：npm i -g（auto 来源）→ needApproval；常规 npm install 不因危险判定被拦', async () => {
+    const g = await toolRegistry.decide(
+      'bash',
+      { command: 'npm i -g typescript' },
+      { approved: true, approvalSource: 'auto', rootPath: TMP },
+    )
+    expect(g?.ok).toBe(false)
+    expect(g?.needApproval).toBe(true)
+    expect(g?.error).toContain('global-install')
+    // 常规安装不是危险动作（是否需授权由既有 preApproval/规则判定，与危险判定无关）
+    const normal = await toolRegistry.decide(
+      'bash',
+      { command: 'npm install three' },
+      { approved: true, approvalSource: 'auto', rootPath: TMP },
+    )
+    // 有 approved 时 decide 不拦（返回 null = 允许执行）；绝不应因「危险」返回 needApproval
+    expect(normal === null || normal.needApproval === undefined).toBe(true)
+  })
+
+  it('ADR-023 危险判定：user 来源（用户点了授权卡）是危险判定的出口——放行', async () => {
+    const r = await toolRegistry.decide(
+      'bash',
+      { command: 'rm -rf /tmp/whatever' },
+      { approved: true, approvalSource: 'user', rootPath: TMP },
+    )
+    expect(r === null || r.ok === true || r.needApproval === undefined).toBe(true)
+  })
 })
 
 describe('ToolRegistry 委托边界（ADR-015）', () => {

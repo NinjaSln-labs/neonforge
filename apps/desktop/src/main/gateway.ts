@@ -239,7 +239,7 @@ export const TOOL_DEFS = [
     function: {
       name: 'bash',
       description:
-        '执行命令（需 L3 授权）——启动 dev server（vite / npm run dev / next dev 等）时**用动态端口**：让 vite 自动分配（默认递增）或 --port 0（系统分配）；5173/5175 是 NeonForge（本应用）自己的保留端口（宿主 dev server / 测试 server）——看到它们有服务是宿主本身——你的项目服务用**动态端口**，以起服务实际输出为准。起服务后读实际输出里的地址（如 Local: http://localhost:5174/）或 lsof/curl 确认实际端口，把真实地址告诉用户。',
+        '执行命令（需 L3 授权）。项目服务用动态端口（勿占用 5173/5175，那是本应用自己的保留端口）；起服务后以实际输出/lsof/curl 确认真实地址。规则细节见系统提示 ⑩⑪。',
       parameters: {
         type: 'object',
         properties: { command: { type: 'string' } },
@@ -275,7 +275,7 @@ export const TOOL_DEFS = [
     function: {
       name: 'approve-files',
       description:
-        '批量授权（1-N 文件）：用户**确认执行方案后**，把本次要写/改的文件清单一次性请求批量批准——批准后清单内文件 write/edit 自动放行（不再逐个问）。**确认执行后调用**（批准文件清单 ≠ 确认执行——动手前先等用户确认执行）；确认执行后调用一次（列出全部文件 + 各自原因）；中途有新文件要改，再调一次补充。',
+        '批量授权（1-N 文件）：用户确认执行方案后，把本次要写/改的文件清单一次性请求批量批准（批准后清单内文件自动放行）；批准文件清单 ≠ 确认执行；中途新增文件再调一次补充。',
       parameters: {
         type: 'object',
         properties: {
@@ -432,7 +432,7 @@ export const TOOL_DEFS = [
     function: {
       name: 'check-capability',
       description:
-        '检查能力（目标达成前：确认完成目标所需能力就绪——runtime/依赖/工具链）。返回能力清单（平台原生 + 外部扩展 Status）、node 版本、node_modules 是否安装；能力缺失会列出缺什么。**动手产出/起服务前先调它确认能力**；缺失则告知用户并引导安装',
+        '检查能力（runtime/依赖/工具链就绪状态）；动手产出或起服务前先调它确认能力，缺失则告知用户并引导安装。',
       parameters: {
         type: 'object',
         properties: { dir: { type: 'string', description: '项目目录绝对路径' } },
@@ -446,7 +446,7 @@ export const TOOL_DEFS = [
     function: {
       name: 'start-server',
       description:
-        '启动开发服务器（NeonForge 管理进程——自动分配端口并记住地址）。**起服务/打开网页前用它**（用 bash 起服务会端口冲突/进程残留）；参数 dir=项目目录绝对路径，command 可选（npm run dev / npx vite 等，默认 vite）',
+        '启动开发服务器（自动分配端口并记住地址）；起服务/打开网页前用它（bash 起会端口冲突/进程残留）。',
       parameters: {
         type: 'object',
         properties: {
