@@ -111,7 +111,11 @@ ADR-015 的值链与持久化不变（`trust:get/set`、三档枚举、main 二�
 - L1：`quickAuthorization.test.ts`（10 例：授权创建矩阵/空指令 fail-closed/无根创建但确认 no-root/cautious/used/empty/root-out/autoConfirm 首任务/一次性/同任务修订追加/clear 幂等），`dangerousAction.test.ts`（6 例：链式扫描/localhost/hazardous ⊋ dangerous），`tools.test.ts` +3（main decide 危险判定锁定），`timelineEventRegistry.test.ts` +1（源码 tlog 字面量扫描——负对照撤登记即红）。
 - L3：`quickPath.interaction.ts` 5 例（零卡自动执行 via=quick + approvalSource quick；自动收口零「已解决」卡 + 执行条撤销 → changeset.revert；危险 rm -rf 仍弹卡；「先给我方案」覆盖；strict 两卡）。负对照：`canAutoConfirmPlan` 恒 true → 2 例转红。
 - mock 探针（`evals/product`）：`write-single` 改快速剧本（零卡 + 自动收口 + quick 来源），新增 `quick-undo`（撤销后文件被删除）、`dangerous-bash-card`（rm -rf 授权卡）、`heavy-two-card`（重任务三卡回归）。
-- 真实模型双机验证：轻/重各一任务 + 一次「先给我方案」覆盖。
+- 真实模型双机验证（2026-12-05，Linux 本机 magpie + Mac 局域网直连 magpie，均真实网关）：
+  - 轻任务 `write-single`（真实模型自主判轻）：Linux **PASS 21s** / Mac **PASS 21s**——零确认卡、约 20s 自动收口（`completion.quick_resolved`）、write 以 `approvalSource='quick'` 放行、write/edit 零授权卡。
+  - 重任务 `long-refactor-module`（多文件拆分）：Linux **PASS 90s** / Mac **PASS 189s**——目标卡 → 方案卡两卡，方案含多文件清单。
+  - 用户覆盖 `plan-first-override`（prompt 含「先给我方案」）：Linux **PASS 35s** / Mac **PASS 52s**——两卡（goal≈16s plan≈22s），quick 来源执行 0 次（覆盖生效）。
+  - 观察：真实模型对「创建单个小文件」一律正确判为轻任务（剧本回归 `heavy-two-card` 因此标 mockOnly）；真实模型会用 bash（ls/od）做附加验证——「零授权卡」断言只应锁 write/edit（bash 恒需逐次授权是设计）。
 
 ### 实施期实抓缺陷（mock 探针发现，2026-12-05）
 
