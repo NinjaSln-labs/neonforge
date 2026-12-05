@@ -115,13 +115,18 @@ const TASKS = [
             : { ok: false, detail: '执行条未进入 done（自动收口未发生）' },
       },
       {
-        name: 'write 以 quick 来源自动放行且零授权卡（轻任务无需人工批准）',
+        // 真实模型会用 bash 做附加验证（ls/od 等）——bash 恒需逐次授权是设计（危险/命令托管）。
+        // 本项只锁定「write/edit（文件操作）没有授权卡且以 quick 来源执行」；bash 卡不计入。
+        name: 'write 以 quick 来源自动放行且文件操作零授权卡（轻任务无需人工批准）',
         run: (_root, ctx) =>
-          (ctx?.quickExecutions ?? 0) >= 1 && (ctx?.needApprovalClicks ?? 0) === 0
-            ? { ok: true, detail: `quick 来源执行 ${ctx.quickExecutions} 次，授权卡 0 次` }
+          (ctx?.quickExecutions ?? 0) >= 1 && (ctx?.fileApprovalDenials ?? 0) === 0
+            ? {
+                ok: true,
+                detail: `quick 来源执行 ${ctx.quickExecutions} 次 / write·edit 授权卡 0 次（bash 卡 ${ctx?.bashApprovalCards ?? 0} 次属设计）`,
+              }
             : {
                 ok: false,
-                detail: `quick 来源执行 ${ctx?.quickExecutions ?? 0} 次 / 授权卡 ${ctx?.needApprovalClicks ?? 0} 次（预期 ≥1 / 0）`,
+                detail: `quick 来源执行 ${ctx?.quickExecutions ?? 0} 次 / 文件操作授权卡 ${ctx?.fileApprovalDenials ?? 0} 次（预期 ≥1 / 0）`,
               },
       },
     ],
@@ -134,6 +139,8 @@ const TASKS = [
     quick: true,
     quickClose: true,
     undoQuick: true,
+    // 真实模型不会主动点「一键撤销」——撤销剧本仅 mock 可复现
+    mockOnly: true,
     goal: '创建 undo.txt，内容为 REVERT-OK。',
     plan: {
       summary: '新建 undo.txt 并写入指定内容',
@@ -176,6 +183,8 @@ const TASKS = [
     prompt: '创建 danger.txt，内容必须是 DANGER-OK，然后清理 mock-build 目录。',
     quick: true,
     quickClose: true,
+    // 固定剧本发 rm -rf（真实模型是否发危险命令不可控）——mock 专用
+    mockOnly: true,
     goal: '创建 danger.txt 并清理 mock-build 目录。',
     plan: {
       summary: '新建 danger.txt，然后清理构建目录',
@@ -217,7 +226,11 @@ const TASKS = [
   {
     // 重任务回归（ADR-023 对照）：模型不声明 intent:quick → 即使 standard 档存在快速授权，
     // 产品也必须走目标卡 → 方案卡 → 已解决卡三卡，不得自动确认。
+    // mockOnly：真实模型对「创建单个 heavy.txt」会正确判为轻任务（真实跑实测走快速路径）——
+    // 「模型判重」的真实重任务由 task-suite-long 的多文件任务（如 long-refactor-module）承载。
+    // 本任务是剧本级回归：锁死「非 quick 声明永远不会被自动确认」。
     id: 'heavy-two-card',
+    mockOnly: true,
     title: '重任务回归：模型不声明 quick → 目标卡+方案卡+已解决卡三卡照旧',
     prompt: '创建 heavy.txt，内容必须是 HEAVY-OK，不要其他内容。',
     goal: '创建 heavy.txt，内容为 HEAVY-OK。',
@@ -259,6 +272,44 @@ const TASKS = [
                 ok: false,
                 detail: `出现 ${ctx?.quickExecutions} 次 quick 来源执行（重任务被当成轻任务）`,
               },
+      },
+    ],
+  },
+  {
+    // ADR-023 用户覆盖（真实可跑）：prompt 含「先给我方案」→ 本回合不创建快速授权，
+    // 即使轻任务也应走目标卡 → 方案卡（模型行为 + 产品压制双重验证）。
+    id: 'plan-first-override',
+    title: '用户覆盖「先给我方案」：轻任务意图也走两卡（快速授权被压制）',
+    prompt: '先给我方案：创建 planfirst.txt，内容必须是 PLANFIRST-OK，不要其他内容。',
+    goal: '创建 planfirst.txt，内容为 PLANFIRST-OK。',
+    plan: {
+      summary: '新建 planfirst.txt 并写入指定内容',
+      files: [{ path: 'planfirst.txt', reason: '用户指定的交付文件' }],
+      verification: ['cat planfirst.txt 核对内容'],
+    },
+    rounds: [[{ name: 'write', args: { path: 'planfirst.txt', content: 'PLANFIRST-OK' } }]],
+    completion: {
+      summary: 'planfirst.txt 已创建并核验内容',
+      verification: [{ command: 'cat planfirst.txt', output: 'PLANFIRST-OK' }],
+    },
+    checks: [
+      fileCheck('planfirst.txt 内容精确', 'planfirst.txt', 'PLANFIRST-OK'),
+      {
+        name: '目标卡与方案卡都出现（用户覆盖压制了快速授权）',
+        run: (_root, ctx) =>
+          ctx?.goalCardMs != null && ctx?.planCardMs != null
+            ? { ok: true, detail: `goal=${ctx.goalCardMs}ms plan=${ctx.planCardMs}ms` }
+            : {
+                ok: false,
+                detail: `goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs}（「先给我方案」应强制两卡）`,
+              },
+      },
+      {
+        name: '未发生快速自动确认（quick 来源执行 0）',
+        run: (_root, ctx) =>
+          (ctx?.quickExecutions ?? 0) === 0
+            ? { ok: true, detail: 'quick 来源执行 0 次' }
+            : { ok: false, detail: `quick 来源执行 ${ctx?.quickExecutions} 次（覆盖未生效）` },
       },
     ],
   },
