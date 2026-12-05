@@ -288,17 +288,18 @@
 
 ## 表 17：ADR-023 快速路径 ↔ 测试（2026-12-05）
 
-| 功能                                                                                       | 覆盖测试                                                                                                                                     | 判定 |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 授权只能由用户发送动作创建（模型不可伪造；空指令 fail-closed；无根可创建但确认时 no-root） | `quickAuthorization.test.ts`（创建矩阵/空指令/no-root/无授权 cautious used）                                                                 | ✅   |
-| 机械门 fail-closed（cautious/used/empty/root-out）                                         | `quickAuthorization.test.ts`、`quickPath.interaction.ts`（strict 两卡）                                                                      | ✅   |
-| 自动确认与人工确认等价（plannedFiles 同源 derivePlannedFiles，不变量 6）                   | `quickAuthorization.test.ts`（autoConfirm 首任务/同任务修订追加）、`quickPath.interaction.ts`（plan 确认 via=quick）                         | ✅   |
-| 零确认卡 + 自动收口（不弹「已解决」卡）+ 执行条一键撤销                                    | `quickPath.interaction.ts`（零卡/completion.quick_resolved/撤销 → changeset.revert）、mock 探针 `write-single`/`quick-undo`                  | ✅   |
-| 危险动作永远单独确认（渲染与 main 同源单一判定）                                           | `dangerousAction.test.ts`、`tools.test.ts`（main decide 危险锁定）、`quickPath.interaction.ts`（rm -rf 卡）、mock 探针 `dangerous-bash-card` | ✅   |
-| 用户自然语言覆盖（「先给我方案」不创建授权 / 「直接改」显式创建）                          | `quickPath.interaction.ts`（先给我方案 → 两卡）、`useChatEngine` 发送分支（L1 断言在 quickPath 的跳过事件）                                  | ✅   |
-| 重任务不回归（intent 缺省 plan → 三卡照旧）                                                | mock 探针 `heavy-two-card`、存量 L3 全量                                                                                                     | ✅   |
-| 事件注册完整（源码 tlog 字面量必须已登记）                                                 | `timelineEventRegistry.test.ts`（类级扫描——负对照撤登记即红）                                                                                | ✅   |
-| 快照 v3 往返与 v1/v2 兼容（旧会话永不自动确认）                                            | `taskSnapshot.test.ts`（v3 roundtrip / v1 v2 SUPPORTED / 损坏 quickAuthorization 拒绝）                                                      | ✅   |
+| 功能                                                                                        | 覆盖测试                                                                                                                                     | 判定 |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 授权只能由用户发送动作创建（模型不可伪造；空指令 fail-closed；无根可创建但确认时 no-root）  | `quickAuthorization.test.ts`（创建矩阵/空指令/no-root/无授权 cautious used）                                                                 | ✅   |
+| 机械门 fail-closed（cautious/used/empty/root-out）                                          | `quickAuthorization.test.ts`、`quickPath.interaction.ts`（strict 两卡）                                                                      | ✅   |
+| 自动确认与人工确认等价（plannedFiles 同源 derivePlannedFiles，不变量 6）                    | `quickAuthorization.test.ts`（autoConfirm 首任务/同任务修订追加）、`quickPath.interaction.ts`（plan 确认 via=quick）                         | ✅   |
+| 零确认卡 + 自动收口（不弹「已解决」卡）+ 执行条一键撤销                                     | `quickPath.interaction.ts`（零卡/completion.quick_resolved/撤销 → changeset.revert）、mock 探针 `write-single`/`quick-undo`                  | ✅   |
+| 危险动作永远单独确认（渲染与 main 同源单一判定）                                            | `dangerousAction.test.ts`、`tools.test.ts`（main decide 危险锁定）、`quickPath.interaction.ts`（rm -rf 卡）、mock 探针 `dangerous-bash-card` | ✅   |
+| 用户自然语言覆盖（「先给我方案」不创建授权 / 「直接改」显式创建）                           | `quickPath.interaction.ts`（先给我方案 → 两卡）、`useChatEngine` 发送分支（L1 断言在 quickPath 的跳过事件）                                  | ✅   |
+| 重任务不回归（intent 缺省 plan → 三卡照旧）                                                 | mock 探针 `heavy-two-card`、存量 L3 全量                                                                                                     | ✅   |
+| 事件注册完整（源码 tlog 字面量必须已登记）                                                  | `timelineEventRegistry.test.ts`（类级扫描——负对照撤登记即红）                                                                                | ✅   |
+| 快照 v3 往返与 v1/v2 兼容（旧会话永不自动确认）                                             | `taskSnapshot.test.ts`（v3 roundtrip / v1 v2 SUPPORTED / 损坏 quickAuthorization 拒绝）                                                      | ✅   |
+| 真机双机验证（真实网关）：轻 21s 零卡自动收口 / 重 90–189s 两卡 / 「先给我方案」覆盖 35–52s | `write-single` / `long-refactor-module` / `plan-first-override`（Linux 本机 + Mac LAN 直连 magpie，数据见 ADR-023 验证节）                   | ✅   |
 
 ## L5 视觉基线纪律（K8）
 
