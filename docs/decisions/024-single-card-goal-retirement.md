@@ -94,9 +94,15 @@ plan 拒绝清 `goalConfirmed + planConfirmed`（对齐 ADR-006 追记的拒绝�
 
 - L1：`conversationState.test.ts`（合并确认/任务边界/拒绝双清/deriveDecisionPoint goal 不可达/sessionGate 单前置/forcedClarifyUnderlying 值域）、`protocolTools.test.ts`（goal 必填/旧工具拦截/resolution 互斥）、`taskSnapshot.test.ts`（旧 `pending:'goal'` 归一）、`timelineEvents.test.ts`（plan 拒绝不发 `goal_rejected`）、`sysPrompt.test.ts`（不含 propose_goal 字样）、`agentLoop.test.ts`（plan 拒绝后重提引导可达）。
 - 负对照（每个新机制一个能红方式）：守卫还原 goalConfirmed → 首个合并卡 count=0 红；`goal_rejected` 撤 `!rejectCause` → 假事件红；旧快照撤归一 → `pending:'goal'` 红；`resetTaskPlan` 撤 → 旧文件残留红；plan-reject nudge 恢复 goalConfirmed 条件 → 不触发红；`normalizePlanArgsLoose` 撤 → 占位卡复用红。
-- L3：主锁 `cards-from-decision-content`（38 例，含 P3b 单卡不变量用例）、`core`（34 例）、`quickPath`、`taskBoundary`、`typedConfirm`、`structuredClarify`、`forcedClarify`、`stallChainEnd` 等全量迁移；全量 `--project=interaction` 静默环境单跑。
-- 探针（P3c）：`task-suite.cjs` 的 `heavy-two-card` → `heavy-single-card`（单卡 + 无目标卡 + 已解决卡）；`plan-first-override` 单卡断言；`task-suite-long.cjs` 第二任务 `mergedCardClickedMs`。
-- 真实模型双机（P3c）：Linux + Mac（LAN 直连 magpie），重任务单卡全链路 + 轻任务零卡不回归 + 第二任务边界清零。
+- L3：主锁 `cards-from-decision-content`（38 例，含 P3b 单卡不变量用例）、`core`（34 例）、`quickPath`、`taskBoundary`、`typedConfirm`、`structuredClarify`、`forcedClarify`、`stallChainEnd` 等全量迁移；全量 `--project=interaction` 静默环境单跑——**145 passed · 3 skipped · 0 failed**（2026-12-06，lint/prettier 修复前后各跑一次同结果）。
+- L1 全量：**1305 passed / 107 files**；三 tsconfig（空输出判据）全 CLEAN；ESLint 0 error；Prettier（CI 同命令含 docs）全通过。
+- 探针（P3c）：`task-suite.cjs` 的 `heavy-two-card` → `heavy-single-card`（单卡 + 无目标卡 + 已解决卡）；`plan-first-override` 单卡断言；`reject-goal` 迁移为合并卡拒绝路径；`direct-write-after-goal` 改为 P3b 形态（未提议直写 → 门控拦截 → 催 propose_plan → 合并卡确认 → 重放写轮）；`typed-confirm-flow` 一次打字双确认；`task-suite-long.cjs` 第二任务改 `mergedCardMs` 证据。**全量 mock 28/28 通过**（2026-12-06；修复两个探针自身缺陷：typed 阶段字段未初始化、missequence 剧本仍按旧顺序门设计）。
+- 真实模型 Linux（2026-12-06，本机 magpie 真实网关 `--mode real`）：**4/4 PASS**
+  - `write-single`（轻任务零卡语义不回归）31s；
+  - `plan-first-override`（「先给我方案」覆盖 → 合并卡）23s；
+  - `long-refactor-module`（重任务合并单卡全链路）80s；
+  - `long-second-task-isolation` 226s——第一回合合并卡 69s / 已解决卡 93s；第二回合合并卡 111s（**确认位未从上一任务继承**——任务边界清零语义在真实路径成立），两任务产物共存。
+- 真实模型 Mac（LAN 直连 magpie）：待 P3c 双机复验 + L5 基线 `--update-snapshots` 刷新。
 
 ## 修订注记（对既有 ADR）
 
