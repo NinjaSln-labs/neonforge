@@ -38,8 +38,10 @@ test('问题台账（多状态渲染）', async ({ page }) => {
   await page.getByRole('button', { name: '打开已有项目' }).click()
   await expect(page.locator('.nf-ledger__item')).toHaveCount(4)
   await expect(page.locator('.nf-session')).toContainText('已关闭 · 可重新开始')
-  await expect(page.locator('.nf-session')).toContainText('方案待确认')
-  await expect(page.locator('.nf-session')).toContainText('失败可恢复')
+  // 2026-12-05 修正：原断言期待「方案待确认」「失败可恢复」——那是 7 态目标态里的状态，
+  // 2026-12-01 全量审计 D-9（1c72ccd）已把 SessionPanel 状态收窄为「执行中/已关闭」
+  // （其余 5 态从未有任何写入方），断言未随之更新（L5 不在 CI 门禁，长期未发现）。
+  await expect(page.locator('.nf-session')).toContainText('执行中')
   await expect(page.locator('.nf-session')).toHaveScreenshot('ledger-list.png')
 })
 
