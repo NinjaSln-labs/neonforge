@@ -25,9 +25,9 @@ describe('buildSysHint（提示词外置——完整性）', () => {
     expect(h.content).toContain('start-server')
   })
 
-  it('长度 ≤2,500 字符（P1a 压缩目标——防提示词回涨）', () => {
+  it('长度 ≤2,800 字符（P1a 压缩 + P2b 快速路径契约——防提示词回涨）', () => {
     const h = buildSysHint('', '', '', '【确认位】目标未确认。')
-    expect(h.content.length).toBeLessThanOrEqual(2500)
+    expect(h.content.length).toBeLessThanOrEqual(2800)
   })
 
   it('文本降级通道已退场（不可达路径不教模型）', () => {
@@ -82,6 +82,13 @@ describe('ADR-010/A-024：sysPrompt 硬约束', () => {
   it('并行调用允许（③ 契约与实现一致——原「一次一个」已撤）', () => {
     expect(hint.content).toContain('可并行调用多个工具')
     expect(hint.content).not.toContain('工具一次调用一个')
+  })
+  it('ADR-023：任务大小判断 + 危险动作永远确认（提示层契约）', () => {
+    expect(hint.content).toContain('先判断任务大小')
+    expect(hint.content).toContain('intent:"quick"')
+    expect(hint.content).toContain(
+      '危险动作（删除类命令、项目根外的写入、外网请求、全局安装、发布/推送）',
+    )
   })
 })
 

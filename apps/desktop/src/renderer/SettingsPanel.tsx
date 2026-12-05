@@ -15,13 +15,18 @@ import type { TrustMode } from '../domain/trustMode'
 // 保留真实内容：内置插件（真实 IPC 注册表）+ 快捷键表（真实已实现）
 // 2026-08-04：L4 委托开关产品入口（原只在 demo TrustLadderPanel——产品运行时不可达）
 // 2026-08-16 ADR-015：localStorage 布尔开关升级为三档信任模式（main 持久化 + 旧值一次性迁移）
+// 2026-12-05 ADR-023：三档 = 确认粒度（底层值链不变——strict/standard/delegated 仅展示名调整）
 const TRUST_MODE_OPTIONS: Array<{ mode: TrustMode; label: string; hint: string }> = [
-  { mode: 'strict', label: '谨慎', hint: '每次写入/修改都授权；方案确认本身不放行文件' },
-  { mode: 'standard', label: '标准', hint: '方案确认后清单内新建文件自动放行；修改仍逐次授权' },
+  { mode: 'strict', label: '谨慎', hint: '每步确认——小任务也先给方案；写入/修改逐次授权' },
+  {
+    mode: 'standard',
+    label: '标准',
+    hint: '小任务直接执行（可一键撤销）；大任务先方案确认；执行命令与危险动作单独授权',
+  },
   {
     mode: 'delegated',
-    label: '低危委托',
-    hint: '清单内新建/修改都自动放行；执行命令与清单外文件仍单独授权',
+    label: '自动',
+    hint: '小任务直接执行；清单内修改也自动放行；执行命令与危险动作仍单独授权',
   },
 ]
 const KEY_SOURCE_LABEL: Record<ApiKeyStatusView['source'], string> = {

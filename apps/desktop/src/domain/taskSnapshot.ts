@@ -153,8 +153,7 @@ function parsePlanProposal(raw: unknown): PlanProposal | undefined {
   const assumptions = parseAssumptions(raw.assumptions)
   if (!assumptions || !isStringArray(raw.verificationPlan)) return undefined
   // ADR-023：goal/intent 可选（v2 快照无这两个字段——保持向后兼容）
-  if (raw.goal !== undefined && (typeof raw.goal !== 'string' || !raw.goal.trim()))
-    return undefined
+  if (raw.goal !== undefined && (typeof raw.goal !== 'string' || !raw.goal.trim())) return undefined
   if (raw.intent !== undefined && raw.intent !== 'quick' && raw.intent !== 'plan') return undefined
   return {
     summary: raw.summary,
@@ -318,11 +317,7 @@ export function fromTaskSnapshot(raw: unknown): ConversationState | null {
   const decisionContent = normalizeDecisionContent(raw.decisionContent)
   const lastRejectReason = parseRejectReason(raw.lastRejectReason)
   // ADR-023（v3）：confirmedGoalText 可选（v1/v2 无——兜底空串）；quickAuthorization 存在则必须合法
-  if (
-    raw.confirmedGoalText !== undefined &&
-    typeof raw.confirmedGoalText !== 'string'
-  )
-    return null
+  if (raw.confirmedGoalText !== undefined && typeof raw.confirmedGoalText !== 'string') return null
   const quickAuthorization = parseQuickAuthorization(raw.quickAuthorization)
   if (quickAuthorization === null) return null
   // 非 approval 决策点必须有可渲染内容；approval 卡由消息中的授权工具调用承载（可无 decisionContent）

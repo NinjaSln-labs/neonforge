@@ -26,7 +26,8 @@ export interface DangerousVerdict {
 }
 
 const DELETE_HEADS = /^(rm|rmdir|unlink|shred|truncate|dd)\s/
-const GLOBAL_INSTALL = /^(?:npm|pnpm|yarn|bun)(?:\s+(?:i|install|add|global))\s+(-g|--global|global)\s/
+const GLOBAL_INSTALL =
+  /^(?:npm|pnpm|yarn|bun)(?:\s+(?:i|install|add|global))\s+(-g|--global|global)\s/
 const PUBLISH = /^(?:npm\s+publish|cargo\s+publish|gh\s+release|docker\s+push|git\s+push)/
 
 /**

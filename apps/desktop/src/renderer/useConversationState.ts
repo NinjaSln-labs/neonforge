@@ -16,6 +16,9 @@ import {
   approvalDecided,
   applyToolResult,
   setPending,
+  autoConfirmPlan,
+  authorizeQuickTask,
+  clearQuickAuthorization,
   type ConversationState,
   type DecisionContent,
   type PendingKind,
@@ -169,6 +172,44 @@ export function useConversationState(opts?: UseConversationStateOpts) {
       }),
     // 规划幂等标记（clearTrust 任务边界——D2 同步 main 在组件层）
     setFilesApproved: (v: boolean) => transition((s) => ({ ...s, filesApproved: v })),
+    // ADR-023 快速路径：授权创建（应用层在真实用户消息发送时调用——模型工具路径不可达）。
+    // 显式发 task.quick_authorized（审计链起点）——它不属于 deriveStateEvents 的确认位 diff 派生。
+    // rootPath 可为空（从零开始首条消息时目录未建；确认时 canAutoConfirmPlan 仍 fail-closed 要求已知根）
+    authorizeQuick: async (a: {
+      instruction: string
+      policy: 'standard' | 'auto'
+      rootPath?: string
+    }) => {
+      const instruction = a.instruction.trim()
+      if (!instruction) return
+      transition((s) => authorizeQuickTask(s, { ...a, since: new Date().toISOString() }))
+      emit?.('task.quick_authorized', {
+        instruction,
+        policy: a.policy,
+        rootPath: a.rootPath ?? '',
+        since: new Date().toISOString(),
+      })
+    },
+    // ADR-023：作废授权（用户「先给我方案」/卡片确认/任务边界）
+    clearQuick: () => transition((s) => clearQuickAuthorization(s)),
+    // ADR-023：快速路径自动确认（调用方必须先跑 canAutoConfirmPlan；via='quick' 入事件载荷）。
+    // 与卡片 confirm('plan') 同语义副作用：main plan 镜像 + 清单同步（onPlanConfirmed 回调已做
+    // planned-files:sync-plan + acceptance derive）——顺序先镜像后执行工具（调用方 send 前等待）。
+    autoConfirmPlanQuick: async (proposal: PlanProposal, rootPath: string): Promise<void> => {
+      transition((s) => autoConfirmPlan(s, proposal, rootPath), {
+        action: 'confirm',
+        point: 'plan',
+        via: 'quick',
+      })
+      await syncPlanMirror(true)
+      opts?.onPlanConfirmed?.(proposal)
+    },
+    // ADR-023：快速任务自动收口（证据核验通过后直接确认解决——不弹完成卡）
+    autoResolveQuick: () =>
+      transition(
+        (s) => ({ ...s, resolutionConfirmed: true, pending: 'none', decisionContent: undefined }),
+        { action: 'confirm', point: 'resolution', via: 'quick' },
+      ),
     // D3（ADR-005）：启动恢复——main plannedFilesStore 权威状态 → 本地镜像（批准事实跨重启）；
     // 不走 transition（恢复是系统初始化非用户转换——不 emit 派生事件，防时间线污染）
     // ADR-013：与任务快照恢复并集——main 只承载批准事实；快照中已确认方案派生的清单不能被空 main 覆盖

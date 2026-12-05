@@ -156,7 +156,7 @@ export interface ConversationState {
  *  - instruction：用户原始指令（审计链起点）
  *  - policy：创建时的粒度档（standard/auto；cautious 不创建）
  *  - since：创建时间
- *  - rootPath：创建时项目根（无根不授权——fail-closed）
+ *  - rootPath：创建时项目根（可为空——从零开始首条消息发送时目录尚未创建；确认时 canAutoConfirmPlan 仍要求已知根）
  *  - autoConfirmed：一次性消耗标记（autoConfirmPlan 置真；后续快速任务需新授权） */
 export interface QuickAuthorization {
   instruction: string
@@ -319,20 +319,23 @@ export function noteUserTextReply(s: ConversationState): ConversationState {
 // 安全网：危险动作永远单独确认（dangerousAction.ts 单一判定）+ 执行条可见改动 + 一键撤销。
 // ============================================================================
 
-/** 用户发送动作授予的一次性执行授权（应用层唯一入口——模型工具路径不可达）。 */
+/** 用户发送动作授予的一次性执行授权（应用层唯一入口——模型工具路径不可达）。
+ *  2026-12-05 修正：创建时不强制要求 rootPath——从零开始的首条消息发送时项目目录尚未创建
+ *  （rootPath 在 onUserMessage 后才落定），若此处 fail-closed 则真实用户的第一条轻任务
+ *  永远不会直执行。根校验后移到 canAutoConfirmPlan（确认时必须已知根，否则 no-root 拒绝）。 */
 export function authorizeQuickTask(
   s: ConversationState,
-  a: { instruction: string; policy: 'standard' | 'auto'; since: string; rootPath: string },
+  a: { instruction: string; policy: 'standard' | 'auto'; since: string; rootPath?: string },
 ): ConversationState {
   const instruction = a.instruction.trim()
-  if (!instruction || !a.rootPath) return s // fail-closed：无指令/无根不授权
+  if (!instruction) return s // fail-closed：无指令不授权
   return {
     ...s,
     quickAuthorization: {
       instruction,
       policy: a.policy,
       since: a.since,
-      rootPath: a.rootPath,
+      rootPath: a.rootPath ?? '',
       autoConfirmed: false,
     },
   }

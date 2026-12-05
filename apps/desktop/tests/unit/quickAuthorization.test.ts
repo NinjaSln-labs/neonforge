@@ -42,7 +42,7 @@ describe('ADR-023 quickAuthorization（授权只能由用户发送动作创建�
     })
   })
 
-  it('空指令/无根 → 不创建（fail-closed）', () => {
+  it('空指令 → 不创建（fail-closed）；无根可创建但确认时 no-root 拒绝', () => {
     const a = authorizeQuickTask(initialState(), {
       instruction: '   ',
       policy: 'standard',
@@ -50,19 +50,25 @@ describe('ADR-023 quickAuthorization（授权只能由用户发送动作创建�
       rootPath: root,
     })
     expect(a.quickAuthorization).toBeUndefined()
+    // 从零开始首条消息时项目目录未建（rootPath=''）——授权可创建（命令不丢），
+    // fail-closed 下沉到 confirm 时刻：canAutoConfirmPlan 对未知根一律 no-root。
     const b = authorizeQuickTask(initialState(), {
       instruction: '做点事',
       policy: 'standard',
       since: 'x',
       rootPath: '',
     })
-    expect(b.quickAuthorization).toBeUndefined()
+    expect(b.quickAuthorization?.instruction).toBe('做点事')
+    expect(canAutoConfirmPlan(b, plan, { rootPath: null, policy: 'standard' })).toEqual({
+      ok: false,
+      reason: 'no-root',
+    })
   })
 
   it('canAutoConfirmPlan：无授权 → no-auth；cautious → cautious；已消耗 → used', () => {
-    expect(canAutoConfirmPlan(initialState(), plan, { rootPath: root, policy: 'standard' })).toEqual(
-      { ok: false, reason: 'no-auth' },
-    )
+    expect(
+      canAutoConfirmPlan(initialState(), plan, { rootPath: root, policy: 'standard' }),
+    ).toEqual({ ok: false, reason: 'no-auth' })
     const withAuth = authorizeQuickTask(initialState(), {
       instruction: 'x',
       policy: 'standard',
@@ -205,7 +211,10 @@ describe('ADR-023 quickAuthorization（授权只能由用户发送动作创建�
       proposal: { statement: '目标', assumptions: [] },
       since: 'x',
     })
-    const confirmed = userConfirmed({ ...pendingGoal, quickAuthorization: s.quickAuthorization }, 'goal')
+    const confirmed = userConfirmed(
+      { ...pendingGoal, quickAuthorization: s.quickAuthorization },
+      'goal',
+    )
     expect(confirmed.quickAuthorization).toBeUndefined()
   })
 })

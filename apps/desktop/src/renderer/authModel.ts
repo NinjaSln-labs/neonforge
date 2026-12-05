@@ -63,6 +63,9 @@ export interface AutoApproveInput {
   trusted: boolean
   /** 项目根（可选）：提供时根外路径永不自动放行（ADR-015 / V2 信任模式：清单外/根外始终弹卡） */
   rootPath?: string | null
+  /** ADR-023 快速路径：当前任务的快速授权已自动确认——清单内 write/edit 免逐次授权
+   *  （用户发送动作已授予一次性执行权；危险动作由 main 的 dangerousAction 判定先拦） */
+  quickActive?: boolean
 }
 
 /** 计划清单包含判定（调用方必须传入与目标路径同一基准的绝对路径；只做精确规范化比较——
@@ -94,6 +97,12 @@ export function shouldAutoApproveTool(input: AutoApproveInput): boolean {
   // 任务信任只绑定文件路径（允许并记住/单次批准）——bash/MCP 不得借 args.path 搭车绕过授权。
   // ADR-015：用户显式绑定文件的授权优先于自动判定（三种模式都放行）。
   if (input.trusted && isFileTool(input.name)) return true
+  // ADR-023 快速路径：quick 授权 = 用户发送动作授予的一次性执行权——清单内 write/edit
+  // 在 standard/delegated 档都免逐次授权（strict 档不创建授权，此分支实际不可达；保留判定防御）。
+  if (input.quickActive && input.mode !== 'strict') {
+    const inQuickPlan = input.planConfirmed && isInPlan(input.path, input.plannedFiles)
+    if (isFileTool(input.name) && inQuickPlan) return true
+  }
   if (input.mode === 'strict') return false
   const inPlan = input.planConfirmed && isInPlan(input.path, input.plannedFiles)
   if (input.mode === 'standard') return input.name === 'write' && inPlan
@@ -110,6 +119,8 @@ export function shouldAutoApproveTool(input: AutoApproveInput): boolean {
 export function autoApprovalSource(input: AutoApproveInput): 'auto' | 'delegate' | 'quick' | null {
   if (!shouldAutoApproveTool(input)) return null
   if (input.trusted) return 'auto'
+  // ADR-023：quick 授权的文件批准来源记 quick（审计可回溯——非任务信任、非委托）
+  if (input.quickActive && isFileTool(input.name) && input.planConfirmed) return 'quick'
   if (input.mode === 'delegated' && isFileTool(input.name)) return 'delegate'
   return 'auto'
 }

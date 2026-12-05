@@ -87,6 +87,15 @@ export interface ChatEngineDeps {
   recentFilesExternal?: string[]
   confirm: Confirm
   reject: Reject
+  /** ADR-023 快速路径：授权创建/作废（应用层在真实用户消息发送时调用；rootPath 可为空） */
+  authorizeQuick: (a: {
+    instruction: string
+    policy: 'standard' | 'auto'
+    rootPath?: string
+  }) => void
+  clearQuick: () => void
+  /** ADR-023：当前信任档（判定用户消息是否授予快速授权——strict 不创建） */
+  trustMode?: 'strict' | 'standard' | 'delegated'
   rootPath?: string | null
   /** externalRequest / verifyThenResolve / applyChunk 共享的发送入口引用 */
   sendRef: RefObject<SendFn>
@@ -157,6 +166,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     recentFilesExternal,
     confirm,
     reject,
+    authorizeQuick,
+    clearQuick,
+    trustMode,
     rootPath,
     sendRef,
     sessionId,
@@ -756,6 +768,17 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       confirmHint +=
         '目标与方案均已确认——可以执行工具；写完请用只读命令自检后调用 report_completion。'
     }
+    // ADR-023：本回合执行模式注入（轻/重判定标准在 sysPrompt；这里给当前档位与授权事实）
+    if (st.quickAuthorization && !st.quickAuthorization.autoConfirmed) {
+      confirmHint +=
+        ' 本回合有用户的一次性执行授权——判断为轻任务时用 propose_plan(intent:"quick", goal, files) 声明，符合边界会自动执行、不弹卡；重任务仍用 propose_plan（不带 intent）走确认卡。'
+    } else if (st.quickAuthorization?.autoConfirmed && !st.resolutionConfirmed) {
+      confirmHint +=
+        ' 本任务是用户授权的轻任务（已自动执行）——完成后照常调 report_completion；系统核验通过会自动收口，不弹完成卡。'
+    }
+    if (trustMode === 'strict') {
+      confirmHint += ' 当前为谨慎模式：即使轻任务也走「目标 → 方案」两卡确认，不直接执行。'
+    }
     // 2026-08-15 Q6：系统提示词外置（sysPrompt.ts——原 4812 字符模板内嵌组件）
     const sysHint = buildSysHint(envHint, planHint, langRule, confirmHint)
     try {
@@ -1114,6 +1137,26 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
       // 目标决策点 → 走隐式拒绝 → 用户亲手点的「确认」把刚到的方案卡拒掉，
       // 且 pending 落回 none，历史授权卡重新可点（正是 P1-21 要防的绕过路径）。
       if (!opts?.clarification && !opts?.fromCard) {
+        // ADR-023 快速路径：真实用户消息 = 一次性执行授权的来源（模型不可创建）。
+        // 只在无待决策点时创建（pending 期的文本是在回答决策点，不是新指令）；
+        // silent/系统 nudge 永远不创建（防止系统消息自我授权）。
+        if (!silent && stateRef.current.pending === 'none') {
+          const wantsPlan = /先给我方案|给我方案|先看方案|先出方案|先规划|plan first/i.test(text)
+          const wantsDirect =
+            /直接改|直接做|直接上手|按这个做|直接执行|别问了我直接要|直接给我改/i.test(text)
+          if (wantsPlan) {
+            // 用户显式要求先看方案 → 本回合不创建快速授权（轻任务也会走确认卡）
+            clearQuick()
+            tlog('quick.authorization_skipped', { reason: 'user-wants-plan' }, 'system')
+          } else if (wantsDirect || trustMode !== 'strict') {
+            const policy: 'standard' | 'auto' = wantsDirect
+              ? 'auto'
+              : trustMode === 'delegated'
+                ? 'auto'
+                : 'standard'
+            authorizeQuick({ instruction: text, policy, rootPath: rootPath ?? undefined })
+          }
+        }
         // S7（A0 审校 P1-5 + C2 完善——e2e-0to1 场景 B 暴露）：pending 期用户文本分流——
         // 确认语义（isConfirmIntent——「行/按这个方案」）→ 自动确认当前决策点（等价点按钮——确认卡时代
         // 遗漏文本确认——真实用户打字确认）；新意图文本 → 隐式拒绝（C2——reason.direction + text——
