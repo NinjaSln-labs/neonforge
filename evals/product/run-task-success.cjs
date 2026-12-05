@@ -278,7 +278,10 @@ async function main() {
     if (!process.env.MAGPIE_GATEWAY_KEY) throw new Error('MAGPIE_GATEWAY_KEY missing for real mode')
     const base = process.env.NF_TASK_SUCCESS_BASE_URL || 'http://127.0.0.1:3425/v1'
     try {
+      // 2026-12-05：健康检查必须带 key——LAN 端点（192.168.x.x:3425）对无 key 的 /models 返 401
+      // （loopback 才允许 Bearer magpie / 无鉴权）。原实现裸 fetch 在 Mac 局域网直连误报「不可达」。
       const res = await fetch(base.replace(/\/+$/, '') + '/models', {
+        headers: { Authorization: `Bearer ${process.env.MAGPIE_GATEWAY_KEY}` },
         signal: AbortSignal.timeout(5000),
       })
       if (!res.ok) throw new Error(`http-${res.status}`)
