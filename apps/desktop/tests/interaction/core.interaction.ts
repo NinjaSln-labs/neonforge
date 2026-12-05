@@ -342,10 +342,21 @@ test('工具卡：同批多个 write 待授权 → 合并授权按钮（ticket 1
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
   await page.waitForTimeout(300)
   await page.evaluate(() => {
-    // V1.5 S3：目标提议走 propose_goal 协议工具（文本标记已降级——不产卡）
+    // P3b（ADR-024）：合并卡 propose_plan（goal 折入——文件清单 a.txt/b.txt）
     window.__emit({
       type: 'tool-call',
-      toolCall: { name: 'propose_goal', args: { statement: '批量整理文件' } },
+      toolCall: {
+        name: 'propose_plan',
+        args: {
+          goal: '批量整理文件',
+          summary: '批量整理 a.txt / b.txt',
+          files: [
+            { path: 'a.txt', reason: '整理 a' },
+            { path: 'b.txt', reason: '整理 b' },
+          ],
+          verification_plan: [],
+        },
+      },
     })
     window.__emit({
       type: 'tool-call',
@@ -357,34 +368,8 @@ test('工具卡：同批多个 write 待授权 → 合并授权按钮（ticket 1
     })
     window.__emit({ type: 'done' })
   })
-  // 2026-08-07 会话级单一 PENDING（重构）：确认卡待决策 → 执行类工具动作无效（write 被拦——未执行）——
-  // 先点「确认目标」+「确认执行」→ 再 emit write（模型根据决策重新做）
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible()
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 2026-08-14 S2b：确认目标 send 后模型回复（真实场景——流结束释放 working）→ 执行确认卡在模型消息上弹出
-  // 等 send 的流式消息创建（send 是 async——click 完成时消息可能未 push，emit 会被丢弃）
-  await expect(
-    page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-  ).toBeVisible({ timeout: 5000 })
-  await page.evaluate(() => {
-    // 2026-11-24 审计：空方案清单不再放行 write/edit——先提结构化方案（清单含 a.txt/b.txt），
-    // 用户确认执行后 write/edit 仍需授权（strict 模式——合并授权测试意图不变）
-    window.__emit({
-      type: 'tool-call',
-      toolCall: {
-        name: 'propose_plan',
-        args: {
-          summary: '批量整理 a.txt / b.txt',
-          files: [
-            { path: 'a.txt', reason: '整理 a' },
-            { path: 'b.txt', reason: '整理 b' },
-          ],
-          verification_plan: [],
-        },
-      },
-    })
-    window.__emit({ type: 'done' })
-  })
+  // 2026-08-07 会话级单一 PENDING（重构）：确认卡待决策 → 执行类工具动作无效（write 被拦——未执行）
+  // P3b（ADR-024）：合并卡即置 pending=plan——点「确认执行」→ 再 emit write（模型根据决策重新做）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible()
   await page.getByRole('button', { name: '确认执行' }).click()
   await page.waitForTimeout(300)
@@ -405,11 +390,11 @@ test('工具卡：同批多个 write 待授权 → 合并授权按钮（ticket 1
   await expect(page.locator('.nf-toolcall__note').first()).toContainText('备份')
   // 疲劳防护：同批 ≥2 低危待授权 → 合并授权按钮出现
   await expect(page.locator('.nf-toolcall__approveall')).toBeVisible()
-  // 点击合并授权 → 授权卡消失（2 个执行完成 + 第一次 pending 拦截的 2 个「未执行」+ propose_goal/propose_plan
-  // 协议工具卡 = 共 6 done——V1.5 S3 工具化：协议工具渲染为 done 卡；领域语义：确认前动作无效残留显示）
+  // 点击合并授权 → 授权卡消失（2 个执行完成 + 第一次 pending 拦截的 2 个「未执行」+ propose_plan
+  // 协议工具卡 = 共 5 done——P3b：propose_goal 退场，只剩 proposal.plan 一张 done 卡）
   await page.locator('.nf-toolcall__approveall').click()
   await page.waitForTimeout(600)
-  await expect(page.locator('.nf-toolcall--done')).toHaveCount(6)
+  await expect(page.locator('.nf-toolcall--done')).toHaveCount(5)
   await expect(page.locator('.nf-toolcall__approveall')).toHaveCount(0)
 })
 
@@ -489,8 +474,13 @@ test('0-1 从零开始：目标确认卡确认 → 目标确认 + 执行确认�
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
-                  name: 'propose_goal',
-                  args: { statement: '做一个网页射击游戏，打开就能玩，发给朋友，先做能玩的版本' },
+                  // P3b（ADR-024）：合并单卡——propose_plan 带 goal（一次确认=目标+方案）
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个网页射击游戏，打开就能玩，发给朋友，先做能玩的版本',
+                    summary: '单文件落地',
+                    files: [{ path: 'game.html', reason: '游戏入口' }],
+                  },
                 },
               }),
             10,
@@ -518,10 +508,10 @@ test('0-1 从零开始：目标确认卡确认 → 目标确认 + 执行确认�
   await page.waitForTimeout(300)
   // GoalCard 已删除：dock 无快速确认卡
   await expect(page.locator('.nf-reqcard')).toHaveCount(0)
-  // 模型输出【目标确认：】标记 → 目标确认（dock 顶部全清——无执行确认卡，确认走对话）
-  await expect(page.locator('.nf-exec-card')).toHaveCount(0)
-  // 目标确认卡出现 → 点「确认目标」（结构化确认——行业共识，替代确认词）
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并方案卡出现（goal 折入方案卡）→ 点「确认执行」
+  await expect(page.locator('.nf-exec-card')).toHaveCount(0) // dock 顶部无旧式执行卡
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('button', { name: '确认执行' }).click()
   // 无阶段：对话区不再出现「已进入【X】阶段」提示（阶段推进反馈删除）
   await expect(
     page.locator('.nf-chat__list .nf-msg--assistant').filter({ hasText: '已进入【设计】阶段' }),
@@ -564,8 +554,13 @@ test('0-1 从零开始：模型需求确认 → 回写台账标题 + updateProje
             streamCb?.({
               type: 'tool-call',
               toolCall: {
-                name: 'propose_goal',
-                args: { statement: '3D射击小游戏' },
+                // P3b：合并卡（goal 即目标文本——确认后回写台账标题）
+                name: 'propose_plan',
+                args: {
+                  goal: '3D射击小游戏',
+                  summary: '单文件落地',
+                  files: [{ path: 'game.html', reason: '游戏入口' }],
+                },
               },
             })
             streamCb?.({ type: 'done' })
@@ -594,8 +589,9 @@ test('0-1 从零开始：模型需求确认 → 回写台账标题 + updateProje
   // 等流式 done → 目标确认卡出现
   await expect(page.locator('.nf-chat__list .nf-msg--assistant')).toHaveCount(1)
   await page.waitForTimeout(400)
-  // 2026-08-07 显式确认（行业共识——替代自报确认）：点「确认目标」→ 用户确认才回写台账
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并卡确认（点「确认执行」）→ 用户确认才回写台账
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('button', { name: '确认执行' }).click()
   // 台账标题被校正为确认后的需求
   await expect(page.locator('.nf-ledger__item').first()).toContainText('3D射击小游戏')
   // updateProjectTitle 被调用（项目 README 回写——目录名不变）
@@ -670,9 +666,17 @@ test('执行确认门控：目标+执行确认后无产出 → 强制工具产�
                 toolCall: { name: 'write', args: { path: '/test/game.js', content: 'x' } },
               })
             } else {
+              // P3b（ADR-024）：合并卡——propose_plan 带 goal + 文件清单（一次确认=目标+方案）
               streamCb?.({
-                type: 'content',
-                text: '【目标确认：做一个网页射击游戏，打开就能玩，发给朋友，先做能玩的版本】',
+                type: 'tool-call',
+                toolCall: {
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个网页射击游戏，打开就能玩，发给朋友，先做能玩的版本',
+                    summary: '单文件落地',
+                    files: [{ path: '/test/game.js', reason: '游戏入口' }],
+                  },
+                },
               })
             }
             streamCb?.({ type: 'done' })
@@ -708,9 +712,10 @@ test('执行确认门控：目标+执行确认后无产出 → 强制工具产�
   await page.locator('.nf-start__input').fill('做个射击游戏')
   await page.locator('.nf-start__input').press('Enter')
   await page.waitForTimeout(300)
-  // 模型输出【目标确认：】标记 → 目标确认（dock 顶部全清——无执行确认卡）
+  // P3b（ADR-024）：合并方案卡出现（pending=plan——无 dock 旧式卡）
   await expect(page.locator('.nf-exec-card')).toHaveCount(0)
-  // 用户打字确认词「可以」→ 确认执行（executionConfirmed）→ forceTool 强制模型执行 → write 产出
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  // 用户打字确认词「可以」→ 自动确认方案（文本确认通道）→ forceTool 强制模型执行 → write 产出
   await page.locator('.nf-chat__input textarea').fill('可以')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
   await expect(page.locator('.nf-toolcall--done')).toHaveCount(1, { timeout: 15000 })
@@ -760,11 +765,19 @@ test('根因 3：点「确认执行」按钮 → 同事件 send 读到已确认�
           const delay = chatCount >= 2 ? 500 : 50
           setTimeout(() => {
             if (chatCount === 1) {
+              // P3b（ADR-024）：合并卡——首轮即 propose_plan（goal 折入——一次确认=目标+方案）
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
-                  name: 'propose_goal',
-                  args: { statement: '做一个能打开的网页射击游戏' },
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个能打开的网页射击游戏',
+                    summary: '先做能玩的第一版',
+                    files: [
+                      { path: 'game.js', reason: '主逻辑' },
+                      { path: 'index.html', reason: '页面' },
+                    ],
+                  },
                 },
               })
             } else if (chatCount === 2) {
@@ -845,12 +858,9 @@ test('根因 3：点「确认执行」按钮 → 同事件 send 读到已确认�
   // 启动页输入需求（0-1 流程）
   await page.locator('.nf-start__input').fill('做个射击游戏')
   await page.locator('.nf-start__input').press('Enter')
-  // 模型【目标确认：】→ 目标确认卡 → 点「确认目标」（同事件触发 send「确认，目标清楚了」）
+  // P3b（ADR-024）：首轮合并方案卡 → 点「确认执行」（同事件触发 send「确认，按方案执行」）
   // 注意时序（坑 63 教训）：模型 done 后 maybeContinue 有 500ms working 窗口——按钮点击的 send 会被排队延迟
   // 发送（不丢失）→ 每步必须等上一步用户消息实际落地（flush 完成）再继续，防排队覆盖丢消息
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 模型【执行方案】（propose_plan 工具）→ 执行确认卡 → 点「确认执行」（同事件触发 send「确认，按方案执行」）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   await expect(page.locator('.nf-chat__list')).toContainText('确认，按方案执行', { timeout: 10000 })
@@ -904,11 +914,16 @@ test('0-1 对话确认需求：目标结构化提议 + 用户发「确认」→ 
           chatCount++
           setTimeout(() => {
             if (chatCount === 1)
+              // P3b：合并卡（goal 折入方案卡）
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
-                  name: 'propose_goal',
-                  args: { statement: '做一个网页版 3D 射击游戏' },
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个网页版 3D 射击游戏',
+                    summary: '第一版单文件',
+                    files: [{ path: 'game.js', reason: '游戏入口' }],
+                  },
                 },
               })
             else streamCb?.({ type: 'content', text: '设计阶段：确认技术方案。' })
@@ -937,12 +952,12 @@ test('0-1 对话确认需求：目标结构化提议 + 用户发「确认」→ 
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
   await expect(page.locator('.nf-chat__list .nf-msg--assistant')).toHaveCount(1)
   await page.waitForTimeout(1000) // 等 working 释放（mock 需求链 ≈530ms——不足则「确认」被 working 守卫拦截）
-  // 结构化目标卡出现 → 用户打字「确认」（文本确认通道）→ 决策点自动确认、卡消失
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
+  // P3b（ADR-024）：合并卡出现 → 用户打字「确认」（文本确认通道）→ 决策点自动确认、卡消失
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.locator('.nf-chat__input textarea').fill('确认')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0, { timeout: 10000 })
-  // 目标已确认（dock 顶部全清——无执行确认卡，确认走对话）
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
+  // dock 顶部无旧式执行卡（确认走对话）
   await expect(page.locator('.nf-exec-card')).toHaveCount(0)
 })
 
@@ -1206,10 +1221,18 @@ test('0-1 授权 v4 完整路径：允许并记住 → 同文件自动 → 新�
             // 2026-08-14 S2b：chat#2 带「等确认」语义（A0：执行确认=确认「怎么做」——方案已给才有确认对象；
             // 原「收到，继续。」无方案 → 状态机正确不弹卡 → 测试死等）
             if (chatCount === 1) {
-              // V1.5-S4：目标提议走 propose_goal 工具（文本兜底卡已退场——结构化通道主路径）
+              // P3b（ADR-024）：合并卡——首轮 propose_plan（goal + 文件清单，一次确认=目标+方案）
               streamCb?.({
                 type: 'tool-call',
-                toolCall: { name: 'propose_goal', args: { statement: '做一个网页游戏' } },
+                toolCall: {
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个网页游戏',
+                    summary: '写 index.html 游戏页面',
+                    files: [{ path: 'index.html', reason: '游戏页面' }],
+                    verification_plan: [],
+                  },
+                },
               })
             } else if (chatCount === 2) {
               // 2026-11-24 审计：空方案清单不再放行 write/edit——chat#2 提结构化方案（清单含 index.html），
@@ -1283,12 +1306,10 @@ test('0-1 授权 v4 完整路径：允许并记住 → 同文件自动 → 新�
   await gotoStart(page)
   await expect(page.locator('.nf-start')).toBeVisible()
   await page.getByRole('button', { name: '从零开始' }).click()
-  // 对话发需求 → 结构化目标卡 → 点「确认目标」→ 执行确认卡出现
+  // 对话发需求 → P3b 合并卡 → 点「确认执行」→ forceTool 触发执行 → 第一个 write → 授权卡（含「允许并记住」）
   await page.locator('.nf-chat__input textarea').fill('做个网页游戏')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  await page.waitForTimeout(600)
-  // 目标确认卡点「确认目标」→ 执行确认卡点「确认执行」→ forceTool 自动触发模型执行 → 第一个 write → 授权卡出现（含「允许并记住」）
-  await page.getByRole('button', { name: '确认目标' }).click()
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   await expect(page.locator('.nf-toolcall--need-approval')).toHaveCount(1, { timeout: 8000 })
   await expect(page.getByRole('button', { name: '允许并记住' })).toBeVisible()
@@ -1432,15 +1453,16 @@ test('目标经结构化提议：用户打字「确认」→ 确认目标 + 目�
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            // V1.5-S4：目标提议走结构化 propose_goal（文本兜底卡与标记均不再产卡）
+            // P3b（ADR-024）：合并卡——goal 折入 propose_plan（确认时 handlePlanConfirmed 回写标题）
             if (chatCount === 1)
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
-                  name: 'propose_goal',
+                  name: 'propose_plan',
                   args: {
-                    statement:
-                      '做一款在网页浏览器里玩的、面向大众的轻松休闲 3D 射击游戏，能开枪打中目标、有得分',
+                    goal: '做一款在网页浏览器里玩的、面向大众的轻松休闲 3D 射击游戏，能开枪打中目标、有得分',
+                    summary: '第一版单文件',
+                    files: [{ path: 'game.js', reason: '游戏入口' }],
                   },
                 },
               })
@@ -1471,9 +1493,10 @@ test('目标经结构化提议：用户打字「确认」→ 确认目标 + 目�
   await expect(page.locator('.nf-chat__list .nf-msg--assistant')).toHaveCount(1)
   // 等回复完成（结构化目标提议已到达——卡挂在该消息下）
   await expect(page.locator('.nf-statusbar')).toContainText('就绪', { timeout: 8000 })
-  // 结构化提议 → 目标卡 → 点「确认目标」（同事件 send「确认，目标清楚了」→ 回写标题）
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 目标确认（dock 顶部全清——无执行确认卡）+ 目标回写（updateProjectTitle 被调——confirm('goal') 触发回写）
+  // P3b：合并卡 → 点「确认执行」（handlePlanConfirmed 回写标题）
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('button', { name: '确认执行' }).click()
+  // dock 顶部全清 + 目标回写（updateProjectTitle 被调——confirm('plan') 的 goal 触发回写）
   await expect(page.locator('.nf-exec-card')).toHaveCount(0)
   await page.waitForTimeout(200)
   const titleCalls = await page.evaluate(
@@ -1483,7 +1506,9 @@ test('目标经结构化提议：用户打字「确认」→ 确认目标 + 目�
 })
 
 // 2026-08-06 需求分流 A/B（3670734）：B 类文件操作——需求确认【任务类型：B】→ edit 直接执行（豁免 plan gate——改现有文件操作明确）
-test('需求分流 B 类：改文件内容 → edit 直接执行（不弹 plan 授权卡）', async ({ page }) => {
+test('需求分流 B 类（P3b 迁移）：合并卡确认后 edit 执行（清单内免逐次授权卡）', async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     let streamCb:
       | ((c: {
@@ -1515,9 +1540,17 @@ test('需求分流 B 类：改文件内容 → edit 直接执行（不弹 plan �
           chatCount++
           setTimeout(() => {
             if (chatCount === 1) {
+              // P3b（ADR-024）：合并卡（goal + files 含该文件）
               streamCb?.({
-                type: 'content',
-                text: '好，你要把待办事项.txt 里的「买牛奶」改成「买面包」。【目标确认：把待办事项里的买牛奶改成买面包】【任务类型：B 文件操作】',
+                type: 'tool-call',
+                toolCall: {
+                  name: 'propose_plan',
+                  args: {
+                    goal: '把待办事项里的买牛奶改成买面包',
+                    summary: '改一行内容',
+                    files: [{ path: '待办事项.txt', reason: '待办清单' }],
+                  },
+                },
               })
             } else if (chatCount === 2) {
               streamCb?.({
@@ -1560,12 +1593,9 @@ test('需求分流 B 类：改文件内容 → edit 直接执行（不弹 plan �
   // 2026-08-07 无阶段重构 S4：模型选择按钮删除
   await page.locator('.nf-chat__input textarea').fill('把待办事项.txt 里的买牛奶改成买面包')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  await page.waitForTimeout(600)
-  // 模型输出【目标确认：】标记 → 目标确认（dock 顶部全清——无执行确认卡）
-  await expect(page.locator('.nf-exec-card')).toHaveCount(0)
-  // 用户打字确认词「可以」→ 确认执行 → B 类 edit 直接执行（done——无 need-approval/plan-approval——豁免生效）
-  await page.locator('.nf-chat__input textarea').fill('可以')
-  await page.locator('.nf-chat__input textarea').press('Meta+Enter')
+  // P3b 合并卡 → 点确认执行（确认后 edit 在清单内 → 标准模式自动放行）
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('button', { name: '确认执行' }).click()
   await expect(page.locator('.nf-toolcall--done')).toHaveCount(1, { timeout: 15000 })
   await expect(page.locator('.nf-toolcall--need-approval')).toHaveCount(0)
   await expect(page.locator('.nf-toolcall--plan-approval')).toHaveCount(0)
@@ -1606,7 +1636,20 @@ test('失败重试检测：bash 连续 3 次失败重试同一命令 → 自动�
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            if (chatCount <= 3) {
+            if (chatCount === 1) {
+              // P3b（ADR-024）：合并卡（方案确认后 bash 才进入执行路径）
+              streamCb?.({
+                type: 'tool-call',
+                toolCall: {
+                  name: 'propose_plan',
+                  args: {
+                    goal: '帮我初始化项目装依赖',
+                    summary: '初始化并安装依赖',
+                    files: [{ path: 'package.json', reason: '依赖清单' }],
+                  },
+                },
+              })
+            } else if (chatCount <= 4) {
               // 同一失败命令连续 3 轮（真实失败场景：错误为空——命令吞了 stderr——模型看不到原因 → 原样重试）
               streamCb?.({
                 type: 'tool-call',
@@ -1649,6 +1692,9 @@ test('失败重试检测：bash 连续 3 次失败重试同一命令 → 自动�
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.locator('.nf-chat__input textarea').fill('帮我初始化项目装依赖')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
+  // P3b：合并卡 → 确认执行（此后 bash 走执行路径）
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('button', { name: '确认执行' }).click()
   // 3 次失败重试后自动暂停：提示消息出现（第 4 次 API 调用不发生）
   await expect(
     page.locator('.nf-chat__list .nf-msg--assistant').filter({ hasText: '已自动暂停' }),
@@ -1656,7 +1702,7 @@ test('失败重试检测：bash 连续 3 次失败重试同一命令 → 自动�
   await page.waitForTimeout(1500)
   expect(
     await page.evaluate(() => (window as unknown as { __chatCount: number }).__chatCount),
-  ).toBe(3)
+  ).toBe(4) // P3b：1 合并卡轮 + 3 次失败重试轮
 })
 
 // 2026-08-14 修复（冒烟实测：模型连续 2 次 approve-files → 同工具多卡并存 → 点第一张卡 patchToolCall 按 name 从后往前
@@ -1694,24 +1740,14 @@ test('approve-files 多卡并存：连续 2 次批量授权 → 各自批准都�
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            // 2026-08-14 更新：目标确认后才走批量授权（授权卡与目标确认卡互斥——目标未确认时
-            // approve-files 卡不渲染——渲染保险 goalConfirmed 门）
+            // P3b（ADR-024）：合并卡——方案确认后才走批量授权（渲染保险改为 planConfirmed 门）
             if (chatCount === 1) {
-              // V1.5 S3：目标提议走 propose_goal 工具（文本标记已降级——不产卡）
-              streamCb?.({
-                type: 'tool-call',
-                toolCall: {
-                  name: 'propose_goal',
-                  args: { statement: '做一个网页游戏' },
-                },
-              })
-            } else if (chatCount === 2) {
-              // V1.5 S3：方案提议走 propose_plan 工具
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
                   name: 'propose_plan',
                   args: {
+                    goal: '做一个网页游戏',
                     summary: '做一个网页游戏',
                     files: [
                       { path: '/test/a.js', reason: 'x' },
@@ -1720,7 +1756,7 @@ test('approve-files 多卡并存：连续 2 次批量授权 → 各自批准都�
                   },
                 },
               })
-            } else if (chatCount === 3) {
+            } else if (chatCount === 2) {
               // 方案确认后：第一批 approve-files（清单 A）
               streamCb?.({
                 type: 'tool-call',
@@ -1729,7 +1765,7 @@ test('approve-files 多卡并存：连续 2 次批量授权 → 各自批准都�
                   args: { summary: '第一批', files: [{ path: '/test/a.js', reason: 'x' }] },
                 },
               })
-            } else if (chatCount === 4) {
+            } else if (chatCount === 3) {
               // 模型补充第二批（清单 B——args 不同）
               streamCb?.({
                 type: 'tool-call',
@@ -1773,10 +1809,7 @@ test('approve-files 多卡并存：连续 2 次批量授权 → 各自批准都�
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.locator('.nf-chat__input textarea').fill('帮我做一个网页游戏')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  // 目标确认卡 → 点确认目标（send → chat#2 方案提议）
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 执行确认卡 → 点确认执行（send → chat#3 第一批授权——硬序：approve-files 在确认执行后）
+  // P3b 合并卡 → 点确认执行（send → chat#2 第一批授权——硬序：approve-files 在确认执行后）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   // 卡1（第一批）出现——此时不批准（真实场景：模型第一次请求后没等批准，用户动作触发新轮次）
@@ -1802,13 +1835,13 @@ test('approve-files 多卡并存：连续 2 次批量授权 → 各自批准都�
   await expect(page.getByRole('button', { name: '批准这批文件' })).toHaveCount(0, {
     timeout: 10000,
   })
-  // V1.5 S3 工具化：proposeGoal/proposePlan 亦为 done 卡——批准链完成时总 done = 4（goal/plan/卡1/卡2）
-  await expect(page.locator('.nf-toolcall--done')).toHaveCount(4)
+  // P3b：proposePlan 亦为 done 卡——批准链完成时总 done = 3（plan/卡1/卡2——goal 轮随目标卡退场）
+  await expect(page.locator('.nf-toolcall--done')).toHaveCount(3)
 })
 
 // 2026-08-14 用户实测卡死修复（timeline 0219a516）：模型连发消息时确认卡漂移消失——
 // write 被拦（exec-confirm 卡弹出）→ 模型继续输出 approve-files/说明消息 → 卡必须保持可见且唯一
-test('执行确认卡不漂移：write 被拦后模型连发消息 → 卡固定可见且唯一', async ({ page }) => {
+test('授权卡不漂移：write 被拦后模型连发消息 → 卡固定可见且唯一（P3b 迁移）', async ({ page }) => {
   await page.addInitScript(() => {
     let streamCb:
       | ((c: {
@@ -1834,16 +1867,29 @@ test('执行确认卡不漂移：write 被拦后模型连发消息 → 卡固定
         initProject: async () => ({ ok: true, path: '/test', title: 't' }),
         updateProjectTitle: async () => ({ ok: true }),
       },
+      // P3b 迁移：strict 信任——清单内 write 仍需授权（标准模式会自动放行，无卡可锁「不漂移」语义）
+      trust: {
+        get: async () => 'strict',
+        set: async (mode: string) => ({ ok: true, mode }),
+      },
       gateway: {
         validate: async () => ({ ok: true }),
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            // chat#1：模型第一轮回复（目标确认标记 → 目标卡）；chat#2（确认目标后的 send）：连发——write（被拦）→ 说明「点确认卡」
+            // P3b（ADR-024）：chat#1 合并卡（propose_plan 带 goal+files）；chat#2（确认后的 send）：
+            // 连发——write（被拦）→ 说明「点确认卡」
             if (chatCount === 1) {
               streamCb?.({
                 type: 'tool-call',
-                toolCall: { name: 'propose_goal', args: { statement: '做一个网页游戏' } },
+                toolCall: {
+                  name: 'propose_plan',
+                  args: {
+                    goal: '做一个网页游戏',
+                    summary: '单文件落地',
+                    files: [{ path: '/test/game.js', reason: '游戏入口' }],
+                  },
+                },
               })
             } else if (chatCount === 2) {
               streamCb?.({
@@ -1872,11 +1918,18 @@ test('执行确认卡不漂移：write 被拦后模型连发消息 → 卡固定
       },
       tools: {
         list: async () => [],
-        execute: async () => ({
-          ok: false,
-          needApproval: true,
-          error: '「write」需要授权（L3）——approved=true 后执行',
-        }),
+        execute: async (
+          _name: string,
+          _args: Record<string, unknown>,
+          opts?: { approved?: boolean },
+        ) =>
+          opts?.approved
+            ? { ok: true, data: { file: '/test/game.js', snapshot: true } }
+            : {
+                ok: false,
+                needApproval: true,
+                error: '「write」需要授权（L3）——approved=true 后执行',
+              },
         revert: async () => ({ ok: true }),
       },
       context: { resolve: async () => ({ fragments: [] }) },
@@ -1891,19 +1944,20 @@ test('执行确认卡不漂移：write 被拦后模型连发消息 → 卡固定
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.locator('.nf-chat__input textarea').fill('帮我做一个网页游戏')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  // 目标确认卡出现 → 点「确认目标」（send「确认，目标清楚了」→ 模型 chat#2 连发 write+说明）
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 修复前：write 消息上的执行确认卡被后续说明消息「漂移」消失 → 用户找不到卡死锁；
-  // 修复后：卡固定挂在 write 信号消息上——可见且唯一（strict 单卡）
+  // P3b 合并卡 → 点「确认执行」（send → 模型 chat#2 连发 write+说明）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(1)
-  // 卡有效：点「确认执行」→ write 重新执行（approved=true 放行 → done）
   await page.getByRole('button', { name: '确认执行' }).click()
-  // V1.5 S3 工具化：proposeGoal 亦为 done 卡——write 放行卡精确断言
+  // 修复前：write 消息上的执行确认卡被后续说明消息「漂移」消失 → 用户找不到卡死锁；
+  // 修复后：卡固定挂在 write 信号消息上——可见且唯一（strict 单卡）
+  // P3b（ADR-024）：合并卡确认后 write 走授权卡（清单内 still strict → needApproval）——断言授权卡固定且唯一
+  await expect(page.getByRole('button', { name: '允许执行' })).toHaveCount(1, { timeout: 10000 })
+  await expect(page.getByRole('button', { name: '允许执行' })).toBeVisible()
+  // 授权放行 → write 执行完成
+  await page.getByRole('button', { name: '允许执行' }).click()
   await expect(
     page.locator('.nf-toolcall--done').filter({ hasText: '写入 /test/game.js' }),
-  ).toHaveCount(1, { timeout: 10000 })
+  ).toHaveCount(1, { timeout: 15000 })
 })
 
 // 2026-08-15 问题 A 复现（用户实测 e6ae459d：approve-files 卡悬挂 → maybeContinue 停止条件只查最后一条消息
@@ -1947,19 +2001,19 @@ test('问题 A：approve-files 卡悬挂 → 模型续轮被拦后停续聊（�
             // （悬挂不批）→ chat#4 模型 write 被 pending 拦（修复前每轮都被拦 → 无限循环）；
             // chat#5（批准后恢复）：write 真正执行（approved）→ chat#6：模型纯文本收尾（自然停止）
             if (chatCount === 1) {
-              streamCb?.({
-                type: 'tool-call',
-                toolCall: { name: 'propose_goal', args: { statement: '做一个网页游戏' } },
-              })
-            } else if (chatCount === 2) {
+              // P3b（ADR-024）：合并卡
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
                   name: 'propose_plan',
-                  args: { summary: '执行方案', files: [{ path: '/test/game.js', reason: 'x' }] },
+                  args: {
+                    goal: '做一个网页游戏',
+                    summary: '执行方案',
+                    files: [{ path: '/test/game.js', reason: 'x' }],
+                  },
                 },
               })
-            } else if (chatCount === 3) {
+            } else if (chatCount === 2) {
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
@@ -1970,7 +2024,7 @@ test('问题 A：approve-files 卡悬挂 → 模型续轮被拦后停续聊（�
                   },
                 },
               })
-            } else if (chatCount === 6) {
+            } else if (chatCount === 5) {
               streamCb?.({ type: 'content', text: '游戏已写好，打开就能玩。' })
             } else {
               streamCb?.({
@@ -2017,15 +2071,11 @@ test('问题 A：approve-files 卡悬挂 → 模型续轮被拦后停续聊（�
     expect(page.getByRole('button', { name: '停止搭档当前工作' })).toHaveCount(0, {
       timeout: 10000,
     })
-  // chat#1：目标确认卡 → 点确认目标
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await waitIdle()
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // chat#2：执行确认卡 → 确认执行（硬序：approve-files 在确认执行后的 chat#3）
+  // P3b 合并卡 → 确认执行（硬序：approve-files 在确认后的 chat#2）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await waitIdle()
   await page.getByRole('button', { name: '确认执行' }).click()
-  // chat#3：approve-files 文件卡悬挂（用户**不批准**——真实卡悬挂场景）
+  // chat#2：approve-files 文件卡悬挂（用户**不批准**——真实卡悬挂场景）
   await expect(page.getByRole('button', { name: '批准这批文件' })).toBeVisible({ timeout: 10000 })
   await waitIdle()
   // 用户发消息触发 chat#4：模型 write 被拦（pending='approval'——状态机冻结正确——D5）→「等待你的决策」
@@ -2039,9 +2089,9 @@ test('问题 A：approve-files 卡悬挂 → 模型续轮被拦后停续聊（�
   await page.waitForTimeout(2500)
   expect(
     await page.evaluate(() => (window as unknown as { __chatCount: number }).__chatCount),
-  ).toBe(4)
-  // 文件卡仍在（悬挂等待用户决策）→ 用户批准 → 恢复续聊：chat#5 write 真正执行（approved 放行）→
-  // chat#6 模型纯文本收尾 → 自然停止（chatCount 定格 6——批准路径不被误伤，也无新一轮循环）
+  ).toBe(3) // P3b：合并卡后少一轮（旧 4 = goal/plan 双卡）
+  // 文件卡仍在（悬挂等待用户决策）→ 用户批准 → 恢复续聊：chat#4 write 真正执行（approved 放行）→
+  // chat#5 模型纯文本收尾 → 自然停止（chatCount 定格 5——批准路径不被误伤，也无新一轮循环）
   await expect(page.getByRole('button', { name: '批准这批文件' })).toBeVisible()
   await page.getByRole('button', { name: '批准这批文件' }).click()
   await expect(page.locator('.nf-toolcall--done').filter({ hasText: '已批准' })).toBeVisible({
@@ -2050,11 +2100,11 @@ test('问题 A：approve-files 卡悬挂 → 模型续轮被拦后停续聊（�
   await page.waitForTimeout(3000)
   expect(
     await page.evaluate(() => (window as unknown as { __chatCount: number }).__chatCount),
-  ).toBe(6)
+  ).toBe(5)
   await page.waitForTimeout(1500)
   expect(
     await page.evaluate(() => (window as unknown as { __chatCount: number }).__chatCount),
-  ).toBe(6)
+  ).toBe(5)
 })
 
 // 2026-08-15 P2（时间线实证 a08d1775：同 args bash 双卡 → name+args 匹配从后往前错位到新卡 →
@@ -2092,19 +2142,18 @@ test('P2：同 args bash 双卡并存 → 点第一张卡按 id 精确定位（�
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            // chat#1：目标确认（目标卡）；chat#2：执行方案（执行确认卡——bash 需执行确认后才走授权，否则被 confirmGate 拦）；
-            // chat#3+：模型调同 args bash（npm install——第一次 needApproval 弹卡#A，之后被 pending 拦为 done 卡#B）
+            // P3b（ADR-024）：chat#1 合并卡（方案确认后才走授权，否则被 confirmGate 拦）；
+            // chat#2+：模型调同 args bash（npm install——第一次 needApproval 弹卡#A，之后被 pending 拦为 done 卡#B）
             if (chatCount === 1) {
-              streamCb?.({
-                type: 'tool-call',
-                toolCall: { name: 'propose_goal', args: { statement: '做一个网页游戏' } },
-              })
-            } else if (chatCount === 2) {
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
                   name: 'propose_plan',
-                  args: { summary: '执行方案', files: [{ path: 'index.html', reason: 'x' }] },
+                  args: {
+                    goal: '做一个网页游戏',
+                    summary: '执行方案',
+                    files: [{ path: 'index.html', reason: 'x' }],
+                  },
                 },
               })
             } else {
@@ -2156,13 +2205,10 @@ test('P2：同 args bash 双卡并存 → 点第一张卡按 id 精确定位（�
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.locator('.nf-chat__input textarea').fill('帮我做一个网页游戏')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  // chat#1：目标确认 → 点确认目标
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // chat#2：执行方案 → 点确认执行（执行确认后 bash 才走授权路径）
+  // P3b 合并卡 → 点确认执行（执行确认后 bash 才走授权路径）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
-  // chat#3：bash npm install → need-approval 卡#A（「允许执行」按钮 1 个）
+  // chat#2：bash npm install → need-approval 卡#A（「允许执行」按钮 1 个）
   await expect(page.locator('.nf-toolcall__approve')).toHaveCount(1, { timeout: 10000 })
   // 用户「继续」→ chat#3：模型重试同 args bash → 被 pending 拦为 done（卡#B——同 args 双卡并存）
   await page.locator('.nf-chat__input textarea').fill('继续')
@@ -2177,8 +2223,8 @@ test('P2：同 args bash 双卡并存 → 点第一张卡按 id 精确定位（�
   // （修复前：patch 从后往前错位到卡#B → 卡#A 永不消失 → 按钮仍 1——断言失败）
   await page.locator('.nf-toolcall__approve').first().click()
   await expect(page.locator('.nf-toolcall__approve')).toHaveCount(0, { timeout: 10000 })
-  // 两张卡都 done（卡#A 批准 + 卡#B 被拦——V1.5 S3：proposeGoal/proposePlan 亦为 done 卡 = 4）
-  await expect(page.locator('.nf-toolcall--done')).toHaveCount(4)
+  // 两张卡都 done（卡#A 批准 + 卡#B 被拦——P3b：只剩 proposePlan 一张协议 done 卡 = 3）
+  await expect(page.locator('.nf-toolcall--done')).toHaveCount(3)
 })
 
 // ============================================================================
@@ -2224,15 +2270,10 @@ test('A-016 硬序门时序：方案未确认早调 approve-files 被拒（不�
         streamChat: async () => {
           chatCount++
           setTimeout(() => {
-            // chatCount：1=目标标记、2=approve-files（**早调**——方案未确认）、3=【执行方案】文本、
-            // 4=approve-files（**正调**——确认执行后）、5=write（清单内——自动放行）；之后收尾
+            // P3b（ADR-024）：chatCount 1=approve-files（**早调**——方案未确认）、2=propose_plan（合并卡）、
+            // 3=approve-files（**正调**——确认执行后）、4=write（清单内——自动放行）；之后收尾
             if (chatCount === 1) {
-              streamCb?.({
-                type: 'tool-call',
-                toolCall: { name: 'propose_goal', args: { statement: '做一个网页游戏' } },
-              })
-            } else if (chatCount === 2) {
-              // 硬序门违规：goal 确认后不经【执行方案】+确认执行直接请求批量授权
+              // 硬序门违规：无任何方案确认即请求批量授权
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
@@ -2240,16 +2281,20 @@ test('A-016 硬序门时序：方案未确认早调 approve-files 被拒（不�
                   args: { summary: '抢先授权', files: [{ path: '/test/game.js', reason: 'x' }] },
                 },
               })
-            } else if (chatCount === 3) {
-              // V1.5 S3：方案提议走 propose_plan 工具（goal 已确认——合法；确认执行后 approve-files 才放行）
+            } else if (chatCount === 2) {
+              // 合并卡提议（确认执行后 approve-files 才放行）
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
                   name: 'propose_plan',
-                  args: { summary: '执行方案', files: [{ path: '/test/game.js', reason: 'x' }] },
+                  args: {
+                    goal: '做一个网页游戏',
+                    summary: '执行方案',
+                    files: [{ path: '/test/game.js', reason: 'x' }],
+                  },
                 },
               })
-            } else if (chatCount === 4) {
+            } else if (chatCount === 3) {
               streamCb?.({
                 type: 'tool-call',
                 toolCall: {
@@ -2260,7 +2305,7 @@ test('A-016 硬序门时序：方案未确认早调 approve-files 被拒（不�
                   },
                 },
               })
-            } else if (chatCount === 5) {
+            } else if (chatCount === 4) {
               streamCb?.({
                 type: 'tool-call',
                 toolCall: { name: 'write', args: { path: '/test/game.js', content: 'x' } },
@@ -2326,32 +2371,29 @@ test('A-016 硬序门时序：方案未确认早调 approve-files 被拒（不�
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.locator('.nf-chat__input textarea').fill('帮我做一个网页游戏')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  // chat#1：目标确认卡 → 点确认目标（confirm('goal') → setPlanConfirmed(false)——任务边界复位）
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // chat#2：模型早调 approve-files → 硬序门拒绝——toolcall done + 「方案未确认」引导文本（P-1：非假成功）
+  // P3b（ADR-024）：chat#1 模型早调 approve-files（无方案确认）→ 硬序门拒绝——toolcall done + 「方案未确认」引导
   await expect(page.locator('.nf-toolcall__result').filter({ hasText: '方案未确认' })).toBeVisible({
     timeout: 10000,
   })
   // 不弹「批准这批文件」卡（硬序门核心断言——方案未确认不进入批量授权）
   await expect(page.getByRole('button', { name: '批准这批文件' })).toHaveCount(0)
-  // 方案卡弹（chat#2 拦截信号/chat#3 方案文本——先到先弹）→ 点确认执行（confirm('plan') → setPlanConfirmed(true)）
+  // chat#2 合并卡弹 → 点确认执行（confirm('plan') → setPlanConfirmed(true)）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
-  // chat#4：确认执行后正调 approve-files → 批准卡**正常**弹出（门开）
+  // chat#3：确认执行后正调 approve-files → 批准卡**正常**弹出（门开）
   await expect(page.getByRole('button', { name: '批准这批文件' })).toBeVisible({
     timeout: 15000,
   })
   await page.getByRole('button', { name: '批准这批文件' }).click()
-  // 批准生效：chat#5 清单内 write 自动放行 done（无残留授权卡）——五张 done：proposeGoal + proposePlan
+  // 批准生效：chat#4 清单内 write 自动放行 done（无残留授权卡）——四张 done：proposePlan
   // + 早调拒绝卡 + 授权卡（已批准）+ write（V1.5 S3 工具化——协议工具亦为 done 卡）
-  await expect(page.locator('.nf-toolcall--done')).toHaveCount(5, { timeout: 15000 })
+  await expect(page.locator('.nf-toolcall--done')).toHaveCount(4, { timeout: 15000 })
   await expect(page.locator('.nf-toolcall--need-approval')).toHaveCount(0)
-  // 镜像同步证据（syncPlanConfirmed 调用序列）：goal 确认→false、plan 确认→true（L1 不可行——hook 行为在本用例锁定）
+  // 镜像同步证据（syncPlanConfirmed 调用序列）：P3b 只经 plan 确认 → true（旧双卡为 [false, true]）
   const planCalls = await page.evaluate(
     () => (window as unknown as { __nfPlanCalls?: boolean[] }).__nfPlanCalls ?? [],
   )
-  expect(planCalls).toEqual([false, true])
+  expect(planCalls).toEqual([true])
 })
 
 // ── 2026-11-28 审计（D-1 留 3）：三个「领域已实现、UI 未接」端点的产品入口 ─────────

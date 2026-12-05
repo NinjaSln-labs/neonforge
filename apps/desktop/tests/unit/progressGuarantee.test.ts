@@ -16,8 +16,14 @@ import { evaluateTurnProgress } from '../../src/domain/agentLoop'
 // 冒烟 11/12 完成度语义 + S5 扩展 proposed/providedEvidence/toolsAvailable）
 // 红阶段（spec-first）：turnPolicy.test.ts 语义迁移（decideTurnPolicy 随 turnPolicy.ts 移除）+ 累积完成度判定新增
 
-const confirmed = (): ConversationState =>
-  userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+// P3b（ADR-024）：plan 确认 fail-closed——必须先置真实方案 pending（合并卡确认=目标+方案）
+const planPending = (base: ConversationState = initialState()): ConversationState =>
+  setPending(base, 'plan', {
+    proposal: { goal: 'g', summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+    since: 't',
+  })
+
+const confirmed = (): ConversationState => userConfirmed(planPending(), 'plan')
 
 const turn = (p: Partial<TurnProgress> = {}): TurnProgress => ({
   produced: false,
@@ -127,7 +133,7 @@ describe('isConsumedProposal / isStructuredProposal（S5 复审——单源探�
   })
 
   it('已确认决策点的提议 = 已消费（goal/plan/resolution 各自）', () => {
-    const s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+    const s = confirmed() // P3b：合并卡确认同时置双位
     expect(isConsumedProposal('好的。【目标确认：做个游戏】', s)).toBe(true) // goal 已确认
     expect(isConsumedProposal('【执行方案】\n- a.js', s)).toBe(true) // plan 已确认
     expect(isConsumedProposal('【已达成】\n完成。', s)).toBe(false) // resolution 未确认——不算消费
@@ -142,7 +148,7 @@ describe('isConsumedProposal / isStructuredProposal（S5 复审——单源探�
   })
 
   it('纯文本 → 恒非已消费（isStructuredProposal 前置——与「只说不做」判定不冲突）', () => {
-    const s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+    const s = confirmed()
     expect(isConsumedProposal('我马上就去改。', s)).toBe(false)
   })
 })

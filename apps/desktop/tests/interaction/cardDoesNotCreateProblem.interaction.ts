@@ -28,13 +28,7 @@ test('P1-2：点确认卡不创建新问题（台账只记录用户真实输入�
 
   // 用户真实输入 → 1 条 problem.created
   await sendChat(page, '做一个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-
-  // 点「确认目标」——这一步在修复前会再造一条 title='确认，目标清楚了' 的问题
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 等卡片交互引发的后续流结束（mock 会继续回 next 轮或空）
-  await page.waitForTimeout(800)
+  await page.waitForTimeout(600)
 
   const problems =
     (await h.readCapture<Array<{ type: string; title?: string }>>('__nfProblems')) ?? []
@@ -43,9 +37,10 @@ test('P1-2：点确认卡不创建新问题（台账只记录用户真实输入�
   expect(problems[0]?.type).toBe('problem.created')
   expect(problems[0]?.title).toBe('做一个待办应用')
 
-  // 再走一遍方案卡，确认第二张卡也不造问题
+  // P3b（ADR-024）：合并卡——确认这一步在修复前会再造一条 title='确认，按方案执行' 的问题
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '做一个待办应用',
       summary: '单页方案',
       files: [{ path: '/test/app.ts', reason: '入口' }],
     }),

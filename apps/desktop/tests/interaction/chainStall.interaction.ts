@@ -14,7 +14,7 @@
 // 链自然走到 8/16 轮 escalate、24 轮 needs-human。三处补催的 silent send 各消耗一轮剧本。
 import { expect, test } from '@playwright/test'
 import { installMockBridge, chunk, toolCall } from './mockBridge'
-import { compose, goalConfirm, planPropose, startFromScratch } from './scenarios'
+import { compose, mergedPlanProposeLines, startFromScratch } from './scenarios'
 import { expectVisible } from '../helpers/assertions'
 
 type TlogEvent = { type: string; detail?: Record<string, unknown> }
@@ -30,11 +30,9 @@ test('工具链停滞：连续 24 轮只读无产出 → 2 次补催后转人工
       window.__nfStallTlog = [];
       bridge.timeline = { log: async (e) => { if (e) window.__nfStallTlog.push(e) } };
     `,
-    script: compose(goalConfirm('排查一个性能问题'), planPropose(['/test/a.txt'])),
+    script: compose(mergedPlanProposeLines('排查一个性能问题', ['/test/a.txt'])),
   })
   await startFromScratch(page, '排查一下页面卡顿')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10_000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10_000)
   await page.getByRole('button', { name: '确认执行' }).click()
 

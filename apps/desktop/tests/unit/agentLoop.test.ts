@@ -432,22 +432,23 @@ describe('isApprovalIntent（approval 期文本批准）', () => {
 
 describe('shouldNudgeProposeAfterResearch（分析期 research→propose）', () => {
   const base = {
-    goalConfirmed: false,
-    pending: 'none',
+    planConfirmed: false, // P3b（ADR-024）：入参改 planConfirmed 口径
+    pending: 'none' as const,
     toolNamesThisTurn: ['web_search', 'web_fetch'],
     webOnlyStreak: 2,
     alreadyNudged: false,
   }
-  it('streak≥2 仅 web + 未确认 → nudge 含 propose_goal', () => {
+  it('streak≥2 仅 web + 未确认 → nudge 含 propose_plan（P3b：唯一提议入口）', () => {
     const r = shouldNudgeProposeAfterResearch(base)
     expect(r.nudge).toBe(true)
-    if (r.nudge) expect(r.message).toContain('propose_goal')
+    if (r.nudge) expect(r.message).toContain('propose_plan')
+    if (r.nudge) expect(r.message).not.toContain('propose_goal')
   })
   it('streak<2 → 不触发', () => {
     expect(shouldNudgeProposeAfterResearch({ ...base, webOnlyStreak: 1 }).nudge).toBe(false)
   })
-  it('已确认目标 → 不触发', () => {
-    expect(shouldNudgeProposeAfterResearch({ ...base, goalConfirmed: true }).nudge).toBe(false)
+  it('已确认方案（即合并卡确认过目标）→ 不触发', () => {
+    expect(shouldNudgeProposeAfterResearch({ ...base, planConfirmed: true }).nudge).toBe(false)
   })
   it('pending 非 none → 不触发', () => {
     expect(shouldNudgeProposeAfterResearch({ ...base, pending: 'goal' }).nudge).toBe(false)

@@ -136,8 +136,7 @@ export type TimelineEventType =
   | 'decision.requested' // 决策点出现（载荷：kind/since——决策点内容快照随 S3 增强）
   | 'decision.resolved' // 决策被确认/拒绝（载荷：point/action——reason 随 S3 回填）
   // —— Proposal：模型提议解析（S2 登记——§8.2 D；结构化提议事件——决策点产生前的解析层事实）——
-  | 'proposal.goal' // 目标提议结构化事件（S7 A0 审校 P1-3 补登——§3.5：statement+assumptions）
-  | 'proposal.plan' // 方案提议解析结果（载荷：ok/files/summary——parse-error: reason 打点）
+  | 'proposal.plan' // 方案提议解析结果（载荷：ok/goal/files/summary——parse-error: reason 打点）
   | 'proposal.completion' // 完成声明解析结果（载荷：ok/summary/evidence 计数）
   | 'proposal.clarify' // ask_user 会话级澄清（V1.5 S1 Task 1.3——载荷：question/type/options）
   // —— Protocol：协议工具化（V1.5——文本标记降级打点；S5 兜底率统计基线）——
@@ -501,18 +500,12 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     // S7（A0 审校 P1-4）：detailKeys 加 ?reason——reject 载荷带 RejectReason（设计 §3.5——reason 随 S7 回填落地）
     detailKeys: ['point', 'action', '?reason'],
   },
-  'proposal.goal': {
-    domain: 'proposal',
-    role: 'assistant',
-    // S7（A0 审校 P1-3 补登——设计 §3.5：GoalProposal 完整内容 statement+assumptions——替代 task.goal_proposed 文本摘要；
-    // task.goal_proposed 保留（§8.2 D 兼容审计——解析层事实）；proposal.goal = 结构化提议事件（决策点产生前的解析层事实）
-    detailKeys: ['statement', '?assumptions'],
-  },
   'proposal.plan': {
     domain: 'proposal',
     role: 'assistant',
-    // A-007：两形态载荷精确表达——ok 必选；成功 { summary, files } / 失败 { reason } 形态字段可选
-    detailKeys: ['ok', '?summary', '?files', '?reason'],
+    // A-007：两形态载荷精确表达——ok 必选；成功 { goal, summary, files } / 失败 { reason } 形态字段可选
+    // P3b（ADR-024）：goal 进载荷（合并卡提议的标题——审计链可从提议还原目标）
+    detailKeys: ['ok', '?goal', '?summary', '?files', '?reason'],
   },
   'proposal.completion': {
     domain: 'proposal',
@@ -667,7 +660,9 @@ export function deriveStateEvents(
   }
   if (!prev.goalConfirmed && next.goalConfirmed) pushConfirmation('goal')
   if (prev.goalConfirmed && !next.goalConfirmed && !confirmCause && !systemReset) {
-    pushRejection('goal')
+    // P3b（ADR-024）：rejectCause 存在时不得派发 goal_rejected——合并卡拒绝会同时清 goalConfirmed，
+    // 这只是「拒绝方案」的连带效果，不是「用户拒绝目标」（旧路径会派发假事实）。
+    if (!rejectCause) pushRejection('goal')
   }
   if (!prev.planConfirmed && next.planConfirmed) pushConfirmation('plan')
   if (

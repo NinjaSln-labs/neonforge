@@ -330,16 +330,17 @@ export function detectChainStall(input: {
   }
 }
 
-/** 分析期：连续纯外网检索且未确认目标 → 催 propose_goal（每会话最多 1 次）。
- * 与 StuckDetector 并列——不改 post-goal 门控；≠ ProgressGuarantee require-action。 */
+/** 分析期：连续纯外网检索且方案未确认 → 催 propose_plan（每会话最多 1 次）。
+ *  P3b（ADR-024）：目标卡退场——条件从 goalConfirmed 改为 planConfirmed。
+ *  与 StuckDetector 并列——不改 post-plan 门控；≠ ProgressGuarantee require-action。 */
 export function shouldNudgeProposeAfterResearch(input: {
-  goalConfirmed: boolean
+  planConfirmed: boolean
   pending: string
   toolNamesThisTurn: string[]
   webOnlyStreak: number
   alreadyNudged: boolean
 }): { nudge: false } | { nudge: true; message: string } {
-  if (input.goalConfirmed || input.pending !== 'none' || input.alreadyNudged)
+  if (input.planConfirmed || input.pending !== 'none' || input.alreadyNudged)
     return { nudge: false }
   const onlyWeb =
     input.toolNamesThisTurn.length > 0 &&
@@ -349,14 +350,14 @@ export function shouldNudgeProposeAfterResearch(input: {
   return {
     nudge: true,
     message:
-      '【系统提示·非用户发言】外网资料已连续检索多轮。请立即调用 propose_goal 提交目标（再 propose_plan / 写文件）；不要只用检索代替提议。',
+      '【系统提示·非用户发言】外网资料已连续检索多轮。请立即调用 propose_plan 提交方案（goal 一句话目标 + files 文件清单 + 怎么验证）；不要只用检索代替提议。',
   }
 }
 
 /** 方案曾被拒绝且尚未确认：纯文本收尾 → 催 propose_plan（每会话最多 1 次；不 force 工具）。
- * G-picky leaf C：plan reject 后无 report_completion 直至超时——缺重提方案文本 nudge。 */
+ *  P3b（ADR-024）：删除 goalConfirmed 条件——合并卡拒绝会同时清两确认位（双假），保留该条件
+ *  会让「被拒后从未重提」的引导永远不触发。 */
 export function shouldNudgeProposeAfterPlanReject(input: {
-  goalConfirmed: boolean
   planConfirmed: boolean
   pending: string
   planWasRejected: boolean
@@ -364,7 +365,6 @@ export function shouldNudgeProposeAfterPlanReject(input: {
   toolNamesThisTurn: string[]
 }): { nudge: false } | { nudge: true; message: string } {
   if (
-    !input.goalConfirmed ||
     input.planConfirmed ||
     input.pending !== 'none' ||
     !input.planWasRejected ||

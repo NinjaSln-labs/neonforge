@@ -1,9 +1,10 @@
 // 协议工具 schema 单源 + 参数校验器 + 调用判定器（V1.5 S1 Task 1.1/1.2）
-// 四个协议工具（模型主动产出决策内容的通道——§3.2 值对象对齐）：
-//   propose_goal    → GoalProposal（statement + assumptions）
-//   propose_plan    → PlanProposal（summary + files[{path,reason}] + assumptions + verificationPlan）
+// 三个协议工具（模型主动产出决策内容的通道——§3.2 值对象对齐）：
+//   propose_plan    → PlanProposal（goal + summary + files[{path,reason}] + assumptions + verificationPlan）
 //   report_completion → CompletionClaim（summary + verification[{command,output,passed}] + pending_questions）
 //   ask_user        → 提问/给选项（missing_info / approach_choice / risk_confirmation / suggestion）
+// P3b（ADR-024）：propose_goal 已退场——目标折入合并方案卡（goal 对 intent='plan' 也必填）。
+// 旧模型残留调用 propose_goal 不再产生任何状态（见 LEGACY_PROTOCOL_TOOL_NAMES 引导）。
 // 硬约束：
 // - 数组一层为限：任何 items.properties 内不得再含 type:'array'（防深层嵌套压垮模型生成质量）
 // - parameters 全部 additionalProperties:false + required 齐全（schema 即文档——模型端字段白名单）
@@ -72,42 +73,9 @@ const PATH_FIELD_DESCRIPTION =
 
 export const PROTOCOL_TOOL_DEFS: readonly ProtocolToolDef[] = [
   {
-    name: 'propose_goal',
-    description: '目标确认提议：statement 一句话准确目标',
-    parameters: {
-      type: 'object',
-      properties: {
-        statement: {
-          type: 'string',
-          description: '一句话准确目标（用户确认后成为本次会话的目标）',
-        },
-        assumptions: {
-          type: 'array',
-          description: '关键假设（用户从未确认过的细节——必须显式列出；每条标注来源）',
-          items: {
-            type: 'object',
-            description: '一条假设 {text, source?}',
-            properties: {
-              text: { type: 'string', description: '一条假设' },
-              source: {
-                type: 'string',
-                description:
-                  '来源：clarification=用户澄清回答/user_choice=用户点选/model_inference=模型推断',
-                enum: ['model_inference', 'user_choice', 'clarification'],
-              },
-            },
-            required: ['text'],
-          },
-        },
-      },
-      required: ['statement'],
-      additionalProperties: false,
-    },
-  },
-  {
     name: 'propose_plan',
     description:
-      '执行方案提议：files[{path,reason}] 文件清单 + summary 一句话方案；assumptions 放定位策略等假设，verification_plan 写明怎么证明做成了。intent=quick 表示轻任务（配合用户粒度档自动确认执行）；intent=plan（缺省）走确认卡。goal 一句话目标（轻任务必填，重任务可并入方案）。',
+      '执行方案提议（一张合并确认卡：目标+方案一起确认）：goal 一句话目标 + files[{path,reason}] 文件清单 + summary 一句话方案；assumptions 放定位策略等假设，verification_plan 写明怎么证明做成了。intent=quick 表示轻任务（配合用户粒度档自动确认执行）；intent=plan（缺省）走确认卡。',
     parameters: {
       type: 'object',
       properties: {
@@ -121,7 +89,7 @@ export const PROTOCOL_TOOL_DEFS: readonly ProtocolToolDef[] = [
         goal: {
           type: 'string',
           description:
-            '一句话目标（intent=quick 时必填——轻任务不产生独立目标卡，目标随方案声明；intent=plan 时可省略，走 propose_goal 两卡流程或并入方案卡展示）',
+            '一句话目标（必填——合并方案卡标题；重任务不再有独立目标卡，目标随方案一并确认）',
         },
         files: {
           type: 'array',
@@ -160,7 +128,7 @@ export const PROTOCOL_TOOL_DEFS: readonly ProtocolToolDef[] = [
           items: { type: 'string', description: '一条验证步骤（如 npx vitest run）' },
         },
       },
-      required: ['summary', 'files'],
+      required: ['summary', 'files', 'goal'],
       additionalProperties: false,
     },
   },
@@ -241,6 +209,12 @@ export const PROTOCOL_TOOL_DEFS: readonly ProtocolToolDef[] = [
 export const PROTOCOL_TOOL_NAMES: ReadonlySet<string> = new Set(
   PROTOCOL_TOOL_DEFS.map((d) => d.name),
 )
+
+/** P3b（ADR-024）：已退场的协议工具名——旧模型残留调用一律回引导文本，
+ *  **不置 pending、不执行、不挂起**（fail-closed：不得产生无卡可点的决策点）。 */
+export const LEGACY_PROTOCOL_TOOL_NAMES: ReadonlySet<string> = new Set(['propose_goal'])
+export const LEGACY_GOAL_TOOL_GUIDANCE =
+  'propose_goal 已退场——请改用 propose_plan（goal 一句话目标 + summary + files[{path,reason}] + verification_plan），用户确认一张合并卡即同时确认目标与方案'
 
 // ============================================================================
 // validateProtocolArgs（参数校验器——路径化错误，调用方直接回灌给模型修参）
@@ -326,26 +300,17 @@ export function validateProtocolArgs(tool: string, args: unknown): ProtocolArgsV
   }
   const errors: string[] = []
 
-  if (tool === 'propose_goal') {
-    if (typeof args.statement !== 'string' || !args.statement.trim()) {
-      errors.push('statement: 必填字符串（一句话准确目标）')
-    }
-    checkAssumptions(args.assumptions, errors, 'assumptions')
-  }
-
   if (tool === 'propose_plan') {
     if (typeof args.summary !== 'string' || !args.summary.trim()) {
       errors.push('summary: 必填字符串（一句话方案）')
     }
-    // ADR-023：intent 可选（缺省 plan）；quick 必须带一句非空 goal（轻任务无独立目标卡）
+    // ADR-023：intent 可选（缺省 plan）
     if (args.intent !== undefined && args.intent !== 'quick' && args.intent !== 'plan') {
       errors.push('intent: 只能是 quick 或 plan（缺省 plan）')
     }
-    if (args.goal !== undefined && (typeof args.goal !== 'string' || !args.goal.trim())) {
-      errors.push('goal: 非空字符串（一句话目标）')
-    }
-    if (args.intent === 'quick' && (typeof args.goal !== 'string' || !args.goal.trim())) {
-      errors.push('goal: intent=quick 时必填（一句话目标——轻任务不产生独立目标卡）')
+    // P3b（ADR-024）：goal 无条件必填——合并卡标题；重任务不再有独立目标卡
+    if (typeof args.goal !== 'string' || !args.goal.trim()) {
+      errors.push('goal: 必填非空字符串（一句话目标——合并方案卡标题）')
     }
     if (!Array.isArray(args.files) || args.files.length === 0) {
       errors.push('files: 必填非空数组（至少一个 {path, reason} 文件条目）')
@@ -437,14 +402,45 @@ export function validateProtocolArgs(tool: string, args: unknown): ProtocolArgsV
 
 // ============================================================================
 // decideProtocolToolCall（协议工具调用判定器——V1.5 S1 Task 1.2/1.2b）
-// 硬序门（顺序严格单向——stage-spec r2）只约束「推进提议」（goal/plan/completion）；
+// P3b（ADR-024）：三工具三工具判定（propose_goal 已退场——旧名由 LEGACY_PROTOCOL_TOOL_NAMES 拦截）。
 // ask_user 是会话级澄清交互（Task 1.2b 裁定——等价旧 <candidates> 文本块）：
-// 不进硬序矩阵、任何时点合法（pre-goal 澄清→收敛→propose_goal 是设计主流程）、
-// 不置 DecisionPoint（goal/plan/approval/resolution 四点不变）——模型发起后自然停轮等回复。
-// 四分支：clarify 分支 + 提议分支 + 硬序拒绝 + invalid 分支。
+// 不进硬序矩阵、任何时点合法（pre-plan 澄清→收敛→propose_plan 是设计主流程）、
+// 不置 DecisionPoint——模型发起后自然停轮等回复。
+// 四分支：clarify 分支 + 提议分支 + 拒绝（resolution 互斥）+ invalid 分支。
 // 纯函数 L1 可测：不依赖 window/DOM/node；不产生副作用——置 pending/决策内容由
 // 调用方（Task 1.3 renderer chunk 分支）按返回的 kind/content 调 setPending 承载。
 // ============================================================================
+
+/** P3b（ADR-024）：占位卡历史 args 的宽松归一化——旧 propose_plan args 可能无 goal（历史消息）。
+ *  仅用于「被拦副作用 → 复用历史方案」的展示路径，不进实时校验（实时通道 goal 必填）。 */
+export function normalizePlanArgsLoose(
+  args: Record<string, unknown>,
+  fallbackGoal: string,
+): PlanProposal | null {
+  const files = Array.isArray(args.files) ? (args.files as Array<unknown>) : []
+  const mapped = files
+    .filter((f): f is Record<string, unknown> => isPlainObject(f))
+    .map((f) => {
+      const rawPath = typeof f.path === 'string' ? f.path : ''
+      const split = splitPathReason(rawPath)
+      const givenReason = typeof f.reason === 'string' ? f.reason.trim() : ''
+      return { path: split.path, reason: givenReason || split.reason }
+    })
+    .filter((f) => f.path && isLikelyPath(f.path))
+  if (mapped.length === 0) return null
+  const summary =
+    typeof args.summary === 'string' && args.summary.trim() ? args.summary : '执行方案'
+  const goal =
+    typeof args.goal === 'string' && args.goal.trim() ? args.goal.trim() : fallbackGoal.trim()
+  return {
+    summary,
+    files: mapped,
+    assumptions: normalizeAssumptions(args.assumptions),
+    verificationPlan: stringArrayOf(args.verification_plan),
+    ...(goal ? { goal } : {}),
+    ...(args.intent === 'quick' ? { intent: 'quick' as const } : {}),
+  }
+}
 
 export type ProtocolToolCallDecision =
   | { action: 'pending'; kind: DecisionKind; content: DecisionContent }
@@ -513,36 +509,23 @@ export function decideProtocolToolCall(
   // S1-St-1：since 由调用方传入（renderer 事件层取时钟）；缺省兜底（L1 纯函数测试）
   const ts = since ?? new Date().toISOString()
 
-  if (tool === 'propose_goal') {
-    return pendingProposal(
-      'goal',
-      {
-        statement: a.statement as string,
-        assumptions: normalizeAssumptions(a.assumptions),
-      },
-      ts,
-    )
-  }
-
   if (tool === 'propose_plan') {
-    // ADR-023：intent=quick 是轻任务声明——有用户授权时授权即用户决策（不再要求独立目标确认）；
-    // 无授权时保持硬序拒绝（模型走 propose_goal 两卡流程）。重路径（缺省 plan）行为不变。
-    const intent = a.intent === 'quick' ? 'quick' : 'plan'
-    const quickAuthorized = intent === 'quick' && state.quickAuthorization !== undefined
-    if (!state.goalConfirmed && !quickAuthorized) {
+    // P3b（ADR-024）：硬序门退场——方案提议不再要求 goalConfirmed（合并卡一次确认双位）。
+    // 唯一新守卫：resolution 对账期间不得换卡（完成声明已提交、等用户解决确认——
+    // 模型重提议方案会把解决卡替换成方案卡，冻结中的 pending 被偷换）。
+    if (state.pending === 'resolution') {
       return rejectWith(
-        '目标未确认——先调用 propose_goal 提议目标（statement 一句话准确目标），用户确认后才能提出执行方案',
+        '当前正在等待用户确认完成声明——请先处理该决策点（确认/已解决 或 拒绝/还要改）后再提出新方案',
       )
     }
+    const intent = a.intent === 'quick' ? 'quick' : 'plan'
     return pendingProposal(
       'plan',
       {
         summary: a.summary as string,
-        // 只在显式声明时携带 intent（重路径缺省——保持既有 proposal 载荷形状不变）
-        ...(a.intent === 'quick' ? { intent, goal: (a.goal as string).trim() } : {}),
-        ...(a.intent !== 'quick' && typeof a.goal === 'string' && a.goal.trim()
-          ? { goal: a.goal.trim() }
-          : {}),
+        // P3b：goal 恒携带（必填校验已先行）；intent 只在显式 quick 声明时出现
+        ...(a.intent === 'quick' ? { intent } : {}),
+        goal: (a.goal as string).trim(),
         // 2026-11-30 全量审计 P1-11：**持久化的必须是校验时使用的那个路径**。
         //
         // checkPlanFilePath 用 splitPathReason(rawPath).path 通过校验（「index.html（新建首页）」
@@ -566,12 +549,10 @@ export function decideProtocolToolCall(
   }
 
   if (tool === 'report_completion') {
-    if (!state.goalConfirmed) {
-      return rejectWith('目标未确认——先调用 propose_goal 提议目标，用户确认后才能声明完成')
-    }
+    // P3b（ADR-024）：goal 门退场（方案确认蕴含目标确认）
     if (!state.planConfirmed) {
       return rejectWith(
-        '方案未确认——先调用 propose_plan 提出文件清单与验证计划（files+summary），用户确认后才能声明完成',
+        '方案未确认——先调用 propose_plan 提出目标+文件清单与验证计划（goal+files+summary），用户确认后才能声明完成',
       )
     }
     return pendingProposal(

@@ -20,14 +20,9 @@ test('ADR-016：拒绝记忆重试 → gate.denied（结构化来源/属性/风�
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(
-    page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-  ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '测试目标',
       summary: '单页方案',
       files: [{ path: '/test/app.ts', reason: '入口' }],
     }),

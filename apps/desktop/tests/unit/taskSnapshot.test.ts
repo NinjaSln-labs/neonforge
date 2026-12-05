@@ -112,33 +112,59 @@ describe('taskSnapshot（A1 Task 跨重启快照）', () => {
     expect(dc.proposal.assumptions).toEqual([{ text: '旧假设', source: 'model_inference' }])
   })
 
+  // P3b（ADR-024）：goal 决策内容已退场——同语义（假设来源保留/非法来源整拒）用 plan 快照锁定
   it('结构化假设来源保留；非法来源 → 整快照拒绝（防来源标签丢失/乱标）', () => {
     const snapshot = toTaskSnapshot(richState()) as unknown as Record<string, unknown>
     const structured = {
       ...snapshot,
       decisionContent: {
-        kind: 'goal',
+        kind: 'plan',
         since: 't',
         proposal: {
-          statement: '目标',
+          summary: '方案',
+          goal: '目标',
+          files: [{ path: '/test/a.html', reason: '入口' }],
           assumptions: [{ text: '用户选 React', source: 'user_choice' }],
+          verificationPlan: [],
         },
       },
     }
     const restored = fromTaskSnapshot(structured)
-    expect(restored?.decisionContent?.kind).toBe('goal')
+    expect(restored?.decisionContent?.kind).toBe('plan')
     const dc = restored?.decisionContent
-    if (dc?.kind !== 'goal' || !dc.proposal || !('assumptions' in dc.proposal)) return
+    if (dc?.kind !== 'plan' || !dc.proposal || !('assumptions' in dc.proposal)) return
     expect(dc.proposal.assumptions).toEqual([{ text: '用户选 React', source: 'user_choice' }])
     expect(
       fromTaskSnapshot({
         ...structured,
         decisionContent: {
           ...structured.decisionContent,
-          proposal: { statement: '目标', assumptions: [{ text: 'x', source: 'user' }] },
+          proposal: {
+            ...(structured.decisionContent.proposal as Record<string, unknown>),
+            assumptions: [{ text: 'x', source: 'user' }],
+          },
         },
       }),
     ).toBeNull()
+  })
+
+  it('P3b：旧快照 pending:"goal" → 归一为 none 且丢弃目标卡决策内容（不造无卡冻结点）', () => {
+    const snapshot = toTaskSnapshot(richState()) as unknown as Record<string, unknown>
+    const legacy = {
+      ...snapshot,
+      pending: 'goal',
+      decisionContent: {
+        kind: 'goal',
+        since: 't',
+        proposal: { statement: '旧目标', assumptions: [] },
+      },
+    }
+    const restored = fromTaskSnapshot(legacy)
+    expect(restored).not.toBeNull()
+    expect(restored?.pending).toBe('none')
+    expect(restored?.decisionContent).toBeUndefined()
+    // 其余字段保留（确认位/清单）
+    expect(restored?.planConfirmed).toBe(true)
   })
 
   it('版本不符 → null（不崩溃）', () => {

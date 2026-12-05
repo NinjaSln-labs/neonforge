@@ -20,6 +20,7 @@ import {
   authorizeQuickTask,
   clearQuickAuthorization,
   planConfirmIsNewTask,
+  planProposalOf,
   type ConversationState,
   type DecisionContent,
   type PendingKind,
@@ -32,6 +33,15 @@ import { deriveStateEvents, type StateTransitionCause } from '../domain/timeline
 import { fromTaskSnapshot } from '../domain/taskSnapshot'
 
 export type ConfirmPoint = 'goal' | 'plan' | 'resolution' | 'system_clarify'
+
+/** P3b（ADR-024）：方案确认的结果——UI 镜像/任务边界副作用由它驱动（不再靠 pending kind 猜） */
+export interface PlanConfirmResult {
+  isNewTask: boolean
+  goal: string
+  plan?: PlanProposal
+  goalConfirmed: boolean
+  planConfirmed: boolean
+}
 
 /** P1 修复：system_clarify 是包装决策点——副作用按 underlying 的真实决策类型执行 */
 export function resolveEffectiveDecisionPoint(
@@ -135,28 +145,38 @@ export function useConversationState(opts?: UseConversationStateOpts) {
     version,
     // 用户确认/拒绝（确认卡按钮——pending 清除 + 状态推进/回退）
     // S3：拒绝带原因（不变量 8——userDecided 签名强制；A-006：reason 必传——缺省会静默掩盖调用方漏传）
-    // #6 真机 2026-08-31（复验轮）：plan 确认镜像到 main（approve-files 硬序门）；goal 确认=任务边界 → 复位
-    // P1-03：镜像失败重试，避免 renderer 已确认而 main 门控仍关闭（极端时序）；state 转换仍同步完成
-    confirm: async (point: ConfirmPoint) => {
+    // P3b（ADR-024）：合并单卡——plan 确认一次置双确认位；任务边界（isNewTask）由**转换前**快照判定，
+    // 清单同步走 syncPlanBoundary（新任务 = 原子 resetTaskPlan + onTaskBoundary；同任务修订 = addPlan 追加）。
+    // 返回 PlanConfirmResult：调用方（ConversationPanel/MainWorkspace）按它落镜像与 goalSeq。
+    confirm: async (point: ConfirmPoint): Promise<PlanConfirmResult | void> => {
       const before = stateRef.current
       const target = effectivePoint(point, before)
-      const r = transition((s) => userConfirmed(s, point, opts?.rootPath), {
+      const planP = target === 'plan' ? planProposalOf(before.decisionContent) : undefined
+      const isNewTask = planP ? planConfirmIsNewTask(before, planP) : false
+      transition((s) => userConfirmed(s, point, opts?.rootPath), {
         action: 'confirm',
         point: target,
+        ...(target === 'plan' ? { isNewTask } : {}),
       })
       if (target === 'plan') {
-        await syncPlanMirror(true)
+        // 时序：main 清单/信任边界 → renderer 本地边界 → 验收派生（clear 必须在 derive 之前）
+        await syncPlanBoundary(planP, isNewTask)
         // BC-14：确认前的 decisionContent 是方案快照；确认时派生验收记录（无来源则记录为空）
-        // （system_clarify 包装时内容快照可能是 clarify 摘要——不会伪造 plan proposal）
-        const dc = before.decisionContent
-        if (dc?.kind === 'plan' && dc.proposal) {
-          opts?.onPlanConfirmed?.(dc.proposal as PlanProposal)
+        if (planP) opts?.onPlanConfirmed?.(planP)
+        return {
+          isNewTask,
+          goal: planP?.goal?.trim() || before.confirmedGoalText,
+          ...(planP ? { plan: planP } : {}),
+          goalConfirmed: stateRef.current.goalConfirmed,
+          planConfirmed: stateRef.current.planConfirmed,
         }
-      } else if (target === 'goal') {
+      }
+      if (target === 'goal') {
+        // P3b：目标卡退场——仅在旧快照兼容路径可达（保留原有镜像/边界语义）
         await syncPlanMirror(false)
         opts?.onTaskBoundary?.()
       }
-      return r
+      return undefined
     },
     reject: async (point: ConfirmPoint, reason: RejectReason) => {
       const before = stateRef.current
@@ -166,7 +186,15 @@ export function useConversationState(opts?: UseConversationStateOpts) {
         point: target,
       })
       // 审计修正（stage-review-2026-08-31 Spec-3）：plan 拒绝 → main 镜像复位（否则硬序门仍开）
-      if (target === 'plan') await syncPlanMirror(false)
+      // P3b：同时撤销 main 清单确认位（files 保留存档；委托边界必须关闭）
+      if (target === 'plan') {
+        await syncPlanMirror(false)
+        try {
+          await window.neonforge?.plannedFiles?.unconfirmPlan?.()
+        } catch (e) {
+          console.error('[session] 方案确认位撤销失败', e)
+        }
+      }
       return r
     },
     // approve-files 批准（追加语义——A0 §5；files 已 trustPath 规范化）

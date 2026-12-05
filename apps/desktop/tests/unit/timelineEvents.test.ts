@@ -31,7 +31,17 @@ describe('deriveStateEvents（转换 diff → 领域事件）', () => {
   })
 
   it('方案/解决确认/拒绝 → task.plan_*/task.resolution_*（规范名）', () => {
-    let s = userConfirmed(initialState(), 'goal')
+    // P3b（ADR-024）：plan 确认 fail-closed——必须先有真实方案 pending（无 proposal 只解冻）
+    let s = setPending(initialState(), 'plan', {
+      proposal: {
+        goal: '做一个页面',
+        summary: 'p',
+        files: [],
+        assumptions: [],
+        verificationPlan: [],
+      },
+      since: 't',
+    })
     const exec = userConfirmed(s, 'plan')
     const t1 = deriveStateEvents(s, exec).map((e) => e.type)
     expect(t1).toContain('task.plan_confirmed')
@@ -180,6 +190,29 @@ describe('deriveStateEvents（转换 diff → 领域事件）', () => {
     expect(types).toContain('task.resolution_confirmed')
     expect(types).not.toContain('task.plan_rejected')
     expect(types).not.toContain('task.resolution_rejected')
+  })
+
+  // P3b（ADR-024）：合并卡拒绝会同时清 goalConfirmed（拒绝方案 = 回到澄清，连带清目标确认位）——
+  // 这不是「用户拒绝目标」，时间线不得出现 task.goal_rejected 假事实。
+  it('P3b：plan 拒绝（连带清 goalConfirmed）只发 plan_rejected，不发 goal_rejected', () => {
+    const confirmedP = userConfirmed(
+      setPending(initialState(), 'plan', {
+        proposal: { goal: 'g', summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+        since: 't',
+      }),
+      'plan',
+    )
+    const pending = setPending(confirmedP, 'plan', {
+      proposal: { goal: 'g', summary: 'p2', files: [], assumptions: [], verificationPlan: [] },
+      since: 't2',
+    })
+    const rejected = userRejected(pending, 'plan', { kind: 'scope' })
+    expect(rejected.goalConfirmed).toBe(false) // 前置：拒绝确实连清目标位
+    const types = deriveStateEvents(pending, rejected, { action: 'reject', point: 'plan' }).map(
+      (e) => e.type,
+    )
+    expect(types).toContain('task.plan_rejected')
+    expect(types).not.toContain('task.goal_rejected') // 负对照：撤 !rejectCause 守卫 → 假事件红
   })
 
   it('解决卡「还要改」（resolution 仍为 false 的拒绝）发 task.resolution_rejected', () => {
@@ -333,26 +366,20 @@ describe('deriveStateEvents（decision.* 领域决策点事件——设计 §3.5
   })
 })
 
-// S7（A0 审校 P1-3）：proposal.goal 事件登记断言（设计 §3.5——statement+assumptions）
-describe('proposal.goal 事件（S7——A0 审校 P1-3 补登）', () => {
-  it('注册表 schema：domain=proposal + detailKeys statement/?assumptions', () => {
-    const spec = TIMELINE_EVENT_SPECS['proposal.goal']
-    expect(spec.domain).toBe('proposal')
-    expect(spec.role).toBe('assistant')
-    expect(spec.detailKeys).toEqual(['statement', '?assumptions'])
+// P3b（ADR-024）：proposal.goal 事件退场——目标文本并入 proposal.plan 载荷（?goal）
+describe('proposal.goal 退场（P3b——目标并入方案提议载荷）', () => {
+  it('proposal.goal 已从注册表删除（目标卡退场）', () => {
+    expect((TIMELINE_EVENT_SPECS as Record<string, unknown>)['proposal.goal']).toBeUndefined()
   })
 
-  it('validateTimelineEvent：目标提议载荷（statement + assumptions）通过校验', () => {
-    const warns = validateTimelineEvent('proposal.goal', {
-      statement: '做一个待办应用',
-      assumptions: [{ text: '使用 React 19', source: 'model_inference' }],
+  it('validateTimelineEvent：proposal.plan 带 goal 载荷（合并卡提议）通过校验', () => {
+    const warns = validateTimelineEvent('proposal.plan', {
+      ok: true,
+      goal: '做一个待办应用',
+      summary: 's',
+      files: ['a.ts'],
     })
     expect(warns).toEqual([])
-  })
-
-  it('validateTimelineEvent：缺 statement（必选）→ warn', () => {
-    const warns = validateTimelineEvent('proposal.goal', { assumptions: ['x'] })
-    expect(warns.some((w) => w.includes('statement'))).toBe(true)
   })
 })
 
@@ -363,8 +390,9 @@ describe('proposal.* 事件（S3 接线断言——A-003/A-007）', () => {
     const completion = TIMELINE_EVENT_SPECS['proposal.completion']
     expect(plan.domain).toBe('proposal')
     expect(plan.role).toBe('assistant')
-    // A-007：ok 必选 + 形态字段可选（成功 summary/files；失败 reason）
-    expect(plan.detailKeys).toEqual(['ok', '?summary', '?files', '?reason'])
+    // A-007：ok 必选 + 形态字段可选（成功 goal/summary/files；失败 reason）
+    // P3b（ADR-024）：goal 进载荷（合并卡提议标题）
+    expect(plan.detailKeys).toEqual(['ok', '?goal', '?summary', '?files', '?reason'])
     expect(completion.domain).toBe('proposal')
     expect(completion.detailKeys).toEqual(
       expect.arrayContaining(['ok', '?summary', '?verification', '?pendingQuestions']),
@@ -515,14 +543,19 @@ describe('gate.denied（ADR-016——机制拒绝结构化）', () => {
 // 而非仅断言事件类型——时间线消费方（回放/审计/探针）可直接使用载荷。
 describe('deriveStateEvents（载荷语义——point/kind/reason/content）', () => {
   it('确认事件 point 与决策点一一对应（goal/plan/resolution）', () => {
-    const g = userConfirmed(initialState(), 'goal')
+    const g = userConfirmed(initialState(), 'goal') // P3b：goal 确认仅兼容壳（旧快照/单测可达）
     expect(
       deriveStateEvents(initialState(), g).find((e) => e.type === 'task.goal_confirmed')?.detail,
     ).toEqual({ point: 'goal' })
-    const p = userConfirmed(g, 'plan')
-    expect(deriveStateEvents(g, p).find((e) => e.type === 'task.plan_confirmed')?.detail).toEqual({
-      point: 'plan',
+    // P3b：plan 确认 fail-closed——置真实方案 pending 后确认
+    const gPending = setPending(g, 'plan', {
+      proposal: { goal: 'g', summary: 'p', files: [], assumptions: [], verificationPlan: [] },
+      since: 't',
     })
+    const p = userConfirmed(gPending, 'plan')
+    expect(
+      deriveStateEvents(gPending, p).find((e) => e.type === 'task.plan_confirmed')?.detail,
+    ).toEqual({ point: 'plan' })
     const r = userConfirmed(p, 'resolution')
     expect(
       deriveStateEvents(p, r).find((e) => e.type === 'task.resolution_confirmed')?.detail,

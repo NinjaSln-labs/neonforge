@@ -11,7 +11,7 @@
 // 注意：方案清单必须涵盖全部 42 个文件——计划外 write 会走授权卡（链停在等用户，测不到回合语义）。
 import { test, expect } from '@playwright/test'
 import { installMockBridge, chunk, toolCall } from './mockBridge'
-import { compose, goalConfirm, planPropose, startFromScratch } from './scenarios'
+import { compose, mergedPlanProposeLines, startFromScratch } from './scenarios'
 import { expectVisible } from '../helpers/assertions'
 
 test('长程无回合上限：42 轮持续有产出 → 正常交付（不被回合数打断）', async ({ page }) => {
@@ -26,8 +26,8 @@ test('长程无回合上限：42 轮持续有产出 → 正常交付（不被回
   const h = await installMockBridge(page, {
     project: 'none',
     script: compose(
-      goalConfirm('写 42 个文件'),
-      planPropose(planFiles),
+      // P3b（ADR-024）：合并单卡（goal 折入方案卡——一次确认后直接执行）
+      mergedPlanProposeLines('写 42 个文件', planFiles),
       rounds,
       // 完成声明：纯逻辑核验（mock 无 completion.verify）——'ls' 是系统可代跑的只读命令
       [
@@ -43,8 +43,6 @@ test('长程无回合上限：42 轮持续有产出 → 正常交付（不被回
     `,
   })
   await startFromScratch(page, '连续写 42 个文件')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10_000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10_000)
   await page.getByRole('button', { name: '确认执行' }).click()
 

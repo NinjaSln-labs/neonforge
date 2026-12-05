@@ -33,17 +33,25 @@ export const toolCall = {
   approveFiles: (summary: string, files: Array<{ path: string; reason: string }>): StreamChunk =>
     chunk.tool('approve-files', { summary, files }),
   checkCapability: (dir = '/test'): StreamChunk => chunk.tool('check-capability', { dir }),
-  // V1.5 S2：协议工具（propose_goal/propose_plan/report_completion/ask_user——A-017 并存测试 + Task 2.1 派生路径断言共用）
+  // V1.5 S2：协议工具（propose_plan/report_completion/ask_user——A-017 并存测试 + Task 2.1 派生路径断言共用）
+  // P3b（ADR-024）：propose_goal 已退场——proposePlan 的 goal 变为必填（合并卡标题）；
+  // proposeGoal 保留仅为「旧模型残留调用 → fail-closed 拦截」类测试构造非法调用。
   proposeGoal: (statement: string, assumptions: string[] = []): StreamChunk =>
     chunk.tool('propose_goal', { statement, ...(assumptions.length ? { assumptions } : {}) }),
   proposePlan: (
     summary: string,
     files: Array<{ path: string; reason: string }>,
-    extra: { assumptions?: string[]; verification_plan?: string[] } = {},
+    extra: {
+      assumptions?: string[]
+      verification_plan?: string[]
+      goal?: string
+    } = {},
   ): StreamChunk =>
     chunk.tool('propose_plan', {
       summary,
       files,
+      // P3b：goal 必填——未显式传时用 summary 兜底（既有测试单卡语义等价，显式合并卡用 mergedPlanPropose）
+      goal: extra.goal?.trim() ? extra.goal.trim() : summary,
       ...(extra.assumptions?.length ? { assumptions: extra.assumptions } : {}),
       ...(extra.verification_plan?.length ? { verification_plan: extra.verification_plan } : {}),
     }),

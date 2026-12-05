@@ -21,11 +21,10 @@ test('P1-6：strict 档普通批准只放行一次——同文件第二次写入
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：目标卡退场——goal 随 proposal.plan 提交（合并卡）
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '测试目标',
       summary: '单页方案',
       files: [{ path: '/test/app.ts', reason: '入口' }],
     }),

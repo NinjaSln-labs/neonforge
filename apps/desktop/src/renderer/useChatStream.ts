@@ -10,7 +10,6 @@ import {
   type CompletionClaim,
   type ConversationState,
   type DecisionKind,
-  type GoalProposal,
   type PlanProposal,
 } from '../domain/conversationState'
 import {
@@ -22,7 +21,13 @@ import {
   summarizeCapability,
   type StuckState,
 } from '../domain/agentLoop'
-import { PROTOCOL_TOOL_NAMES, decideProtocolToolCall } from '../domain/protocolTools'
+import {
+  PROTOCOL_TOOL_NAMES,
+  LEGACY_PROTOCOL_TOOL_NAMES,
+  LEGACY_GOAL_TOOL_GUIDANCE,
+  decideProtocolToolCall,
+  normalizePlanArgsLoose,
+} from '../domain/protocolTools'
 import { detectProposed } from '../domain/timeline'
 import type { Assumption } from '../domain/conversationState'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
@@ -86,6 +91,8 @@ export interface ApplyChunkDeps {
   onWorkingChange?: (working: boolean) => void
   planRejectNudgedRef: RefObject<boolean>
   planWasRejectedRef: RefObject<boolean>
+  /** P3b（ADR-024）：占位卡无可复用方案时的一次性 propose_plan 引导（每会话一次） */
+  planPlaceholderNudgedRef: RefObject<boolean>
   recentFilesExternal?: string[]
   researchProposeNudgedRef: RefObject<boolean>
   /** ADR-014：模型自报来源不可信——按本会话真实澄清/点选证据降级未命中来源 */
@@ -129,6 +136,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
     onWorkingChange,
     planRejectNudgedRef,
     planWasRejectedRef,
+    planPlaceholderNudgedRef,
     recentFilesExternal,
     researchProposeNudgedRef,
     sanitizeAssumptions,
@@ -205,7 +213,12 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       // 后续普通工具不再执行）。注意：只在 pending 分支置位——reject（乱序拒绝）/invalid（参数
       // 校验失败）分支不挂起（无决策点待确认——兄弟工具无「等确认」语义；A-017-3 测试覆盖 reject
       // 并存——read 照常执行）。suspendRoundRef 只对本轮生效（runChat 起点复位）。
-      if (PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name)) {
+      // P3b（ADR-024）：旧工具名前置拦截——propose_goal 已退场。回引导文本，不置 pending、
+      // 不执行、不挂起（fail-closed：不得产生无卡可点的决策点）。
+      if (LEGACY_PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name)) {
+        protocolResult = LEGACY_GOAL_TOOL_GUIDANCE
+        tlog('protocol.text_fallback', { marker: 'goal-tool-retired' }, 'system')
+      } else if (PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name)) {
         // S1-St-1：since 由调用方传入（事件层取时钟——纯函数不取时钟）
         const d = decideProtocolToolCall(
           stateRef.current,
@@ -215,24 +228,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         )
         if (d.action === 'pending') {
           const { kind, content } = d
-          if (kind === 'goal') {
-            const raw = content.proposal as GoalProposal
-            const p: GoalProposal = {
-              ...raw,
-              assumptions: sanitizeAssumptions(raw.assumptions),
-            }
-            tlog(
-              'proposal.goal',
-              {
-                statement: p.statement,
-                ...(p.assumptions.length > 0 ? { assumptions: p.assumptions } : {}),
-              },
-              'assistant',
-            )
-            suspendRoundRef.current = true
-            setPendingState('goal', { proposal: p, since: content.since })
-            protocolResult = '目标提议已提交——等待用户确认'
-          } else if (kind === 'plan') {
+          if (kind === 'plan') {
             const raw = content.proposal as PlanProposal
             const p: PlanProposal = {
               ...raw,
@@ -240,7 +236,12 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
             }
             tlog(
               'proposal.plan',
-              { ok: true, summary: p.summary, files: p.files.map((f) => f.path) },
+              {
+                ok: true,
+                ...(p.goal ? { goal: p.goal } : {}),
+                summary: p.summary,
+                files: p.files.map((f) => f.path),
+              },
               'assistant',
             )
             // ADR-023 快速路径：模型声明 intent=quick 且用户授权存在 → canAutoConfirmPlan 机械把关，
@@ -279,6 +280,9 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
               setPendingState('plan', { proposal: p, since: content.since })
               protocolResult = '执行方案提议已提交——等待用户确认执行'
             }
+          } else if (kind !== 'resolution') {
+            // P3b：goal 决策点退场——理论不可达（validate 已拦）；防御走 invalid 形
+            protocolResult = LEGACY_GOAL_TOOL_GUIDANCE
           } else {
             const p = content.proposal as CompletionClaim
             tlog(
@@ -404,34 +408,35 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         isSideEffectAction(c.name, String(c.args?.command ?? '')),
       )
       const userRequested: DecisionKind | undefined =
-        sideEffectPendingUi ||
-        (sideEffectAttemptedThisRound &&
-          stateRef.current.goalConfirmed &&
-          !stateRef.current.planConfirmed)
+        sideEffectPendingUi || (sideEffectAttemptedThisRound && !stateRef.current.planConfirmed)
           ? 'plan'
           : undefined
       const cardToShow = deriveDecisionPoint(stateRef.current, {}, [], userRequested)
       // V1.5-S4：此分支只剩「被拦副作用工具」的占位执行确认点（结构化提议由协议工具分支直接
       // setPendingState）。不再从文本解析 proposals、不再回搜文本【执行方案】——占位卡内容若需要，
-      // 只从历史 propose_plan **工具调用 args** 复用（结构化来源，经 decideProtocolToolCall 规范化）。
+      // 只从历史 propose_plan **工具调用 args** 复用（结构化来源，经宽松归一化）。
+      // P3b（ADR-024）：无可复用方案时**不造空卡**——空清单方案卡被确认后 sessionGate 空清单门
+      // 必然拦死所有 write；改为一次性引导催 propose_plan（与 plan-reject nudge 互斥）。
       if (cardToShow === 'plan' && stateRef.current.pending === 'none') {
         // 2026-12-01 S5 真机 P1-A：复用限定在当前任务边界内（见 findPlanProposalInCurrentTurn）。
-        const reused = findPlanProposalInCurrentTurn(messages, (args) => {
-          // 仅借规范化能力：以「目标已确认、方案未确认」探针态调用（不落状态）
-          const probe = decideProtocolToolCall(
-            { ...stateRef.current, goalConfirmed: true, planConfirmed: false },
-            'propose_plan',
-            args,
-            new Date().toISOString(),
+        const fallbackGoal = stateRef.current.confirmedGoalText
+        const reused = findPlanProposalInCurrentTurn(messages, (args) =>
+          normalizePlanArgsLoose(args, fallbackGoal),
+        )
+        if (reused) {
+          setPendingState('plan', { proposal: reused, since: new Date().toISOString() })
+        } else if (!planPlaceholderNudgedRef.current && !planWasRejectedRef.current) {
+          planPlaceholderNudgedRef.current = true
+          tlog(
+            'conversation.system_nudge',
+            { kind: 'protocol', source: 'plan-placeholder-missing' },
+            'system',
           )
-          return probe.action === 'pending' && probe.kind === 'plan'
-            ? (probe.content.proposal as PlanProposal)
-            : null
-        })
-        setPendingState('plan', {
-          ...(reused ? { proposal: reused } : {}),
-          since: new Date().toISOString(),
-        })
+          void sendRef.current?.({
+            silent: true,
+            text: '【系统提示·非用户发言】写入门已拦下——请立即调用 propose_plan（goal 一句话目标 + summary + files[{path,reason}] + verification_plan）提交方案并等待用户确认',
+          })
+        }
       }
       // P0-03（不变量 6）：文本【执行方案】只用于展示/决策内容，不并入 plannedFiles——
       // 文本降级不产生确认卡，提前并入会让 write 绕过用户确认自动放行。
@@ -457,18 +462,18 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       // 2026-08-14 冒烟回归修复（escalate 打断合法链）：**工具轮不参与停滞检测**——有工具调用 = 模型在活动；
       // 流 done 时工具执行可能未回填（卡仍 pending → 误判无进展 → escalate silent 打断 write 链 → 后续空回复）。
       // 工具链的停滞由 maybeContinue 重复检测 + depth 40 兜底；StuckDetector 只管「纯文本停住」
-      // research→propose（分析期窄恢复——不改 StuckDetector 门控）：连续纯 web≥2 → 催 propose_goal 一次
+      // research→propose（分析期窄恢复——不改 StuckDetector 门控）：连续纯 web≥2 → 催 propose_plan 一次
       {
         const toolNames = streamingRef.current.toolCalls.map((c) => c.name)
         const onlyWeb =
           toolNames.length > 0 && toolNames.every((n) => n === 'web_search' || n === 'web_fetch')
         if (onlyWeb) webOnlyStreakRef.current += 1
         else webOnlyStreakRef.current = 0
-        if (stateRef.current.goalConfirmed) {
+        if (stateRef.current.planConfirmed) {
           webOnlyStreakRef.current = 0
         } else {
           const rp = shouldNudgeProposeAfterResearch({
-            goalConfirmed: stateRef.current.goalConfirmed,
+            planConfirmed: stateRef.current.planConfirmed,
             pending: stateRef.current.pending,
             toolNamesThisTurn: toolNames,
             webOnlyStreak: webOnlyStreakRef.current,
@@ -485,18 +490,14 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           }
         }
       }
-      if (
-        stateRef.current.goalConfirmed &&
-        stateRef.current.pending === 'none' &&
-        streamingRef.current.toolCalls.length === 0
-      ) {
+      if (stateRef.current.pending === 'none' && streamingRef.current.toolCalls.length === 0) {
+        // ……纯文本收尾门（P3b：不再要求任何确认位——plan 拒绝后双位皆假、仍需重提引导）
         // 2026-12-02 审计（留待项收口）：本门保证 toolCalls 恒为空——块内一切从 toolCalls 派生的
         // 逻辑（toolNames 恒 []、两个 forEach 永不执行、evaluateTurnProgress 收到空数组）都是空操作，
         // 已删除；只保留**不依赖 toolCalls** 的判定（two nudge 的输入改为显式空数组）。
         // 工具轮本就不进入此块（注释见上方「工具轮不参与停滞检测」）。
         if (!stateRef.current.planConfirmed) {
           const rp = shouldNudgeProposeAfterPlanReject({
-            goalConfirmed: stateRef.current.goalConfirmed,
             planConfirmed: stateRef.current.planConfirmed,
             pending: stateRef.current.pending,
             planWasRejected: planWasRejectedRef.current,
@@ -574,10 +575,11 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         textFallbackCountRef.current++
         // 按标记类型给针对性引导（目标/方案/完成各自对应工具）
         const guideByMarker = (m: string): string => {
+          // P3b（ADR-024）：goal 文本标记 → 引导 propose_plan（合并卡——goal 必填）
           if (m === 'goal')
-            return '请改用 propose_goal 工具提交目标提议（statement 一句话准确目标 + assumptions 列假设）'
+            return '请改用 propose_plan 工具提交方案（goal 一句话目标 + summary + files[{path,reason}] + verification_plan）——一张合并卡同时确认目标与方案'
           if (m === 'plan')
-            return '请改用 propose_plan 工具提交执行方案（summary + files[{path,reason}] + assumptions + verification_plan）'
+            return '请改用 propose_plan 工具提交执行方案（goal + summary + files[{path,reason}] + assumptions + verification_plan）'
           return '请改用 report_completion 工具提交完成声明（summary + verification[{command,output,passed}] + pending_questions）'
         }
         const firstMarker = fallbackMarkers[0]
@@ -630,7 +632,11 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
         let result: string | undefined
         // V1.5 S1 Task 1.3：协议工具分支（须在 approve-files 特例之前——虚拟工具不真实执行，
         // 判定在事件层已完成，此处只落卡状态/结果文本——updater 纯函数，StrictMode 双调安全）
+        // P3b（ADR-024）：退场工具名同样视为虚拟（不执行、结果 = 引导文本）
         if (PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name)) {
+          status = 'done'
+          result = protocolResult
+        } else if (LEGACY_PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name)) {
           status = 'done'
           result = protocolResult
         } else if (chunk.toolCall.name === 'approve-files') {
@@ -670,6 +676,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
       chunk.type === 'tool-call' &&
       chunk.toolCall &&
       !PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name) &&
+      !LEGACY_PROTOCOL_TOOL_NAMES.has(chunk.toolCall.name) &&
       chunk.toolCall.name !== 'approve-files'
     ) {
       const tc = chunk.toolCall

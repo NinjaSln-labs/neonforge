@@ -100,7 +100,9 @@ export function useMessageStore({
         // ADR-014：旧消息快照也必须经过与任务快照相同的校验/归一化——
         // 否则字符串/非法 source 会以 Assumption[] 类型进入状态并污染持久化
         const dc = normalizeDecisionContent(snapshot.messages[i].decisionContent)
-        if (dc) {
+        // P3b（ADR-024）：目标卡已退场——旧消息快照里的 kind:'goal' 一律跳过
+        // （否则恢复出一条无卡可点的永久冻结 pending）
+        if (dc && dc.kind !== 'goal') {
           setPendingState(dc.kind, {
             since: dc.since,
             ...(dc.proposal ? { proposal: dc.proposal } : {}),

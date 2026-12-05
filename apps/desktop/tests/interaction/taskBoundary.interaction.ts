@@ -27,14 +27,13 @@ test('新任务：清空目标/方案确认位与主进程计划门，重新弹�
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并卡（propose_plan 带 goal——首任务即可确认）
   await expect(
     page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
   ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '做一个待办应用',
       summary: '单页方案',
       files: [{ path: '/test/app.ts', reason: '入口' }],
     }),
@@ -42,21 +41,34 @@ test('新任务：清空目标/方案确认位与主进程计划门，重新弹�
   ])
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
-  await page.waitForTimeout(300)
+  // P3b 时序：卡按钮的固定文案要经 send 队列落到 message_sent（模型回合收口 ~500ms 后才放行），
+  // 点「新问题」会中止在途回合——排队中的卡文案随回合放弃被丢弃（stopGeneration 只回填用户草稿）。
+  // 先等它落地，再发起边界操作——否则本用例拿不到「确认，按方案执行」的发送记录。
+  await expect
+    .poll(
+      async () =>
+        (
+          (await h.readCapture<Array<{ type: string; detail?: Record<string, unknown> }>>(
+            '__nfBoundary',
+          )) ?? []
+        ).some(
+          (e) => e.type === 'conversation.message_sent' && e.detail?.content === '确认，按方案执行',
+        ),
+      { timeout: 10000, intervals: [100] },
+    )
+    .toBe(true)
 
   // 新问题 = 新任务边界（原实现只换 sessionId/清消息，确认位与主进程计划清单残留）
   await page.getByRole('button', { name: '新问题' }).click()
   await expect.poll(async () => (await h.planConfirmedCalls()).at(-1)).toBe(false)
 
   await sendChat(page, '换一个新目标')
-  await h.emit([chunk.tool('propose_goal', { statement: '换一个新目标' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expect(
     page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
   ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '换一个新目标',
       summary: '新方案',
       files: [{ path: '/test/new.ts', reason: '入口' }],
     }),
@@ -74,7 +86,7 @@ test('新任务：清空目标/方案确认位与主进程计划门，重新弹�
   expect(new Set(created.map((e) => e.detail?.session)).size).toBeGreaterThanOrEqual(2)
   const cards =
     (await h.readCapture<Array<{ detail?: { card?: string; action?: string } }>>('__nfCards')) ?? []
-  expect(cards.some((e) => e.detail?.card === 'goal' && e.detail?.action === 'confirm')).toBe(true)
+  // P3b（ADR-024）：目标卡退场——只余合并执行卡（card.resolved card='execution'）确认
   expect(cards.some((e) => e.detail?.card === 'execution' && e.detail?.action === 'confirm')).toBe(
     true,
   )
@@ -112,18 +124,18 @@ test('新任务：清空目标/方案确认位与主进程计划门，重新弹�
   // execution.forced/released（mode/reason 可回放）、execution.force_input（planned/produced/projectFiles
   // 三集合快照 + goalAchieved）、conversation.message_sent（用户原文，按钮确认文本亦为一次 send）、
   // problem.snapshot_updated（目标确认回写台账——field=goal）
-  const goalProps = boundary.filter((e) => e.type === 'proposal.goal')
-  expect(goalProps.map((e) => e.detail?.statement)).toEqual(['做一个待办应用', '换一个新目标'])
-  expect(goalProps.every((e) => !('assumptions' in (e.detail ?? {})))).toBe(true)
+  // P3b（ADR-024）：proposal.goal 事件退场——目标文本进 proposal.plan 载荷（?goal）
+  expect(boundary.filter((e) => e.type === 'proposal.goal')).toHaveLength(0)
   const planProps = boundary.filter((e) => e.type === 'proposal.plan')
   expect(planProps.map((e) => e.detail?.summary)).toEqual(['单页方案', '新方案'])
+  expect(planProps.map((e) => e.detail?.goal)).toEqual(['做一个待办应用', '换一个新目标'])
   expect(planProps.map((e) => e.detail?.files)).toEqual([['/test/app.ts'], ['/test/new.ts']])
   expect(planProps.every((e) => e.detail?.ok === true)).toBe(true)
   const textMsgs = boundary.filter((e) => e.type === 'conversation.message_sent')
   expect(textMsgs.every((e) => typeof e.detail?.content === 'string')).toBe(true)
   expect(textMsgs.some((e) => e.detail?.content === '做个待办应用')).toBe(true)
   expect(textMsgs.some((e) => e.detail?.content === '换一个新目标')).toBe(true)
-  expect(textMsgs.some((e) => e.detail?.content === '确认，目标清楚了')).toBe(true)
+  // P3b：合并卡确认文案（目标版文案随目标卡退场）
   expect(textMsgs.some((e) => e.detail?.content === '确认，按方案执行')).toBe(true)
   const forceInputs = boundary.filter((e) => e.type === 'execution.force_input')
   expect(forceInputs.length).toBeGreaterThanOrEqual(1)

@@ -12,7 +12,7 @@ import { useTrustPolicy } from './useTrustPolicy'
 import { cleanContent, stripMarkdown } from './textClean'
 // P1-05 阶段 1：纯格式化/展示辅助（工具卡文案、假设列表、协议信号、行动承诺判定）
 import { fmtToolArgs, fmtToolResult, hasProtoCall } from './conversationFormat'
-import { GoalConfirmCard, PlanConfirmCard, ResolutionConfirmCard } from './DecisionCards'
+import { PlanConfirmCard, ResolutionConfirmCard } from './DecisionCards'
 import { ConversationComposer } from './ConversationComposer'
 import type { SendFn } from './sendOptions'
 // P1-05 阶段 4b/4c：流式事件与应用层轮次编排（历史构建/错误分类/系统提示词随 hook 内聚）
@@ -26,14 +26,13 @@ import { initialStuckState } from '../domain/agentLoop'
 import {
   isSideEffectAction,
   type CompletionClaim,
-  type GoalProposal,
   type PlanProposal,
 } from '../domain/conversationState'
 // S2 提议解析/历史构建已随 P1-05 阶段 4b 迁入 useChatStream.ts / conversationHistory.ts
 import { resolveSandboxPath } from '../domain/sandboxPath'
 import { validateProtocolArgs } from '../domain/protocolTools'
 // 2026-08-15 Q1a+Q2：状态机转换单点封装（写路径唯一入口）
-import { useConversationState } from './useConversationState'
+import { useConversationState, type PlanConfirmResult } from './useConversationState'
 // 2026-08-15 Q1b：工具授权 handler 封装（组件瘦身）
 import { useToolApproval } from './useToolApproval'
 import { QuickTaskBar } from './QuickTaskBar'
@@ -115,14 +114,11 @@ export default function ConversationPanel({
   onExternalConsumed,
   onToolResult,
   onUserMessage,
-  onGoalConfirmed,
   onPlanConfirmed,
   onTurnSettled,
   taskId,
-  onGoalRejected,
   onPlanRejected,
   onTaskStateRestored,
-  goalConfirmed,
   planConfirmed,
   goalSeq,
   recentFilesExternal,
@@ -145,20 +141,21 @@ export default function ConversationPanel({
   onExternalConsumed?: () => void
   onToolResult?: (r: { name: string; file?: string; ok: boolean }) => void
   onUserMessage?: (text: string) => void
-  // 2026-08-04：目标确认回写——模型输出【目标确认：xxx】→ 上报 MainWorkspace（更新台账标题/快照 + 项目 README）
-  // 2026-08-07 无阶段重构 S4：onRequirementConfirmed → onGoalConfirmed / requirementConfirmed → goalConfirmed + planConfirmed
-  onGoalConfirmed?: (title: string) => void
+  // P3b（ADR-024）：目标卡退场——onGoalConfirmed 已无消费方（goal 确认路径只余旧快照兼容，
+  // 回写职责并入 onPlanConfirmed 的 PlanConfirmResult.goal）；prop 删除
   /** 2026-11-30：本回合收口（成功/失败）——队列任务据此收口（见 MainWorkspace.handleTurnSettled） */
   onTurnSettled?: (failed: boolean) => void
   /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1 此前 taskId 恒空） */
   taskId?: string | null
-  onPlanConfirmed?: () => void // 2026-08-07 执行确认卡【确认执行】→ MainWorkspace setExecutionConfirmed（结构化确认——替代确认词）
+  /** P3b（ADR-024）：方案合并卡【确认执行】→ MainWorkspace 镜像/任务边界（消费 PlanConfirmResult） */
+  onPlanConfirmed?: (info?: PlanConfirmResult) => void
   // 2026-08-15 D1：拒绝路径对称回调（MainWorkspace 渲染镜像回退——修复「拒绝被 effect 反转」双权威缺陷）
-  onGoalRejected?: () => void
+  // P3b（ADR-024）：目标卡退场——onGoalRejected 已无消费方（goal 拒绝只在旧快照兼容路径派生，
+  // 镜像回退由 onPlanRejected 的双清覆盖）；prop 删除
   onPlanRejected?: () => void
   // ADR-013：任务快照恢复（确认位）→ MainWorkspace 渲染镜像同步（领域权威在 stateRef）
   onTaskStateRestored?: (state: { goalConfirmed: boolean; planConfirmed: boolean }) => void
-  goalConfirmed?: boolean // 2026-08-06 需求阶段门控（无阶段重构 S4：目标确认）：用户确认（MainWorkspace state）→ 渲染镜像（状态机权威在 stateRef）
+  // P3b（ADR-024）：目标卡退场——goalConfirmed 镜像 prop 不再需要（渲染守卫一律读 stateRef 权威）
   planConfirmed?: boolean // 2026-08-07 无阶段重构 S4：执行确认（ExecutionConfirmCard——目标确认后用户确认执行方案）
   goalSeq?: number // 2026-08-07 无阶段重构 S4：目标确认次数——每次确认 = 任务边界（clearTrust 驱动）
   recentFilesExternal?: string[]
@@ -250,10 +247,11 @@ export default function ConversationPanel({
   // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
   const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
   // P1-3-4（2026-11-30）：文本确认 → 卡按钮同源回调（props 只能在 hook 之后读取——ref 迟绑定）
-  const onGoalConfirmedRef = useRef<((title: string) => void) | undefined>(onGoalConfirmed)
   const onTurnSettledRef = useRef<((failed: boolean) => void) | undefined>(onTurnSettled)
   const taskIdRef = useRef<string | null>(taskId ?? null)
-  const onPlanConfirmedRef = useRef<(() => void) | undefined>(onPlanConfirmed)
+  const onPlanConfirmedRef = useRef<((info?: PlanConfirmResult) => void) | undefined>(
+    onPlanConfirmed,
+  )
   // 2026-11-29（P1-3-2）：已处理的 stopRequest 计数（避免重复触发）
   const stopSeenRef = useRef(0)
   // 2026-08-06 DDD 落地（progress-aware 卡住检测——领域层状态）：连续无进展计数 + 升级次数（不可变 StuckState）+ 已读文件集合
@@ -263,6 +261,8 @@ export default function ConversationPanel({
   const researchProposeNudgedRef = useRef(false)
   const planWasRejectedRef = useRef(false)
   const planRejectNudgedRef = useRef(false)
+  // P3b（ADR-024）：占位卡无可复用方案时的一次性 propose_plan 引导
+  const planPlaceholderNudgedRef = useRef(false)
   // S5：toolsAvailable 能力快照（require-advance 前提——工具不可用时逼「推进」不逼调工具；
   // 由 check-capability 结果更新；无检测记录默认 true——工具总是可用）
   const capReadyRef = useRef(true)
@@ -294,11 +294,9 @@ export default function ConversationPanel({
   } = useConversationState({
     emit: (type, detail) => tlog(type, detail, 'system'),
     // BC-14：方案确认 → 验收标准从 verificationPlan 派生（权威记录在 main；无来源记录为空）
+    // P3b（ADR-024）：清单同步已移入 hook（syncPlanBoundary——原子边界通道），这里只做验收派生
+    // （必须发生在 onTaskBoundary 的 acceptance.clear 之后——hook 的时序保证）。
     onPlanConfirmed: (plan) => {
-      // ADR-015：方案确认即记录清单（planConfirmed）——main 委托边界二次校验的权威数据源。
-      // 注意：不置 approve-files 的 approved（避免把方案确认变成批量批准；恢复时 filesApproved 不被误置）。
-      const files = (plan.files ?? []).map((f) => trustPath(f.path))
-      if (files.length > 0) void window.neonforge.plannedFiles?.addPlan?.(files)
       void window.neonforge.acceptance?.derive(
         sessionId,
         plan.verificationPlan ?? [],
@@ -306,6 +304,9 @@ export default function ConversationPanel({
       )
     },
     onTaskBoundary: () => {
+      // P3b：main 清单/信任/快照边界已由 hook 的原子 IPC 承担——本回调只清 renderer 本地
+      // 任务级信任与跨任务数据（acceptance/changeset）
+      clearTaskLocalState()
       void window.neonforge.acceptance?.clear(sessionId)
       void window.neonforge.changeset?.clear(sessionId)
     },
@@ -389,13 +390,13 @@ export default function ConversationPanel({
   // 消息列表不可控（compaction 阈值 100+ 条），每渲染 O(n²) 不可接受；此方案 O(n) 一次 + 渲染 O(1) 查表）
   const lastSignalIdx = useMemo(() => {
     let exec = -1
-    let goal = -1
     let achieve = -1
     for (let k = messages.length - 1; k >= 0; k--) {
       const x = messages[k]
       if (x.role !== 'assistant') continue
-      // V1.5 S2 A-017：信号消息定位识别协议工具（propose_goal/propose_plan/report_completion）——
+      // V1.5 S2 A-017：信号消息定位识别协议工具（propose_plan/report_completion）——
       // 协议工具置 pending 后卡挂在该消息下（文本探测只认标记——协议路径消息无标记 → 卡不弹缺口）
+      // P3b（ADR-024）：goal 信号退场（目标卡已删除——合并卡只认 propose_plan）
       if (
         exec === -1 &&
         (hasProtoCall(x, 'propose_plan') ||
@@ -404,11 +405,10 @@ export default function ConversationPanel({
           ))
       )
         exec = k
-      if (goal === -1 && hasProtoCall(x, 'propose_goal')) goal = k
       if (achieve === -1 && hasProtoCall(x, 'report_completion')) achieve = k
-      if (exec !== -1 && goal !== -1 && achieve !== -1) break
+      if (exec !== -1 && achieve !== -1) break
     }
-    return { exec, goal, achieve }
+    return { exec, achieve }
   }, [messages])
   // 用户确认/拒绝（MainWorkspace state = 展示镜像——不再从 prop 同步状态机，防拒绝被反转；D1 2026-08-15）
   // 2026-08-14 审计发现：原 useEffect 只同步 true 方向——拒绝（userRejected 只改 stateRef）后 prop 仍 true
@@ -445,11 +445,13 @@ export default function ConversationPanel({
   }, [stopRequest])
   // 2026-08-04 授权架构 v4：任务边界 = 目标确认（新目标任务开始）——清除任务级信任（授权自动收回）
   // 2026-08-07 无阶段重构 S4：原 stageAdvance?.seq（阶段推进）→ goalSeq（目标确认次数——每次确认 = 任务边界，覆盖首确认与后续新任务）
+  // P3b（ADR-024）：goalSeq 现在由「新任务方案确认」驱动；此处只清 renderer 本地
+  // （main 清单/信任已由 hook 的原子 IPC 完成——重复 reset 会把刚同步的清单清掉）
   const lastGoalSeqRef = useRef(goalSeq ?? 0)
   useEffect(() => {
     const seq = goalSeq ?? 0
     // P1 修复：仅「goalseq 增加」才是新任务边界；组件重挂载（Tab 切换/会话恢复）不得清空任务信任与计划快照
-    if (seq > lastGoalSeqRef.current) clearTrust()
+    if (seq > lastGoalSeqRef.current) clearTaskLocalState()
     lastGoalSeqRef.current = seq
   }, [goalSeq])
   // 2026-08-07 无阶段重构修复（执行确认卡删除——dock 顶部全清，用户「最上面的那块都不需要了」）：
@@ -539,6 +541,7 @@ export default function ConversationPanel({
     onWorkingChange,
     planRejectNudgedRef,
     planWasRejectedRef,
+    planPlaceholderNudgedRef,
     recentFilesExternal,
     researchProposeNudgedRef,
     sanitizeAssumptions: (assumptions) =>
@@ -588,8 +591,7 @@ export default function ConversationPanel({
     onUserMessage,
     onWorkingChange,
     // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
-    onGoalConfirmed: (title) => onGoalConfirmedRef.current?.(title),
-    onPlanConfirmed: () => onPlanConfirmedRef.current?.(),
+    onPlanConfirmed: (info) => onPlanConfirmedRef.current?.(info),
     onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
     taskIdRef,
     pendingSendRef,
@@ -621,7 +623,6 @@ export default function ConversationPanel({
   // 2026-11-29（P1-3-2）：停止入口绑定——stopRequest effect 经 ref 调用，不依赖 hook 顺序
   stopGenerationRef.current = stopGeneration
   // P1-3-4：文本确认路径要复用卡按钮的组件层回调（props 在 hook 调用之后才可用——ref 迟绑定）
-  onGoalConfirmedRef.current = onGoalConfirmed
   onPlanConfirmedRef.current = onPlanConfirmed
   onTurnSettledRef.current = onTurnSettled
   taskIdRef.current = taskId ?? null
@@ -639,18 +640,25 @@ export default function ConversationPanel({
     taskTrustRef.current = [...taskTrustRef.current, p]
     setTaskTrust(taskTrustRef.current)
   }
-  const clearTrust = (): void => {
+  // P3b（ADR-024）：本地任务级清理（信任集合/幂等标记/一次性引导旗标）——不含 main 清单重置
+  // （main 边界已由 hook 的原子 IPC（resetTaskPlan）承担；此处重复 reset 会把刚同步的清单清掉）。
+  const clearTaskLocalState = (): void => {
     taskTrustRef.current = []
     setTaskTrust([])
     webOnlyStreakRef.current = 0
     researchProposeNudgedRef.current = false
     planWasRejectedRef.current = false
     planRejectNudgedRef.current = false
+    planPlaceholderNudgedRef.current = false
     evidenceGuideCountRef.current = 0
     evidenceReportNudgedRef.current = false
     // 2026-08-05：阶段推进 = 任务边界；2026-08-07 无阶段重构 S4/S5：目标确认（goalSeq）= 任务边界——approve-files 幂等标记同步重置（新任务需重新规划授权）
     // 2026-08-14 S2：状态机字段（完整任务边界重置由 userConfirmed('goal') 承担——此处仅即时清幂等标记）
     setFilesApproved(false)
+  }
+  // 用户手动「清除信任」按钮（仍需要撤销 main 侧清单/批准事实）
+  const clearTrust = (): void => {
+    clearTaskLocalState()
     // 2026-08-15 D2：任务边界同步 main（filesApprovedRef 复位——否则跨任务 write 规划门控失效）
     // D3（ADR-005）：PlannedFiles 权威在 main——任务边界经 planned-files:reset 同步落盘
     try {
@@ -882,7 +890,6 @@ export default function ConversationPanel({
                 const dc = stateRef.current.decisionContent
                 const dcKind = dc?.kind ?? null
                 // P1-05 阶段 2：确认卡只接收快照（不再在卡组件内读 stateRef）
-                const goalDc = dc?.kind === 'goal' ? (dc.proposal as GoalProposal) : null
                 const planDc = dc?.kind === 'plan' ? (dc.proposal as PlanProposal) : null
                 const resolutionClaim =
                   dc?.kind === 'resolution' ? (dc.proposal as CompletionClaim) : null
@@ -917,52 +924,15 @@ export default function ConversationPanel({
                 if (!dcKind && !execSignal) return null
                 return (
                   <>
-                    {/* #7（ADR-006）：dcKind==='goal' 渲染去掉 !goalConfirmed——换目标提议（goal 已确认后新【目标确认】）
-                        也渲染目标卡（决策点由领域层派生——setPending 已置 decisionContent；再确认=新任务边界）*/}
-                    {dcKind === 'goal' && i === lastSignalIdx.goal && i !== rejectedCardIdx.goal ? (
-                      <GoalConfirmCard
-                        statement={goalDc?.statement || initialPrompt || '你描述的目标'}
-                        assumptions={goalDc?.assumptions ?? []}
-                        onConfirm={() => {
-                          // 先取快照 statement 再 confirm（confirm 清 decisionContent——时序）
-                          const confirmedGoal = goalDc?.statement || initialPrompt || '目标已确认'
-                          confirm('goal')
-                          tlog('card.resolved', { card: 'goal', action: 'confirm' }, 'system')
-                          onGoalConfirmed?.(confirmedGoal)
-                          void sendRef.current({ text: '确认，目标清楚了', fromCard: true })
-                        }}
-                        onReject={(reason) => {
-                          // 2026-11-24 审计：原因由 RejectReasonPicker 选择（设计 02）——不再硬编码 direction
-                          reject('goal', reason)
-                          setRejectedCardIdx((p) => ({ ...p, goal: i }))
-                          tlog(
-                            'card.rejected',
-                            { card: 'goal', action: 'reject', reason: reason.kind },
-                            'system',
-                          )
-                          onGoalRejected?.()
-                          void sendRef.current({ text: '目标需要重新描述一下', fromCard: true })
-                        }}
-                      />
-                    ) : null}
                     {/* 触发：领域状态（dcKind==='plan'——结构化方案快照）或占位卡信号（execSignal——write 被拦截
                         后的执行确认面；V1.5-S4 起文本征询 execFallback 已退场）。拒绝后由 rejectedCardIdx 抑制
                         （无快照卡）——结构化卡（dcKind）拒绝后经领域状态自然消失 */}
-                    {(dcKind === 'plan' || execSignal) &&
-                    // 2026-12-05 ADR-023：同授权卡——读领域权威不读镜像 prop（快速路径自动确认只
-                    // 推进领域状态；回退卡片时镜像 goalConfirmed 恒 false，读 prop 会让回退卡
-                    // 有卡无按钮）。人工路径下两者等价（handleGoalConfirmed 镜像同步置 true）。
-                    !!stateRef.current.goalConfirmed &&
-                    // 2026-11-23 真机 reject-goal：方案确认后模型再次 propose_plan（确认位仍为 true）——
-                    // 协议层「重复提议幂等覆盖」会置 pending=plan + dcKind 快照；若这里仍要求 !planConfirmed，
-                    // 卡不渲染而 pending 冻结 → 死锁。结构化方案快照（dcKind==='plan'）按「新提议需再确认」
-                    // 渲染（与 ADR-006 目标重提议对称）；信号兜底/占位卡仍只在方案未确认时显示。
-                    (!planConfirmed || dcKind === 'plan') &&
-                    // 2026-12-05 ADR-023 修复（mock 探针实抓）：原条件 pending !== 'none' 过宽——
-                    // 快速路径 confirmed 方案后，bash 授权卡 pending='approval' 期间，本消息的
-                    // propose_plan 协议调用仍命中 execSignal（hasPlan）→ 占位方案卡与授权卡同屏
-                    // （用户看到一张没有对应决策点的方案卡）。触发判定收严为 pending==='plan'
-                    // （A-004 语义：pending + 快照才是弹卡唯一依据；占位卡 = write 被拦后的 plan pending）。
+                    {(dcKind === 'plan' || (execSignal && !planConfirmed)) &&
+                    // P3b（ADR-024）：合并单卡——不要求任何确认位前置（首任务首次方案卡即可渲染）；
+                    // 2026-11-23 真机 reject-goal 的「新提议需再确认」语义由 dcKind==='plan' 分支保留
+                    // （信号兜底/占位卡仍只在方案未确认时显示）。
+                    // 2026-12-05 ADR-023 修复（mock 探针实抓）：pending==='plan' 收严——授权卡
+                    // （pending='approval'）与方案卡不同屏（P1-21 由 pending 值域互斥保证）。
                     stateRef.current.pending === 'plan' &&
                     ((execSignal && i === lastSignalIdx.exec) ||
                       (lastSignalIdx.exec === -1 && isLastAssistant && !hasCandidates)) &&
@@ -970,11 +940,13 @@ export default function ConversationPanel({
                       <PlanConfirmCard
                         proposal={planDc}
                         onConfirm={() => {
-                          confirm('plan')
+                          void confirm('plan').then((res) => {
+                            if (res && 'plan' in res) onPlanConfirmed?.(res)
+                          })
                           planWasRejectedRef.current = false
                           planRejectNudgedRef.current = false
+                          planPlaceholderNudgedRef.current = false
                           tlog('card.resolved', { card: 'execution', action: 'confirm' }, 'system')
-                          onPlanConfirmed?.()
                           void sendRef.current({ text: '确认，按方案执行', fromCard: true })
                         }}
                         onReject={(reason) => {
@@ -1199,7 +1171,7 @@ export default function ConversationPanel({
                       {/* 2026-08-04 规划级授权（用户「一次性要授权」）：计划文件清单卡——模型动手前列出全部文件 → 一次批准整批（后续 write/edit 自动放行） */}
                       {/* 2026-08-14 用户实测：授权卡与确认卡互斥——目标未确认时不渲染（副作用工具已被 canExecute 拦截不执行；渲染保险防残留） */}
                       {/* 2026-11-30 全量审计 P1-21：与下方授权卡同源——其它决策点待定时不渲染（见该处注释） */}
-                      {stateRef.current.goalConfirmed &&
+                      {stateRef.current.planConfirmed &&
                         tc.status === 'file-approval' &&
                         (stateRef.current.pending === 'none' ||
                           stateRef.current.pending === 'approval') && (
@@ -1254,11 +1226,12 @@ export default function ConversationPanel({
                           只读访问不产生副作用，不受「目标确认」语义保护；副作用工具（write/edit/
                           bash/外网 GET）仍保持 goalConfirmed 守卫（P1-21：防方案未确认时绕过 pending 门）。 */}
                       {/* 2026-12-05 ADR-023 修复（mock 探针实抓）：守卫读**领域权威**
-                          stateRef.current.goalConfirmed，不读 MainWorkspace 的镜像 prop。
+                          stateRef.current.planConfirmed，不读 MainWorkspace 的镜像 prop。
                           快速路径自动确认只推进领域状态（autoConfirmPlan），镜像 prop 只在
-                          「点目标卡」回调里置位——读 prop 会让轻任务里危险 bash 的授权卡
-                          有卡无按钮（用户看到「需要你批准」却点不了「允许执行」，回合冻结）。 */}
-                      {(stateRef.current.goalConfirmed ||
+                          「点确认卡」回调里置位——读 prop 会让轻任务里危险 bash 的授权卡
+                          有卡无按钮（用户看到「需要你批准」却点不了「允许执行」，回合冻结）。
+                          P3b（ADR-024）：门从 goalConfirmed 改为 planConfirmed（方案确认蕴含两者）。 */}
+                      {(stateRef.current.planConfirmed ||
                         !isSideEffectAction(tc.name, String(tc.args?.command ?? ''))) &&
                         tc.status === 'need-approval' &&
                         (stateRef.current.pending === 'none' ||
@@ -1390,20 +1363,16 @@ export default function ConversationPanel({
                   onClick={() => {
                     // UAT 二轮真机（2026-09-07）：强制卡确认后必须续转——仅 confirm 不 send 会让
                     // 流程停滞（用户点完卡无反馈，模型回合不再触发）。按 underlying 对齐普通卡续转。
-                    confirm('system_clarify')
+                    // P3b（ADR-024）：underlying 值域只剩 plan/resolution——goal 分支删除。
+                    void confirm('system_clarify').then((res) => {
+                      if (res && 'plan' in res) onPlanConfirmed?.(res)
+                    })
                     tlog('card.resolved', { card: 'system_clarify', action: 'confirm' }, 'system')
                     const u = prop?.underlying
-                    const confirmText =
-                      u === 'goal'
-                        ? '确认，目标清楚了'
-                        : u === 'plan'
-                          ? '确认，按方案执行'
-                          : '确认，继续'
-                    if (u === 'goal') onGoalConfirmed?.(prop?.statement ?? '目标已确认')
-                    else if (u === 'plan') {
+                    const confirmText = u === 'plan' ? '确认，按方案执行' : '确认，继续'
+                    if (u === 'plan') {
                       planWasRejectedRef.current = false
                       planRejectNudgedRef.current = false
-                      onPlanConfirmed?.()
                     }
                     void sendRef.current({ text: confirmText, fromCard: true })
                   }}
@@ -1425,7 +1394,7 @@ export default function ConversationPanel({
                       'system',
                     )
                     void sendRef.current({
-                      text: prop?.underlying === 'plan' ? '方案需要调整' : '目标需要重新描述一下',
+                      text: prop?.underlying === 'resolution' ? '还需确认' : '方案需要调整',
                     })
                   }}
                 >
@@ -1442,17 +1411,10 @@ export default function ConversationPanel({
                     // 绕过逐次授权（V2 structured-clarify 边界：澄清不得成为 DecisionPoint/pending）。
                     // 待授权调用保留卡片，用户仍可逐项/合并（低危）批准。
                     const u = prop?.underlying
-                    const confirmText =
-                      u === 'goal'
-                        ? '确认，目标清楚了'
-                        : u === 'plan'
-                          ? '确认，按方案执行'
-                          : '确认，继续'
-                    if (u === 'goal') onGoalConfirmed?.(prop?.statement ?? '目标已确认')
-                    else if (u === 'plan') {
+                    const confirmText = u === 'plan' ? '确认，按方案执行' : '确认，继续'
+                    if (u === 'plan') {
                       planWasRejectedRef.current = false
                       planRejectNudgedRef.current = false
-                      onPlanConfirmed?.()
                     }
                     void sendRef.current({ text: confirmText, fromCard: true })
                   }}

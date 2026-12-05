@@ -45,21 +45,19 @@ test('T0 自测 1：根因3 重搭——manualEmit + forceTool/approved 捕获 +
   // 等 send 的流式消息创建（send 是 async——updater 找不到 streaming 消息时 emit 会被丢弃；
   // expectAssistantMsg『搭档处理中』在多消息场景 strict 冲突——用 thinking 空体类精确定位）
   await waitStreaming(page, 10000)
-  await h.emit([toolCall.proposeGoal('做一个能打开的网页射击游戏'), chunk.done()])
-  // 目标确认卡 → 点「确认目标」（同事件触发 send「确认，目标清楚了」）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expectText(page.locator('.nf-chat__list'), '确认，目标清楚了', 10000)
-  // 等 send 的流式消息创建（send 是 async——click 完成时消息可能未 push，emit 会被丢弃）
-  await waitStreaming(page, 5000)
+  // P3b（ADR-024）：合并单卡——首轮即 propose_plan（goal 折入）
   await h.emit([
-    toolCall.proposePlan('先做能玩的第一版。', [
-      { path: 'game.js', reason: '主逻辑' },
-      { path: 'index.html', reason: '页面' },
-    ]),
+    toolCall.proposePlan(
+      '先做能玩的第一版。',
+      [
+        { path: 'game.js', reason: '主逻辑' },
+        { path: 'index.html', reason: '页面' },
+      ],
+      { goal: '做一个能打开的网页射击游戏' },
+    ),
     chunk.done(),
   ])
-  // 方案卡 → 点「确认执行」
+  // 合并卡 → 点「确认执行」
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   await expectText(page.locator('.nf-chat__list'), '确认，按方案执行', 10000)
@@ -84,9 +82,8 @@ test('T0 自测 1：根因3 重搭——manualEmit + forceTool/approved 捕获 +
       '__nfToolTlog',
     )) ?? []
   const reqs = evts.filter((e) => e.type === 'tool.requested').map((e) => e.detail?.name)
-  expect(reqs).toEqual(
-    expect.arrayContaining(['propose_goal', 'propose_plan', 'write', 'report_completion']),
-  )
+  // P3b：propose_goal 退场——协议工具只剩 propose_plan
+  expect(reqs).toEqual(expect.arrayContaining(['propose_plan', 'write', 'report_completion']))
   const writeReq = evts.find((e) => e.type === 'tool.requested' && e.detail?.name === 'write')
   expect(writeReq?.detail?.args).toEqual({ path: 'game.js', content: 'x' })
   // 协议工具（propose_goal/propose_plan/report_completion）由协议层直接置 done——不落 tools.execute，
@@ -109,24 +106,18 @@ test('T0 自测 2：S3 语义重写——manualEmit 手动推流 + 方案确认�
   })
   await enterWorkspace(page)
   await sendChat(page, '批量整理文件')
+  // P3b（ADR-024）：合并单卡——propose_plan 带 goal（同轮）；write 兄弟挂起
   await h.emit([
-    // V1.5 S3：目标提议走 propose_goal 工具（工具契约主通道——manualEmit 精确轮次不受降级引导干扰）
-    toolCall.proposeGoal('批量整理文件'),
+    toolCall.proposePlan(
+      '批量整理文件',
+      [
+        { path: '/test/a.txt', reason: '整理' },
+        { path: '/test/c.txt', reason: '整理' },
+      ],
+      { goal: '批量整理文件' },
+    ),
     toolCall.write('/test/a.txt', 'x'),
     toolCall.write('/test/c.txt', 'y'),
-    chunk.done(),
-  ])
-  // 会话级单一 PENDING：确认卡待决策 → write 被拦（未执行）——先确认目标
-  await expectVisible(page.getByRole('button', { name: '确认目标' }))
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 等 send 的流式消息创建（send 是 async——click 完成时消息可能未 push，emit 会被丢弃）
-  await waitStreaming(page, 5000)
-  // S3 场景：方案提议走 propose_plan 工具（文件清单 = write 目标）
-  await h.emit([
-    toolCall.proposePlan('批量整理文件', [
-      { path: '/test/a.txt', reason: '整理' },
-      { path: '/test/c.txt', reason: '整理' },
-    ]),
     chunk.done(),
   ])
   await expectVisible(page.getByRole('button', { name: '确认执行' }))
@@ -165,25 +156,22 @@ test('T0 自测 3：P2 双卡重搭——approval all + manualEmit + 卡按 id �
     )
   await startFromScratch(page, '帮我做一个网页游戏')
   await waitChat(1)
-  // chat#1 目标确认 → 点确认目标
-  await h.emit([toolCall.proposeGoal('做一个网页游戏'), chunk.done()])
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await waitChat(2)
-  // chat#2 方案 → 点确认执行（执行确认后 bash 才走授权路径）
+  // P3b（ADR-024）：合并单卡（chat#1 的模型回复）→ 点确认执行（确认后 chat#2 直接进入执行路径）
   await h.emit([
-    toolCall.proposePlan('执行方案', [{ path: 'index.html', reason: '' }]),
+    toolCall.proposePlan('执行方案', [{ path: 'index.html', reason: '' }], {
+      goal: '做一个网页游戏',
+    }),
     chunk.done(),
   ])
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
-  await waitChat(3)
-  // chat#3 bash npm install → need-approval 卡#A（「允许执行」按钮 1 个）
+  await waitChat(2)
+  // chat#2 bash npm install → need-approval 卡#A（「允许执行」按钮 1 个）
   await h.emit([toolCall.bash('npm install'), chunk.done()])
   await expectCount(page.locator('.nf-toolcall__approve'), 1, 10000)
-  // 用户「继续」→ chat#4 同 args bash → 被 pending 拦为 done（卡#B——同 args 双卡并存）
+  // 用户「继续」→ chat#3 同 args bash → 被 pending 拦为 done（卡#B——同 args 双卡并存）
   await sendChat(page, '继续')
-  await waitChat(4)
+  await waitChat(3)
   await h.emit([toolCall.bash('npm install'), chunk.done()])
   await expectText(
     page.locator('.nf-toolcall--done').filter({ hasText: '等待你的决策' }),
@@ -201,8 +189,8 @@ test('T0 自测 3：P2 双卡重搭——approval all + manualEmit + 卡按 id �
   await expect(
     page.locator('.nf-toolcall--done').filter({ hasText: '执行 npm install' }).first(),
   ).toBeVisible({ timeout: 10000 })
-  // chatCount ≥4（StrictMode 双发使首发序号可能 +1——不精确断言，轮次对齐已由 waitChat 承担）
-  expect(await h.chatCount()).toBeGreaterThanOrEqual(4)
+  // chatCount ≥3（P3b 合并卡少一轮；StrictMode 双发使首发序号可能 +1——不精确断言）
+  expect(await h.chatCount()).toBeGreaterThanOrEqual(3)
 })
 
 test('T0 自测 4：交付对账重搭——demo 注入 + silent + 打开已有项目路径', async ({ page }) => {

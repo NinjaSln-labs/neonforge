@@ -290,6 +290,10 @@ export function fromTaskSnapshot(raw: unknown): ConversationState | null {
   if (typeof raw.pending !== 'string' || !PENDING_KINDS.includes(raw.pending as PendingKind)) {
     return null
   }
+  // P3b（ADR-024）：旧快照的 pending:'goal' 归一为 none（目标卡已退场——保留会造出无卡可点的
+  // 永久冻结 pending）；其 decisionContent（GoalProposal）一并丢弃（无渲染器）。不升快照版本：
+  // 归一在恢复侧静默完成（旧存档仍可读）。
+  const pending: PendingKind = raw.pending === 'goal' ? 'none' : (raw.pending as PendingKind)
   if (
     typeof raw.goalConfirmed !== 'boolean' ||
     typeof raw.planConfirmed !== 'boolean' ||
@@ -314,19 +318,31 @@ export function fromTaskSnapshot(raw: unknown): ConversationState | null {
   ) {
     return null
   }
-  const decisionContent = normalizeDecisionContent(raw.decisionContent)
+  // 归一后的 decisionContent：
+  // - pending 原为 goal → 整份丢弃（见上）
+  // - kind==='goal' 但 pending 非 goal（不一致快照）→ 丢弃（无渲染器，保留会冻结）
+  // - system_clarify.underlying==='goal' → 丢弃（包装的是 GoalProposal，无法派生清单；不伪造 plan 包装）
+  let decisionContent =
+    raw.pending === 'goal' ? undefined : normalizeDecisionContent(raw.decisionContent)
+  if (decisionContent?.kind === 'goal') decisionContent = undefined
+  if (
+    decisionContent?.kind === 'system_clarify' &&
+    (decisionContent.proposal as { underlying?: unknown } | undefined)?.underlying === 'goal'
+  ) {
+    decisionContent = undefined
+  }
   const lastRejectReason = parseRejectReason(raw.lastRejectReason)
   // ADR-023（v3）：confirmedGoalText 可选（v1/v2 无——兜底空串）；quickAuthorization 存在则必须合法
   if (raw.confirmedGoalText !== undefined && typeof raw.confirmedGoalText !== 'string') return null
   const quickAuthorization = parseQuickAuthorization(raw.quickAuthorization)
   if (quickAuthorization === null) return null
   // 非 approval 决策点必须有可渲染内容；approval 卡由消息中的授权工具调用承载（可无 decisionContent）
-  if (raw.pending !== 'none' && raw.pending !== 'approval' && !decisionContent) return null
+  if (pending !== 'none' && pending !== 'approval' && !decisionContent) return null
   return {
     goalConfirmed: raw.goalConfirmed,
     planConfirmed: raw.planConfirmed,
     resolutionConfirmed: raw.resolutionConfirmed,
-    pending: raw.pending as PendingKind,
+    pending,
     plannedFiles: new Set(raw.plannedFiles),
     producedFiles: new Set(raw.producedFiles),
     filesApproved: raw.filesApproved,
