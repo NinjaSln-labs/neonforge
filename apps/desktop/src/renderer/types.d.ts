@@ -658,6 +658,12 @@ interface PlannedFilesApi {
     files: string[],
   ) => Promise<{ files: string[]; approved: boolean; planConfirmed: boolean }>
   reset: () => Promise<{ files: string[]; approved: boolean }>
+  /** P3a / ADR-024：新任务边界原子同步（reset+新清单+确认位一次落盘——消灭三次 IPC 窗口） */
+  resetTaskPlan?: (
+    files: string[],
+  ) => Promise<{ files: string[]; approved: boolean; planConfirmed: boolean }>
+  /** P3a / ADR-024：方案拒绝——保留清单存档、撤销确认位 */
+  unconfirmPlan?: () => Promise<{ files: string[]; approved: boolean; planConfirmed: boolean }>
 }
 
 /** BC-02 权限规则视图（与 main tools.ts PermissionRule 保持结构一致） */

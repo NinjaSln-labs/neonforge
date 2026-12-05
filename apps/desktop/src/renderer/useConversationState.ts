@@ -19,6 +19,7 @@ import {
   autoConfirmPlan,
   authorizeQuickTask,
   clearQuickAuthorization,
+  planConfirmIsNewTask,
   type ConversationState,
   type DecisionContent,
   type PendingKind,
@@ -55,6 +56,8 @@ export interface UseConversationStateOpts {
   onTaskBoundary?: () => void
   // 项目根（可选）：方案清单派生时过滤根外条目（根外文件永不进入自动批准清单——V2 信任模式约束）
   rootPath?: string | null
+  // P3a：清单路径规范化（与门控匹配同一基准——ConversationPanel 的 trustPath；缺省恒等）
+  trustPath?: (p: unknown) => string
 }
 
 export function useConversationState(opts?: UseConversationStateOpts) {
@@ -97,6 +100,34 @@ export function useConversationState(opts?: UseConversationStateOpts) {
       }
     }
     return false
+  }
+  // P3a（ADR-024）：main 清单与确认位的共享同步——人工确认与快速自动确认同一条路径。
+  // 要求：isNewTask 由**转换前**状态判定（转换后 planConfirmed 恒真，无法区分首任务与同任务修订）。
+  // 新任务走原子 IPC（reset + 新清单 + 确认位一次落盘——消灭 reset→addPlan 之间的窗口）；
+  // 同任务修订只追加清单（不重置信任/产物/approve-files 事实）。
+  const syncPlanBoundary = async (
+    proposal: PlanProposal | undefined,
+    isNewTask: boolean,
+  ): Promise<void> => {
+    const tp = opts?.trustPath ?? ((p: unknown) => String(p ?? ''))
+    const files = (proposal?.files ?? []).map((f) => tp(f.path))
+    try {
+      if (isNewTask) {
+        if (window.neonforge?.plannedFiles?.resetTaskPlan) {
+          await window.neonforge.plannedFiles.resetTaskPlan(files)
+        } else {
+          // 旧 preload/mock 兜底：串行 reset → addPlan（仍保证先后顺序）
+          await window.neonforge?.plannedFiles?.reset?.()
+          if (files.length > 0) await window.neonforge?.plannedFiles?.addPlan?.(files)
+        }
+        opts?.onTaskBoundary?.()
+      } else if (files.length > 0) {
+        await window.neonforge?.plannedFiles?.addPlan?.(files)
+      }
+    } catch (e) {
+      console.error('[session] 方案清单同步失败', e)
+    }
+    await syncPlanMirror(true)
   }
   return {
     stateRef,
@@ -193,15 +224,20 @@ export function useConversationState(opts?: UseConversationStateOpts) {
     // ADR-023：作废授权（用户「先给我方案」/卡片确认/任务边界）
     clearQuick: () => transition((s) => clearQuickAuthorization(s)),
     // ADR-023：快速路径自动确认（调用方必须先跑 canAutoConfirmPlan；via='quick' 入事件载荷）。
-    // 与卡片 confirm('plan') 同语义副作用：main plan 镜像 + 清单同步（onPlanConfirmed 回调已做
-    // planned-files:sync-plan + acceptance derive）——顺序先镜像后执行工具（调用方 send 前等待）。
+    // P3a（ADR-024）修复：原实现只做 syncPlanMirror(true)+onPlanConfirmed——**新任务自动确认不重置
+    // main 清单/信任**（上一任务的 plannedFiles 与 taskTrust 跨任务残留；resolution 后再跑轻任务
+    // 时旧文件仍在清单内，写门放行范围错误）。现与人工确认共用 syncPlanBoundary：
+    // 新任务 → 原子 resetTaskPlan + onTaskBoundary；同任务修订 → addPlan 追加。
+    // 注意 isNewTask 必须在 transition **之前**判定（转换后两确认位恒真）。
     autoConfirmPlanQuick: async (proposal: PlanProposal, rootPath: string): Promise<void> => {
+      const isNewTask = planConfirmIsNewTask(stateRef.current, proposal)
       transition((s) => autoConfirmPlan(s, proposal, rootPath), {
         action: 'confirm',
         point: 'plan',
         via: 'quick',
+        isNewTask,
       })
-      await syncPlanMirror(true)
+      await syncPlanBoundary(proposal, isNewTask)
       opts?.onPlanConfirmed?.(proposal)
     },
     // ADR-023：快速任务自动收口（证据核验通过后直接确认解决——不弹完成卡）

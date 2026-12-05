@@ -154,4 +154,60 @@ describe('PlannedFilesStore（D3——计划清单持久化仓库）', () => {
     )
     expect(store.loadPlan()).toEqual({ files: [], approved: false, planConfirmed: false })
   })
+
+  // P3a（ADR-024）：新任务边界的原子同步——一次落盘消灭 reset→addPlan 窗口
+  describe('P3a 原子边界（ADR-024）', () => {
+    it('resetAndPlan：files 替换（非追加）+ approved 复位 + planConfirmed 置真', () => {
+      const store = new PlannedFilesStore(filePath)
+      store.add(['/proj/old-task.ts'])
+      store.addPlan(['/proj/old-task.ts'])
+      const data = store.resetAndPlan(['/proj/new-a.ts', '/proj/new-b.ts'])
+      expect(data).toEqual({
+        files: ['/proj/new-a.ts', '/proj/new-b.ts'],
+        approved: false,
+        planConfirmed: true,
+      })
+      // 上一任务文件绝不混入新任务清单
+      expect(store.loadPlan()).toEqual({
+        files: ['/proj/new-a.ts', '/proj/new-b.ts'],
+        approved: false,
+        planConfirmed: true,
+      })
+      // 跨实例一致（落盘）
+      expect(new PlannedFilesStore(filePath).loadPlan()).toEqual({
+        files: ['/proj/new-a.ts', '/proj/new-b.ts'],
+        approved: false,
+        planConfirmed: true,
+      })
+    })
+
+    it('unconfirmPlan：保留 files 存档，撤销 planConfirmed（approved 不变）', () => {
+      const store = new PlannedFilesStore(filePath)
+      store.addPlan(['/proj/src/app.ts'])
+      const data = store.unconfirmPlan()
+      expect(data).toEqual({
+        files: ['/proj/src/app.ts'],
+        approved: false,
+        planConfirmed: false,
+      })
+      expect(store.loadPlan().planConfirmed).toBe(false)
+      // 跨实例一致
+      expect(new PlannedFilesStore(filePath).loadPlan().files).toEqual(['/proj/src/app.ts'])
+    })
+
+    it('resetAndPlan 写盘失败仍立即生效（进程内 cache 权威）', () => {
+      const store = new PlannedFilesStore(filePath)
+      store.resetAndPlan(['/proj/new.ts'])
+      writeFileSync(
+        filePath,
+        JSON.stringify({ files: ['/proj/old.ts'], approved: true, planConfirmed: true }),
+        'utf-8',
+      )
+      expect(store.loadPlan()).toEqual({
+        files: ['/proj/new.ts'],
+        approved: false,
+        planConfirmed: true,
+      })
+    })
+  })
 })

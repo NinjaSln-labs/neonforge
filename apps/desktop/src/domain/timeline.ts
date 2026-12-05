@@ -243,7 +243,11 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   'task.goal_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.plan_proposed': { domain: 'task', role: 'assistant', detailKeys: ['plan', 'files'] },
   // ADR-023：确认来源可区分（card=点卡 / text=打字确认 / quick=快速路径自动确认）
-  'task.plan_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
+  'task.plan_confirmed': {
+    domain: 'task',
+    role: 'system',
+    detailKeys: ['point', '?via', '?newTask'],
+  },
   'task.plan_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.resolution_proposed': { domain: 'task', role: 'assistant', detailKeys: ['summary'] },
   'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
@@ -592,6 +596,8 @@ export interface StateTransitionCause {
   action: 'confirm' | 'reject' | 'system'
   point: 'goal' | 'plan' | 'resolution' | 'approval' | 'system_clarify'
   via?: 'card' | 'text' | 'quick'
+  /** P3a（ADR-024）：本次方案确认为新任务边界（审计链区分「边界确认」与「同任务修订」） */
+  isNewTask?: boolean
 }
 
 const TASK_DECISION_POINTS = new Set(['goal', 'plan', 'resolution'])
@@ -633,7 +639,14 @@ export function deriveStateEvents(
         : point === 'plan'
           ? 'task.plan_confirmed'
           : 'task.resolution_confirmed'
-    events.push({ type, detail: { point, ...(cause?.via ? { via: cause.via } : {}) } })
+    events.push({
+      type,
+      detail: {
+        point,
+        ...(cause?.via ? { via: cause.via } : {}),
+        ...(point === 'plan' && cause?.isNewTask !== undefined ? { newTask: cause.isNewTask } : {}),
+      },
+    })
   }
   const pushRejection = (point: 'goal' | 'plan' | 'resolution'): void => {
     if (rejectedPoints.has(point)) return
