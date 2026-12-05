@@ -401,6 +401,16 @@ contextBridge.exposeInMainWorld('neonforge', {
         PlannedFilesPayload & { planConfirmed: boolean }
       >,
     reset: () => ipcRenderer.invoke('planned-files:reset') as Promise<PlannedFilesPayload>,
+    // P3a / ADR-024：新任务边界原子同步（reset+新清单+确认位一次落盘）
+    resetTaskPlan: (files: string[]) =>
+      ipcRenderer.invoke('planned-files:reset-task-plan', files) as Promise<
+        PlannedFilesPayload & { planConfirmed: boolean }
+      >,
+    // P3a / ADR-024：方案拒绝——保留清单存档、撤销确认位
+    unconfirmPlan: () =>
+      ipcRenderer.invoke('planned-files:unconfirm-plan') as Promise<
+        PlannedFilesPayload & { planConfirmed: boolean }
+      >,
   },
   // BC-02 信任模式（ADR-015：三档预设——authority 在 main userData；trustPolicyStore）
   trust: {

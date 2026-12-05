@@ -311,6 +311,8 @@ export default function ConversationPanel({
     },
     // V2 信任模式：根外文件永不进入自动批准清单（清单派生时过滤；根外写入只能逐次授权）
     rootPath,
+    // P3a（ADR-024）：清单路径与门控同一基准（下方 trustPath 的惰性引用——调用时已初始化）
+    trustPath: (p) => trustPath(p),
   })
   // P1-05 阶段 5：消息状态/持久化（历史恢复与决策点快照）
   const {

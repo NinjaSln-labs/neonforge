@@ -985,6 +985,30 @@ export function registerIpc(): void {
     }
     return data
   })
+  // P3a / ADR-024：新任务边界的**原子**清单同步——reset + 新清单 + 确认位一次落盘。
+  // 原 renderer 侧 reset→sync-plan→addPlan 三次往返之间存在窗口：失败/乱序会留下
+  // 「旧文件残留」或「空清单 + planConfirmedRef=true」的畸形态（main 门开而清单空）。
+  // 主进程单线程内同步完成全部状态，消灭窗口。
+  ipcMain.handle('planned-files:reset-task-plan', (_e, files: string[]) => {
+    const valid = validateIpc(files, IPC_SCHEMAS.fileList)
+    if (!valid.ok) return getPlannedFilesStore().loadPlan()
+    const data = getPlannedFilesStore().resetAndPlan(files)
+    syncPlanApprovedFromStore() // approved=false → filesApprovedRef 复位
+    resetTaskTrust() // 上一任务显式批准的信任集合不得跨任务
+    try {
+      cleanupSnapshots() // 回滚语义随任务终结
+    } catch {
+      /* 清理失败不影响边界重置 */
+    }
+    syncPlanConfirmed(true) // 与清单确认位一致——消除 ref/store 不一致窗口
+    return data
+  })
+  // P3a / ADR-024：方案拒绝——保留清单存档，撤销方案确认位（委托边界关闭）
+  ipcMain.handle('planned-files:unconfirm-plan', () => {
+    const data = getPlannedFilesStore().unconfirmPlan()
+    syncPlanConfirmed(false)
+    return data
+  })
 
   // BC-02 权限规则（userData/config/permission-rules.json）：规则引擎跨重启保留
   ipcMain.handle('permissions:list', () => {

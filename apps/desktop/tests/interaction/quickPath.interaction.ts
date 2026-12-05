@@ -214,3 +214,35 @@ test('ADR-023 谨慎档：strict 下轻任务不创建授权——两卡流程�
   await page.waitForTimeout(1000)
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 8000 })
 })
+
+test('P3a（ADR-024）：快速路径新任务自动确认 → 原子边界同步（resetTaskPlan 而非仅 addPlan）', async ({
+  page,
+}) => {
+  // 修复前：autoConfirmPlanQuick 只做 syncPlanMirror + addPlan —— 上一任务的 plannedFiles
+  // 与 taskTrust 跨任务残留（resolution 后再跑轻任务时旧文件仍在清单内，写门放行范围错误）。
+  // 修复后：isNewTask 判定为真 → 走 plannedFiles.resetTaskPlan（原子替换）+ onTaskBoundary。
+  const h = await installMockBridge(page, {
+    project: 'none',
+    manualEmit: true,
+    trustMode: 'standard',
+    extraInit: captureInit,
+  })
+  await startFromScratch(page)
+  await sendChat(page, '创建 result.txt，内容必须是 TASK-ALPHA-OK')
+  await h.emit([
+    chunk.tool('propose_plan', {
+      summary: '新建 result.txt',
+      intent: 'quick',
+      goal: '创建 result.txt',
+      files: [{ path: 'result.txt', reason: '交付' }],
+    }),
+    chunk.done(),
+  ])
+  await page.waitForTimeout(1200)
+  // 首任务即新任务边界：原子通道被调用一次，携带方案清单
+  const calls =
+    (await h.readCapture<Array<{ op: string; files?: string[] }>>('__nfPlannedCalls')) ?? []
+  const resetCalls = calls.filter((c) => c.op === 'resetTaskPlan')
+  expect(resetCalls.length).toBe(1)
+  expect(resetCalls[0]?.files?.[0]).toContain('result.txt')
+})

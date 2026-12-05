@@ -80,6 +80,29 @@ export class PlannedFilesStore {
     return this.persist({ ...EMPTY }).loaded
   }
 
+  /** P3a / ADR-024：新任务边界 + 新方案清单——单次原子落盘。
+   *  files 直接替换为新清单（不是追加——上一任务的清单绝不混入新任务），
+   *  approved 复位（approve-files 需在新任务重新批准），planConfirmed 置真（方案已确认）。
+   *  原子性的意义：reset→addPlan 两次 IPC 之间有窗口，失败或乱序会留下「旧文件 + 新确认位」
+   *  或「空清单 + 已确认」的畸形态；一次乘载消除窗口。 */
+  resetAndPlan(files: string[]): { files: string[]; approved: boolean; planConfirmed: boolean } {
+    const data = this.persist({ files: [...new Set(files)], approved: false, planConfirmed: true })
+    return { ...data.loaded, planConfirmed: true }
+  }
+
+  /** P3a / ADR-024：方案拒绝——保留 files 存档（诊断/恢复），撤销方案确认位。
+   *  delegationBoundaryViolation 读 planConfirmed，撤销后委托边界关闭；files 不丢（违反者可从
+   *  下一份方案重新派生）。 */
+  unconfirmPlan(): { files: string[]; approved: boolean; planConfirmed: boolean } {
+    const prev = this.read()
+    const data = this.persist({
+      files: prev.files,
+      approved: prev.approved,
+      planConfirmed: false,
+    })
+    return { ...data.loaded, planConfirmed: false }
+  }
+
   private read(): PlannedFilesData {
     if (this.cache) return this.cache
     try {

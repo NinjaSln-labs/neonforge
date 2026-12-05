@@ -544,6 +544,23 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
           state.planConfirmed = false
           return { files: state.files, approved: state.approved }
         },
+        // P3a（ADR-024）：新任务边界原子同步——files 替换（非追加）+ approved 复位 + 确认位置真；
+        // 调用捕获供断言「新任务确实走过原子通道」（同任务修订只 addPlan）
+        resetTaskPlan: async (files) => {
+          window.__nfPlannedCalls = window.__nfPlannedCalls || []
+          window.__nfPlannedCalls.push({ op: 'resetTaskPlan', files: [...(files || [])] })
+          state.files = [...new Set(files || [])]
+          state.approved = false
+          state.planConfirmed = true
+          return { files: state.files, approved: state.approved, planConfirmed: true }
+        },
+        // P3a（ADR-024）：方案拒绝——保留存档、撤销确认位
+        unconfirmPlan: async () => {
+          window.__nfPlannedCalls = window.__nfPlannedCalls || []
+          window.__nfPlannedCalls.push({ op: 'unconfirmPlan' })
+          state.planConfirmed = false
+          return { files: state.files, approved: state.approved, planConfirmed: false }
+        },
       }
     })(),
     context: { resolve: async () => ({ fragments: [] }) },
