@@ -838,7 +838,6 @@ async function driveToResolution(wc) {
     quickbarRevoked: false,
   }
   const t0 = Date.now()
-  let goalClicked = false
   let planClicked = false
   let resolutionClicked = false
   let goalClicks = 0
@@ -1066,7 +1065,10 @@ async function driveToResolution(wc) {
       }
     } else if (
       REAL &&
-      !goalClicked &&
+      // P3b（ADR-024）：合并卡确认（planClicked）后不再以用户身份催 propose_plan。
+      // 原 !goalClicked 守卫随目标卡一起退场（该标志已无写入点——留着会让空闲提醒在
+      // 已确认任务上反复冒充用户发言）。
+      !planClicked &&
       nudges < 3 &&
       !ui.goal &&
       !ui.plan &&
