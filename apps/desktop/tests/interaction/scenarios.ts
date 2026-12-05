@@ -37,13 +37,37 @@ export function goalConfirmText(goal: string, assumptions: string[] = []): Strea
 
 /** 方案提议：模型调 propose_plan 工具（1 轮——V1.5 S3 工具契约主通道；
  * files 为清单文件行（文本 helper 兼容：原「- 路径（原因）」行 → {path, reason}）；
- * _note 保留（原文本 helper 的尾部征询语——工具形态下不进 summary，summary 用固定「执行方案」） */
+ * _note 保留（原文本 helper 的尾部征询语——工具形态下不进 summary，summary 用固定「执行方案」）
+ * P3b（ADR-024）：proposePlan 的 goal 必填——未传 goal 时 mockBridge 用 summary 兜底。 */
 export function planPropose(files: string[], _note = '等你确认。'): StreamChunk[][] {
   const fileObjs = files.map((f) => {
     const m = f.match(/^(.+?)[（(]([^（）()]*)[）)]\s*$/)
     return m ? { path: m[1].trim(), reason: m[2].trim() } : { path: f.trim(), reason: '' }
   })
   return [[toolCall.proposePlan('执行方案', fileObjs), chunk.done()]]
+}
+
+/** P3b（ADR-024）：合并单卡提议——goal 折入方案卡（一次确认=目标+方案）。
+ * 替代旧「goalConfirm → 确认目标 → planPropose → 确认执行」两轮两卡流程：单轮出卡、直接点「确认执行」。 */
+export function mergedPlanPropose(
+  goal: string,
+  files: Array<{ path: string; reason: string }>,
+  extra: { assumptions?: string[]; verification_plan?: string[] } = {},
+): StreamChunk[][] {
+  return [[toolCall.proposePlan('执行方案', files, { ...extra, goal }), chunk.done()]]
+}
+
+/** P3b：合并卡（字符串文件行形态——与 planPropose 相同的「路径（原因）」解析，供机械迁移用） */
+export function mergedPlanProposeLines(
+  goal: string,
+  fileLines: string[],
+  extra: { assumptions?: string[]; verification_plan?: string[] } = {},
+): StreamChunk[][] {
+  const fileObjs = fileLines.map((f) => {
+    const m = f.match(/^(.+?)[（(]([^（）()]*)[）)]\s*$/)
+    return m ? { path: m[1].trim(), reason: m[2].trim() } : { path: f.trim(), reason: '' }
+  })
+  return mergedPlanPropose(goal, fileObjs, extra)
 }
 
 /** 方案提议（降级通道）：模型输出【执行方案】文本块（1 轮——S3 前形态；降级断言用） */

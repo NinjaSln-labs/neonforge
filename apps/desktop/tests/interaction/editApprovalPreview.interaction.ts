@@ -23,9 +23,7 @@ test('⑤：edit 授权卡显示 -/+ diff 预览（不是空卡）', async ({ pa
   })
   await startFromScratch(page)
   await sendChat(page, '把 greeting 改一下')
-  await h.emit([chunk.tool('propose_goal', { statement: '改 greeting' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：目标卡退场——goal 随 proposal.plan 提交（合并卡）
 
   await h.emit([
     toolCall.proposePlan('改文件', [{ path: '/test/b.ts', reason: '入口' }]),

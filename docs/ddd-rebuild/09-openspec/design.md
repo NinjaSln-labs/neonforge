@@ -195,14 +195,15 @@ state transition (useConversationState.transition)
 
 ### 4.2 协议工具（模型工具面）
 
-| 工具                | 用途         | 关键约束                                                                                              |
-| :------------------ | :----------- | :---------------------------------------------------------------------------------------------------- |
-| `propose_goal`      | 目标确认提议 | `statement` 必填；`assumptions` 可选（`{text,source}[]`，旧 string[] 兼容）                           |
-| `propose_plan`      | 方案提议     | `summary` + 非空 `files[{path,reason}]`；`assumptions` 支持 `{text,source}[]`；goal 未确认 → 硬序拒绝 |
-| `report_completion` | 完成声明     | `summary` + 非空 `verification[{command,passed}]`；goal+plan 未确认 → 硬序拒绝                        |
-| `ask_user`          | 会话级澄清   | 任何时点合法；不置决策点；可带 options + `assumptions`（假设核对卡）                                  |
+| 工具                | 用途         | 关键约束                                                                                                                                 |
+| :------------------ | :----------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| `propose_plan`      | 方案合并提议 | `summary` + 非空 `files[{path,reason}]` + **`goal` 必填**（合并卡标题）；`assumptions` 支持 `{text,source}[]`；pending=resolution → 拒绝 |
+| `report_completion` | 完成声明     | `summary` + 非空 `verification[{command,passed}]`；plan 未确认 → 硬序拒绝                                                                |
+| `ask_user`          | 会话级澄清   | 任何时点合法；不置决策点；可带 options + `assumptions`（假设核对卡）                                                                     |
 
 硬约束：数组一层为限；`additionalProperties:false`；`files[].path` 经 `splitPathReason` + `isLikelyPath` 校验。
+
+（2026-12-06 ADR-024：`propose_goal` 已删除——旧模型残留调用由 `LEGACY_PROTOCOL_TOOL_NAMES` 前置拦截回引导文本，不置 pending/不执行；协议工具收为 3 个。）
 
 ### 4.3 Provider SSE
 

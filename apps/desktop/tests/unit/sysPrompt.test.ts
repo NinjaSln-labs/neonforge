@@ -14,13 +14,14 @@ describe('buildSysHint（提示词外置——完整性）', () => {
     expect(h.content).toContain('【当前环境】node v20') // envHint 注入
     expect(h.content).toContain('【已批准文件清单】a.js') // planHint 注入
     expect(h.content).toContain('用中文回复用户') // langRule 注入
-    // V1.5 S3：协议工具契约锚点（ask_user/propose_goal/propose_plan/report_completion——主通道）
+    // V1.5 S3 + P3b（ADR-024）：协议工具契约锚点——propose_goal 已退场（合并卡唯一入口 propose_plan）
     expect(h.content).toContain('ask_user')
-    expect(h.content).toContain('propose_goal')
+    expect(h.content).not.toContain('propose_goal')
     expect(h.content).toContain('propose_plan')
     expect(h.content).toContain('report_completion')
     expect(h.content).toContain('approve-files')
-    expect(h.content).toContain('依据够后调用 propose_goal') // research→propose 契约
+    expect(h.content).toContain('依据够后调用 propose_plan（goal 必填）') // research→propose 契约
+    expect(h.content).toContain('确认这一张卡即同时确认目标与方案') // 合并卡语义
     expect(h.content).toContain('5173/5175')
     expect(h.content).toContain('start-server')
   })

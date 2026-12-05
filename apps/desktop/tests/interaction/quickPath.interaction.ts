@@ -169,10 +169,7 @@ test('ADR-023 用户覆盖：说「先给我方案」→ 不创建快速授权�
   // 授权跳过事件（user-wants-plan）
   const evs = (await h.readCapture<Ev[]>('__nfEvents')) ?? []
   expect(evs.some((e) => e.type === 'quick.authorization_skipped')).toBe(true)
-  // 无授权 → 模型先走 propose_goal（硬序门要求目标确认后才可 propose_plan）
-  await h.emit([chunk.tool('propose_goal', { statement: '创建 result.txt' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并单卡——无需目标卡前置，直接 propose_plan（goal 必填）→ 单张确认卡
   await h.emit([
     chunk.tool('propose_plan', {
       summary: '新建 result.txt',
@@ -199,9 +196,7 @@ test('ADR-023 谨慎档：strict 下轻任务不创建授权——两卡流程�
   const evs = (await h.readCapture<Ev[]>('__nfEvents')) ?? []
   // strict → 不创建快速授权
   expect(evs.some((e) => e.type === 'task.quick_authorized')).toBe(false)
-  await h.emit([chunk.tool('propose_goal', { statement: '创建 result.txt' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并单卡——直接 propose_plan → 单张确认卡（两卡流程改为单卡）
   await h.emit([
     chunk.tool('propose_plan', {
       summary: '新建 result.txt',

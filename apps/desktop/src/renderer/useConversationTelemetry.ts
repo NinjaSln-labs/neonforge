@@ -35,23 +35,12 @@ export function useConversationTelemetry({
       tlog('card.shown', payload, 'system')
     }
     if (isLastAssistant) {
-      // #6 真机 2026-08-30（P1-3 修正）：原条件 `|| !goalConfirmed` 使目标未确认时**任何** assistant
-      // 回合都打 card.shown goal-confirm（goalText=随手截断的正文）——遥测假象三例（空文本/旁白/恢复快照）
-      // 全部源于此，排查时严重误导（真实弹卡唯一依据 = pending + decisionContent）。
-      // 修正：只在目标决策点真实存在时打点，goalText 取提议 statement
-      const dc = stateRef.current.decisionContent
-      const goalStatement =
-        dc?.kind === 'goal' ? ((dc.proposal as { statement?: string })?.statement ?? '') : ''
+      // P3b（ADR-024）：目标卡退场——goal-confirm 打点删除（合并卡 = exec-confirm 一张）。
       // 决策点实例键：同 kind 的第二次置位（重提议/再次完成）是新卡
-      const since = dc?.since ?? ''
-      if (stateRef.current.pending === 'goal' && goalStatement)
-        show(`goal-confirm:${since}`, {
-          card: 'goal-confirm',
-          goalText: goalStatement.slice(0, 120),
-        })
+      const since = stateRef.current.decisionContent?.since ?? ''
       // A-020 附带（P2-2 对齐）：原条件 `goalConfirmed && !planConfirmed` 使目标确认后**任何**
       // assistant 回合都打 card.shown exec-confirm（真机 seq54 实证——无卡也打点，排查误导）。
-      // 对齐真实决策点（与 goal-confirm/resolution 同款）：只在 plan pending 真实存在时打点
+      // 对齐真实决策点（与 resolution 同款）：只在 plan pending 真实存在时打点
       if (stateRef.current.pending === 'plan')
         show(`exec-confirm:${since}`, { card: 'exec-confirm' })
       // #6 真机 2026-08-30（P2-2）：对齐真实决策点——原条件【已达成】+产物即打点，
@@ -63,9 +52,7 @@ export function useConversationTelemetry({
     // #6 真机 2026-08-30（坑 107 双卡同弹复现）：goal/plan/resolution 决策点 pending 时延迟显示授权卡
     //（本 effect 依赖含 pending——决策点清掉后下一 tick 补显）；同一时刻只呈现一个决策——A0 §3.5b 门控顺序的 UI 面
     const decisionPending =
-      stateRef.current.pending === 'goal' ||
-      stateRef.current.pending === 'plan' ||
-      stateRef.current.pending === 'resolution'
+      stateRef.current.pending === 'plan' || stateRef.current.pending === 'resolution'
     for (const m of messages) {
       for (const c of m.toolCalls ?? []) {
         if (c.status === 'need-approval' || c.status === 'file-approval') {

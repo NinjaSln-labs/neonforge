@@ -24,11 +24,11 @@ test('P1-21：方案待确认期间，历史残留的授权卡不渲染（不能
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并卡——propose_plan 直接带 goal（无需目标卡前置）
   await h.emit([
-    toolCall.proposePlan('单页方案', [{ path: '/test/keep.ts', reason: '入口' }]),
+    toolCall.proposePlan('单页方案', [{ path: '/test/keep.ts', reason: '入口' }], {
+      goal: '做一个待办应用',
+    }),
     chunk.done(),
   ])
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
@@ -62,11 +62,11 @@ test('P1-22：拒绝历史消息上的旧授权卡 → 卡进入已拒绝终态�
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并卡——propose_plan 直接带 goal（无需目标卡前置）
   await h.emit([
-    toolCall.proposePlan('单页方案', [{ path: '/test/keep.ts', reason: '入口' }]),
+    toolCall.proposePlan('单页方案', [{ path: '/test/keep.ts', reason: '入口' }], {
+      goal: '做一个待办应用',
+    }),
     chunk.done(),
   ])
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })

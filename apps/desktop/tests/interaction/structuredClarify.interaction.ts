@@ -49,8 +49,10 @@ test('ADR-014：假设核对卡——逐条选择/修正，提交结构化澄清
   await expect(page.getByRole('button', { name: '已提交' })).toBeDisabled()
   // 来源制裁：确认过的假设保留「你的澄清」；被否认/模型臆断的 source 一律降级模型推断
   await h.emit([
-    chunk.tool('propose_goal', {
-      statement: '做一个静态待办页',
+    chunk.tool('propose_plan', {
+      goal: '做一个静态待办页',
+      summary: '静态单页',
+      files: [{ path: 'index.html', reason: '入口' }],
       assumptions: [
         { text: '使用原生 HTML', source: 'clarification' },
         { text: '数据存 localStorage', source: 'clarification' },
@@ -59,7 +61,7 @@ test('ADR-014：假设核对卡——逐条选择/修正，提交结构化澄清
     }),
     chunk.done(),
   ])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await expect(page.locator('.nf-assumption__source').filter({ hasText: '你的澄清' })).toHaveCount(
     1,
   )
@@ -79,12 +81,10 @@ test('ADR-014：方案待确认时提交澄清回答不误拒方案（clarificat
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 同一轮：方案提议置 pending + ask_user 假设核对卡（澄清不置决策点）
+  // P3b（ADR-024）：合并卡——propose_plan 带 goal（无需目标卡前置）
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '做一个待办应用',
       summary: '单页方案',
       files: [{ path: '/test/app.html', reason: '入口' }],
     }),
@@ -120,8 +120,10 @@ test('ADR-014：未经用户操作的来源声明降级为模型推断', async (
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
   await h.emit([
-    chunk.tool('propose_goal', {
-      statement: '做一个待办清单应用',
+    chunk.tool('propose_plan', {
+      goal: '做一个待办清单应用',
+      summary: '单页方案',
+      files: [{ path: 'index.html', reason: '入口' }],
       assumptions: [
         { text: '用户要单页应用', source: 'clarification' },
         { text: '使用 React 19', source: 'user_choice' },
@@ -130,7 +132,7 @@ test('ADR-014：未经用户操作的来源声明降级为模型推断', async (
     }),
     chunk.done(),
   ])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   const sources = page.locator('.nf-assumption__source')
   // 模型自报 user_choice/clarification 但没有真实证据 → 全部降级模型推断
   await expect(sources.filter({ hasText: '你的澄清' })).toHaveCount(0)

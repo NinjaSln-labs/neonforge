@@ -53,14 +53,9 @@ test('ADR-015：delegated——清单内 edit 自动放行（来源 delegate）'
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(
-    page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-  ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '测试目标',
       summary: '单页方案',
       // 相对清单路径（模型常见形态）——renderer 必须绝对化后才能与绝对目标精确比较
       files: [{ path: 'app.ts', reason: '入口' }],
@@ -86,14 +81,9 @@ test('ADR-015：strict——方案确认后清单内 write 仍需授权（谨慎
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(
-    page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-  ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '测试目标',
       summary: '单页方案',
       files: [{ path: '/test/app.ts', reason: '入口' }],
     }),

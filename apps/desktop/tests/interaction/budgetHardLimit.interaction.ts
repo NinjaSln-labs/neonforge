@@ -53,14 +53,12 @@ test('预算达阈值 → 工具链续聊被拦（真正的绕过点：不走 se
   const h = await installMockBridge(page, { project: 'none', manualEmit: true })
   await startFromScratch(page)
   await sendChat(page, '做个东西')
-  await h.emit([chunk.tool('propose_goal', { statement: '做东西' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(
-    page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-  ).toBeVisible({ timeout: 5000 })
   await h.emit([
-    chunk.tool('propose_plan', { summary: '单页', files: [{ path: '/test/a.ts', reason: 'x' }] }),
+    chunk.tool('propose_plan', {
+      goal: '测试目标',
+      summary: '单页',
+      files: [{ path: '/test/a.ts', reason: 'x' }],
+    }),
     chunk.done(),
   ])
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })

@@ -107,25 +107,14 @@ async function mockAutoRetryAfterPlan(page: Page): Promise<void> {
           }
           chat.n++
           if (chat.n === 1) {
-            emit([
-              {
-                type: 'tool-call',
-                toolCall: {
-                  name: 'propose_goal',
-                  args: { statement: '做个待办页', assumptions: ['单文件'] },
-                },
-              },
-              { type: 'done' },
-            ])
-            return { ok: true }
-          }
-          if (chat.n === 2) {
+            // P3b（ADR-024）：合并单卡——首轮 propose_plan 带 goal
             emit([
               {
                 type: 'tool-call',
                 toolCall: {
                   name: 'propose_plan',
                   args: {
+                    goal: '做个待办页',
                     summary: '写 index.html',
                     files: [{ path: 'index.html', reason: '主页' }],
                     assumptions: ['原生 HTML'],
@@ -137,14 +126,15 @@ async function mockAutoRetryAfterPlan(page: Page): Promise<void> {
             ])
             return { ok: true }
           }
-          if (chat.n === 3) {
+          if (chat.n === 2) {
+            // P3b：合并卡确认后的首击 service 失败（旧双卡时是 chat3）
             return { ok: false, error: 'service-error', errorType: 'service' as const }
           }
           // 自动续跑及 StrictMode 多余序号：一律成功（与首版 interaction 一致）
           // 2026-11-15：StuckDetector 在成功轮无产出时会 silent 续聊（系统推进 nudge，属预期行为）；
           // 后续轮使用不同文案，避免与「自动续跑成功」断言计数混淆（此前 flaky 即 nudge 轮同文案）
           emit([
-            { type: 'content', text: chat.n === 4 ? '自动续跑成功' : '静默推进' },
+            { type: 'content', text: chat.n === 3 ? '自动续跑成功' : '静默推进' },
             { type: 'done' },
           ])
           return { ok: true }
@@ -288,8 +278,6 @@ test('计划确认后 service 自动续跑一次；第二次 service 须点重�
   await page.getByLabel('想解决的问题').fill('做个待办')
   await page.getByRole('button', { name: '从零开始' }).click()
   await page.waitForSelector('.nf-chat__input textarea', { timeout: 15000 })
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   await expect(page.getByText('自动续跑成功')).toBeVisible({ timeout: 15000 })

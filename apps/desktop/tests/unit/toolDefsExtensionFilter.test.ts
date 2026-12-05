@@ -44,7 +44,8 @@ describe('buildToolDefs（工具面按扩展可用性过滤）', () => {
   it('协议工具与核心工具永不因扩展状态被剔除', () => {
     pluginRegistry.setActive('code-rag', false)
     const now = names(buildToolDefs())
-    for (const must of ['read', 'write', 'edit', 'bash', 'propose_goal', 'propose_plan']) {
+    for (const must of ['read', 'write', 'edit', 'bash', 'propose_plan']) {
+      // P3b：propose_goal 已退场
       expect(now, `核心/协议工具 ${must} 不该被扩展过滤影响`).toContain(must)
     }
   })

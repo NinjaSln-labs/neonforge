@@ -9,6 +9,7 @@ import { installMockBridge, chunk, toolCall, type StreamChunk } from './mockBrid
 import {
   compose,
   goalConfirm,
+  mergedPlanProposeLines,
   planPropose,
   planProposeWithApproval,
   startFromScratch,
@@ -39,8 +40,6 @@ test('S3-1：方案卡渲染 PlanProposal 三要素（文件含原因/关键假�
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 方案卡出现（确认执行按钮）——S3：内容从 decisionContent 派生
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // 三要素可见：文件清单（含原因）/ 关键假设 / 验证计划
@@ -69,8 +68,6 @@ test('S3-2：拒绝方案带原因 → 卡隐藏 + 模型收到方向（拒绝�
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // 拒绝（带原因——S3 UI 预设 kind + 可选文本）
   await page.getByRole('button', { name: '修改方案' }).click()
@@ -80,13 +77,21 @@ test('S3-2：拒绝方案带原因 → 卡隐藏 + 模型收到方向（拒绝�
   await expectText(page.locator('.nf-chat__list'), '方案需要调整', 10000)
 })
 
-test('S3-3：触发权切换——goal 卡内容来自 decisionContent 快照（非重复正则解析）', async ({
+// P3b（ADR-024）：旧模型残留 propose_goal 调用 → fail-closed 拦截——不产卡、不置 pending、
+// 不执行兄弟工具；回引导文本要求改用 propose_plan（合并卡唯一入口）。
+test('P3b-旧工具拦截：propose_goal 残留调用 → 无卡 + 协议降级打点 + 引导 propose_plan', async ({
   page,
 }) => {
   await installMockBridge(page, {
     project: 'none',
+    capture: { chatCount: true },
+    extraInit: `
+      const tlogsLegacy = []
+      window.__tlogsLegacy = tlogsLegacy
+      bridge.timeline = { log: async (evt) => { tlogsLegacy.push(evt) } }
+    `,
     script: compose(
-      // V1.5 S3：目标提议走 propose_goal 工具（statement + assumptions——goal 决策点产生）
+      // 模型用旧工具 propose_goal（已退场）
       [
         [
           toolCall.proposeGoal('做一个待办清单应用', ['用 React 实现', '数据存 localStorage']),
@@ -96,12 +101,30 @@ test('S3-3：触发权切换——goal 卡内容来自 decisionContent 快照（
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 目标卡弹出（工具路径 → decisionContent 快照渲染）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  // S3 断言：卡内容来自决策点快照（含关键假设——⑬ 契约结构化提取）
-  await expectText(page.locator('.nf-confirmcard'), '做一个待办清单应用', 5000)
-  await expectText(page.locator('.nf-confirmcard'), '关键假设', 5000)
-  await expectText(page.locator('.nf-confirmcard'), '用 React 实现', 5000)
+  // 不产目标卡 / 方案卡（fail-closed——不置 pending）
+  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0)
+  // 引导文本回灌（propose_plan 口径）
+  await expectText(page.locator('.nf-chat__list'), 'propose_plan', 10000)
+  // 协议降级打点（marker=goal-tool-retired）
+  await expect
+    .poll(
+      async () =>
+        (
+          (await page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  __tlogsLegacy: Array<{ type: string; detail?: { marker?: string } }>
+                }
+              ).__tlogsLegacy,
+          )) ?? []
+        ).filter(
+          (l) => l.type === 'protocol.text_fallback' && l.detail?.marker === 'goal-tool-retired',
+        ).length,
+      { timeout: 10000 },
+    )
+    .toBeGreaterThanOrEqual(1)
 })
 
 test('S3-3b：无 decisionContent 不弹卡——纯文本含标记但解析失败（C3 降级）不产生决策点', async ({
@@ -124,22 +147,50 @@ test('S3-3b：无 decisionContent 不弹卡——纯文本含标记但解析失�
 // ADR-010 阈值覆盖（9f70c0b）：rejectStreak 1 → loop-guard 注入、2 → 强制澄清卡——
 // 旧 §4.1「3 连拒 → .nf-reject-overflow」被强制卡先行截断（overflow 提示保留为更深层兜底：
 // 拒绝 system_clarify 卡等路径 streak 仍可到 3）
-// 2026-11-23 真机死锁回归（approve-files-write 301s 停等）：目标确认后模型**直接 write（未 propose_plan）**，
-// renderer 拦下（gate=confirm）并置 pending=plan（占位卡），但被拦消息 content 空、无协议工具调用——
-// 旧外层渲染门只认 content/协议工具 → 占位执行卡永不渲染 → 无卡可点、模型停等。
-// 锁：仅含被拦副作用工具调用的 assistant 消息也必须进入卡渲染分支，占位「确认执行」可见可点。
-test('S3-3c：目标确认后直接 write 被拦 → 占位执行确认卡渲染（防无卡死锁）', async ({ page }) => {
+// 2026-11-23 真机死锁回归（approve-files-write 301s 停等）：模型**直接 write（未 propose_plan）**，
+// renderer 拦下（gate=confirm）。P3b（ADR-024）：无可复用方案时不造空卡（空清单方案确认后
+// sessionGate 空清单门必死）——改为一次性引导催 propose_plan。
+// 锁：被拦副作用工具仍触发 plan 决策点信号（催 propose_plan 引导可观察），且绝不造空方案卡。
+test('S3-3c：直接 write 被拦 → 催 propose_plan 引导（不造空方案卡——P3b）', async ({ page }) => {
   await installMockBridge(page, {
     project: 'none',
-    script: compose(goalConfirm('创建 result.txt'), [
-      [toolCall.write('result.txt', 'X'), chunk.done()],
-    ]),
+    capture: { chatCount: true },
+    // timeline 捕获：silent 引导不打进对话列表（是「系统引导中…」状态）——断言 nudge 打点
+    extraInit: `
+      const tlogsPH = []
+      window.__tlogsPH = tlogsPH
+      bridge.timeline = { log: async (evt) => { tlogsPH.push(evt) } }
+    `,
+    script: compose([[toolCall.write('result.txt', 'X'), chunk.done()]]),
   })
   await startFromScratch(page, '创建 result.txt')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 模型直接 write（跳过 propose_plan）→ 产品置 pending=plan；占位卡必须出现
-  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
+  // 引导已发出（conversation.system_nudge source=plan-placeholder-missing 打点）
+  await expect
+    .poll(
+      async () =>
+        (
+          (await page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  __tlogsPH: Array<{ type: string; detail?: Record<string, unknown> }>
+                }
+              ).__tlogsPH,
+          )) ?? []
+        ).filter((l) => l.type === 'conversation.system_nudge').length,
+      { timeout: 10000 },
+    )
+    .toBeGreaterThanOrEqual(1)
+  // 绝不造空方案卡（空清单方案确认后 sessionGate 空清单门必死——P3b 消除）
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0)
+  // 引导确实发出（chatCount ≥ 2：首轮 + silent 引导轮）
+  await expect
+    .poll(
+      async () =>
+        await page.evaluate(() => (window as unknown as { __nfChatCount: number }).__nfChatCount),
+      { timeout: 10000 },
+    )
+    .toBeGreaterThanOrEqual(2)
 })
 
 // 2026-11-23 真机 reject-goal 死锁回归：方案已确认后模型再次 propose_plan（revised 方案）——
@@ -163,8 +214,6 @@ test('S3-3d：方案确认后模型重提议方案 → 新方案卡渲染（防 
     ),
   })
   await startFromScratch(page, '做个网页游戏')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 确认后模型重提议（新产品会置 pending=plan）——新方案卡必须再次可用
@@ -201,8 +250,6 @@ test('S3-4：拒绝超限回退——连续拒绝 2 次 → 强制澄清卡（�
   })
   await startFromScratch(page, '做个待办应用')
   // 确认目标 → 方案卡
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 第 1 次拒绝（自动 send「方案需要调整」→ loop-guard 注入 → 模型重提议 → 卡重现）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 15000)
   await page.getByRole('button', { name: '修改方案' }).click()
@@ -225,8 +272,7 @@ test('S4-1a：证据不足（verification 空）→ 参数校验 invalid → 不
     project: 'none',
     capture: { chatCount: true },
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]], // 确认执行后写（producedFiles 非空）
       [
         [
@@ -245,8 +291,6 @@ test('S4-1a：证据不足（verification 空）→ 参数校验 invalid → 不
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 完成声明（verification 空）→ 参数校验失败 → 工具卡 done + 结果文本含 verification（路径化错误回灌模型修参）
@@ -255,7 +299,8 @@ test('S4-1a：证据不足（verification 空）→ 参数校验 invalid → 不
   ).toContainText('verification', { timeout: 15000 })
   // 已解决卡不出现（invalid 不置 resolution 决策点——不产生证据门判定）
   await expect(page.getByRole('button', { name: '已解决' })).toHaveCount(0)
-  // 轮次计数（工具路径）：goal/plan/write/report1/report2/自动续轮（无脚本静默轮）= 6——
+  // 轮次计数（工具路径）：合并卡/write/report1/report2/自动续轮（无脚本静默轮）= 5——
+  // P3b：goal 卡轮次随目标卡退场（旧 6 = goal+plan 两轮）
   // invalid 走结果文本回灌（不触发证据引导 send；maybeContinue 消费完脚本轮次后自然停）
   await expect
     .poll(
@@ -263,7 +308,7 @@ test('S4-1a：证据不足（verification 空）→ 参数校验 invalid → 不
         await page.evaluate(() => (window as unknown as { __nfChatCount: number }).__nfChatCount),
       { timeout: 15000 },
     )
-    .toBe(6)
+    .toBe(5)
 })
 
 // S4 场景 1b：证据不足（verification 空）→ 不弹卡 → 模型重输出带证据声明 → 已解决卡出现（回填引导闭环）
@@ -273,8 +318,7 @@ test('S4-1b：证据不足（verification 空）→ 不弹卡 → 模型重输�
   await installMockBridge(page, {
     project: 'none',
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
       [
         [
@@ -293,8 +337,6 @@ test('S4-1b：证据不足（verification 空）→ 不弹卡 → 模型重输�
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 第一轮空证据（invalid 不弹卡）→ 第二轮带证据声明 → 已解决卡出现
@@ -320,8 +362,7 @@ test('S4-2：证据完整 + 系统复核通过 → 已解决卡出现（V1a 接�
       }
     `,
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
       [
         [
@@ -336,8 +377,6 @@ test('S4-2：证据完整 + 系统复核通过 → 已解决卡出现（V1a 接�
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 系统复核通过 → 已解决卡出现（不依赖引导）
@@ -376,8 +415,7 @@ test('S4-3：系统复核失败推翻自报 → 不弹卡 + 引导 → 重输出
       }
     `,
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
       [
         [
@@ -396,8 +434,6 @@ test('S4-3：系统复核失败推翻自报 → 不弹卡 + 引导 → 重输出
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 引导后重输出 → 第二次复核通过 → 卡出现（第一次失败不弹卡的证据 = evidence_missing 打点）
@@ -439,8 +475,7 @@ test('S5-1：结构化提议算推进——确认执行后模型连续输出【�
   await installMockBridge(page, {
     project: 'none',
     script: compose(
-      goalConfirm('做一个待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']),
       // 确认执行后：模型不调工具，连续两轮输出结构化提议（方案修正——S5 推进维度）
       [
         [
@@ -459,8 +494,6 @@ test('S5-1：结构化提议算推进——确认执行后模型连续输出【�
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 第一轮结构化提议（无工具）→ 不 escalate（用户手动催下一轮——sendChat 驱动）
@@ -485,8 +518,7 @@ test('S5-2：纯文本承诺不算推进——确认执行后模型连续 2 轮�
       bridge.timeline = { log: async (evt) => { tlogs5.push(evt) } }
     `,
     script: compose(
-      goalConfirm('做一个待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']),
       // 确认执行后：模型只输出纯文本承诺（无结构化提议/无工具）——「只说不做」
       [
         [chunk.content('我马上就去改，稍等一下。'), chunk.done()],
@@ -495,8 +527,6 @@ test('S5-2：纯文本承诺不算推进——确认执行后模型连续 2 轮�
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 第一轮纯文本承诺 → 停滞计数累积（不 escalate——首轮 no-progress）
@@ -532,7 +562,7 @@ test('S7-3b：stuck.needs_human 时序——连续无进展 4 轮 → 2 次升�
       window.__tlogsNH = tlogsNH
       bridge.timeline = { log: async (evt) => { tlogsNH.push(evt) } }
     `,
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）']), [
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']), [
       promiseRound(),
       promiseRound(),
       promiseRound(),
@@ -548,8 +578,6 @@ test('S7-3b：stuck.needs_human 时序——连续无进展 4 轮 → 2 次升�
       )) ?? []
     ).filter((l) => l.type === type).length
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // R1 承诺 → 计数 1（不升级）
@@ -582,13 +610,11 @@ test('S6-1：curl localhost GET 自动放行（拍板 3——main preApproval �
 }) => {
   await installMockBridge(page, {
     project: 'none',
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）']), [
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']), [
       [toolCall.bash('curl -s http://localhost:5188/'), chunk.done()],
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // curl localhost（network-read + localhost）→ 自动放行（bash done 无授权卡；
@@ -610,13 +636,11 @@ test('S6-2：外网 curl GET → ask 弹授权卡（拍板 3——安全默认�
         error: '「bash」需要授权（L3）——approved=true 后执行',
       },
     },
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）']), [
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']), [
       [toolCall.bash('curl -s https://example.com'), chunk.done()],
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 外网 curl（network-read 非 localhost）→ ask（need-approval 授权卡——安全默认）
@@ -645,8 +669,6 @@ test('S7-1：方案卡待确认时用户直接打字 → 卡消失 + 模型收�
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 方案卡出现（pending='plan'）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // pending 期用户直接打字（不点按钮）——隐式 reject（C2——direction + 新意图文本）
@@ -700,15 +722,12 @@ test('S7-2：方案卡待确认时用户打字「行，按这个方案来」→ 
   await installMockBridge(page, {
     project: 'none',
     script: compose(
-      goalConfirm('做一个待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']),
       // 自动确认后模型继续（写文件——清单内放行）
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // 确认文本（非按钮）——自动确认方案（等价点「确认执行」）
   await sendChat(page, '行，按这个方案来，你写吧')
@@ -733,13 +752,11 @@ test('S7-3：授权卡待批时用户打字「批准」→ 自动批准（approv
         error: '「bash」需要授权（L3）——approved=true 后执行',
       },
     },
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）']), [
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']), [
       [toolCall.bash('npm install three'), chunk.done()],
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // bash 授权卡出现
@@ -757,14 +774,11 @@ test('S7-4：多待批（edit+bash）时打字「批准」→ 只批低危 edit�
     project: 'none',
     approval: 'all',
     script: compose(
-      goalConfirm('做一个待办应用'),
-      planPropose(['/test/a.ts（核心）', '/test/b.ts（状态）']),
+      mergedPlanProposeLines('做一个待办应用', ['/test/a.ts（核心）', '/test/b.ts（状态）']),
       [[toolCall.edit('/test/b.ts', 'a', 'b'), toolCall.bash('npm install three'), chunk.done()]],
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 两个授权卡（edit + bash）
@@ -805,8 +819,6 @@ test('D3-1：启动恢复接线——挂载时 planned-files:load 被调（main 
   })
   await startFromScratch(page, '做个待办应用')
   // 主流程正常（目标确认 = 任务边界——恢复清单被领域层清空是正确语义；重新批准走 IPC）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 批准链走 IPC：planned-files:add 被调（main 权威同步——与 grantPlan 同清单）
@@ -826,85 +838,93 @@ test('D3-1：启动恢复接线——挂载时 planned-files:load 被调（main 
   expect(counts.add).toBe(1)
 })
 
-test('D3-2：任务边界重置——目标确认 → planned-files:reset 同步 main（批准事实不跨任务）', async ({
+// P3b（ADR-024）：任务边界迁移到方案确认——首次合并卡确认（isNewTask）走原子
+// planned-files:reset-task-plan（清单替换 + 信任重置一体），不再经 renderer 的 goalSeq→clearTrust 链。
+test('D3-2：任务边界重置——新任务方案确认 → resetTaskPlan 同步 main（批准事实不跨任务）', async ({
   page,
 }) => {
   await installMockBridge(page, {
     project: 'none',
-    // reset 调用捕获（逃生舱——同作用域包装）
-    extraInit: `
-      const origReset = bridge.plannedFiles.reset
-      window.__nfPlannedResetCalls = 0
-      bridge.plannedFiles.reset = async () => {
-        window.__nfPlannedResetCalls++
-        return origReset()
-      }
-    `,
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）'])),
+    // P3b：resetTaskPlan 调用捕获（mockBridge 记录 __nfPlannedCalls——P3a 已建）
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）'])),
   })
   await startFromScratch(page, '做个待办应用')
-  // 目标确认（goalSeq 0→1 = 任务边界 → ConversationPanel clearTrust → planned-files:reset 同步 main）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // reset 已同步 main（权威清空——批准事实不跨任务；与既有 clearTrust→filesApprovedReset 语义一致）
-  const resetCalls = await page.evaluate(
-    () => (window as unknown as { __nfPlannedResetCalls?: number }).__nfPlannedResetCalls ?? 0,
-  )
-  expect(resetCalls).toBe(1)
-  // 方案卡流程正常（重置后任务继续——新任务重新规划）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
+  await page.getByRole('button', { name: '确认执行' }).click()
+  // 首次确认 = 新任务边界 → resetTaskPlan（原子通道：清单替换+批准复位+信任重置）
+  await expect
+    .poll(
+      async () =>
+        (
+          (await page.evaluate(
+            () =>
+              (window as unknown as { __nfPlannedCalls?: Array<{ op: string }> }).__nfPlannedCalls,
+          )) ?? []
+        ).filter((c) => c.op === 'resetTaskPlan').length,
+      { timeout: 10000 },
+    )
+    .toBeGreaterThanOrEqual(1)
 })
 
-// #7（ADR-006）：换目标重新确认——goal 已确认后模型输出新【目标确认】→ 仍弹目标卡
-test('#7-1：goal 已确认后换目标 → 新【目标确认】弹目标卡 → 确认进入新任务', async ({ page }) => {
+// P3b（ADR-024）：换目标 = 带新 goal 的合并方案卡。pending 期用户打字换目标 → 隐式 reject 旧方案；
+// 模型重提议的新方案 goal 不同 → planConfirmIsNewTask 判真 → 确认时走任务边界（信任/清单重置）。
+test('#7-1：方案卡待确认时换目标 → 隐式 reject → 新目标合并卡 → 确认即新任务边界', async ({
+  page,
+}) => {
   await installMockBridge(page, {
     project: 'none',
     // streamDelay 拉长（同 S7-1）：方案卡先稳定完成、pending='plan' 就位后 sendChat——
     // 否则发消息时方案卡流式未完成 → 排队 → pending 未清 → chat3 到达时 pending 非 none → 不置卡
     streamDelay: 300,
     script: compose(
-      goalConfirm('做一个待办应用'),
-      planPropose(['/test/app.ts（核心）']),
-      goalConfirm('换一个，做计算器'),
+      mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']),
+      // 用户换目标后模型重提议新方案（goal 变化——做计算器）
+      mergedPlanProposeLines('做一个计算器', ['/test/calc.ts（核心）']),
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 任务 1：确认目标 → 方案卡（goalConfirmed=true——然后用户换目标）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
-  // 方案卡待确认时用户打字换目标 → 隐式 reject 旧方案（C2——新意图）→ 模型重提议目标
+  // 方案卡待确认时用户打字换目标 → 隐式 reject 旧方案（C2——新意图）→ 模型重提议新目标方案
   await sendChat(page, '换个目标，做计算器')
-  // #7 核心：goal 已确认（goalConfirmed=true）但新【目标确认】提议仍弹目标卡（ADR-006——换目标=新任务提议）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 15000)
-  // 确认换目标 → 新任务边界（goalSeq 递增 = clearTrust/plannedFiles reset——用户确认 = 新任务开始）
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 确认后目标卡消失（新任务——不再弹同一卡），对话进入新任务流程（无遗漏卡）
-  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0, { timeout: 10000 })
-  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0) // 旧方案卡已 reject 消失——换目标后新任务重新提议
+  // 新方案卡（goal 文本=做计算器——与旧目标不同）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 15000)
+  await expectText(page.locator('.nf-confirmcard'), '做一个计算器', 8000)
+  // 确认 → 目标不同 → 任务边界（resetTaskPlan 原子通道触发——信任/清单重置）
+  await page.getByRole('button', { name: '确认执行' }).click()
+  await expect
+    .poll(
+      async () =>
+        (
+          (await page.evaluate(
+            () =>
+              (window as unknown as { __nfPlannedCalls?: Array<{ op: string }> }).__nfPlannedCalls,
+          )) ?? []
+        ).filter((c) => c.op === 'resetTaskPlan').length,
+      { timeout: 10000 },
+    )
+    .toBeGreaterThanOrEqual(1)
   await expectText(page.locator('.nf-statusbar'), '就绪', 8000)
 })
 
-// #7 误弹防御：goal 已确认后模型正常陈述（无【目标确认】标记）→ 不弹目标卡
-test('#7-2：goal 已确认后模型正常推进（无标记）→ 不弹目标卡', async ({ page }) => {
+// P3b（ADR-024）：目标卡退场——任何流程下都只有一张合并方案卡，绝无目标卡
+test('#7-2：P3b 单卡不变量——合并方案卡在场时目标卡恒不可见', async ({ page }) => {
   await installMockBridge(page, {
     project: 'none',
-    script: compose(goalConfirm('做一个待办应用'), planPropose(['/test/app.ts（核心）'])),
+    script: compose(mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）'])),
     streamDelay: 300, // 拉长窗口——断言「不弹卡」需要足够检测间隔
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
-  // 正常流程：方案卡出现（goal 已确认——无【目标确认】标记 → 不弹目标卡——只走方案卡）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
-  // 方案卡在（pending='plan'）——没有额外的目标卡（确认目标按钮 count=0）
+  // 合并卡在场（.nf-confirmcard 恰好一张），无目标卡按钮
+  await expect(page.locator('.nf-confirmcard')).toHaveCount(1)
   await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0)
 })
 
 // V1.5 S2 A-017：同轮并存挂起（Spike-4 实证「同响应混合协议+普通工具」——deer-flow 兄弟调用丢弃语义）
 // 协议工具与普通工具同轮到达：协议工具置 pending（弹确认卡等用户决策）→ 兄弟普通工具**挂起**
 // （不执行、无授权卡——done + 引导文本「等确认后重试」）；确认后下一轮模型自然重试。
-test('A-017-1：goal 协议工具与 read 同轮并存 → read 挂起不执行（无授权卡 + 结果引导重试）', async ({
+// P3b（ADR-024）：合并卡同轮 + read 兄弟工具——propose_plan 置 pending:plan → read 挂起
+test('A-017-1：propose_plan 与 read 同轮并存 → read 挂起不执行（无授权卡 + 结果引导重试）', async ({
   page,
 }) => {
   await installMockBridge(page, {
@@ -920,17 +940,20 @@ test('A-017-1：goal 协议工具与 read 同轮并存 → read 挂起不执行�
       }
     `,
     script: compose([
-      // 同轮：propose_goal + read（Spike-4 实证形态——「先看文件再给目标」）
+      // 同轮：propose_plan（合并卡——首任务即可）+ read（Spike-4 实证形态「先看文件再给方案」）
       [
-        toolCall.proposeGoal('做一个待办应用', ['单用户本地使用']),
+        toolCall.proposePlan('单文件落地首页', [{ path: '/test/app.ts', reason: '核心' }], {
+          goal: '做一个待办应用',
+          assumptions: ['单用户本地使用'],
+        }),
         toolCall.read('/test/app.ts'),
         chunk.done(),
       ],
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  // 协议工具置 pending → 目标卡弹出
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
+  // 协议工具置 pending → 合并方案卡弹出（goal 标题在卡内）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await expectText(page.locator('.nf-confirmcard'), '做一个待办应用', 5000)
   // 兄弟 read 挂起：不执行（无授权卡）——read 调用计数 0
   await expect(page.locator('.nf-toolcall--need-approval')).toHaveCount(0)
@@ -939,9 +962,9 @@ test('A-017-1：goal 协议工具与 read 同轮并存 → read 挂起不执行�
   ).toBe(0)
   // read 卡可见（done 状态——挂起结果文本引导模型等确认后重试）
   await expectText(page.locator('.nf-chat__list'), 'read 挂起', 5000)
-  // 确认目标 → 卡消失（决策点走完——挂起不残留）
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0, { timeout: 10000 })
+  // 确认执行 → 卡消失（决策点走完——挂起不残留）
+  await page.getByRole('button', { name: '确认执行' }).click()
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
 })
 
 test('A-017-2：plan 协议工具与 write 同轮并存 → write 挂起（副作用工具同受挂起——不做白做）', async ({
@@ -968,8 +991,6 @@ test('A-017-2：plan 协议工具与 write 同轮并存 → write 挂起（副�
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 协议工具置 pending → 方案卡弹出（三要素渲染）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await expectText(page.locator('.nf-confirmcard'), '/test/app.ts（核心）', 5000)
@@ -984,7 +1005,9 @@ test('A-017-2：plan 协议工具与 write 同轮并存 → write 挂起（副�
   await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
 })
 
-test('A-017-3：reject（乱序）协议工具与普通工具并存 → 普通工具不挂起（无决策点待确认——照常执行）', async ({
+// P3b（ADR-024）：乱序拒绝改由「同轮 report_completion 置 resolution 后 propose_plan 被拒」承载
+// （完成对账期间不得换卡）。兄弟普通工具按 A-017-1 挂起语义（pending 分支同置位）。
+test('A-017-3：同轮 report_completion + propose_plan → 换卡被拒（pending=resolution），read 兄弟挂起', async ({
   page,
 }) => {
   await installMockBridge(page, {
@@ -998,25 +1021,34 @@ test('A-017-3：reject（乱序）协议工具与普通工具并存 → 普通�
         return origExec(name, args, opts)
       }
     `,
-    script: compose([
-      // goal 未确认：propose_plan（reject——引导先 propose_goal）+ read（兄弟普通工具）
+    script: compose(
+      mergedPlanProposeLines('做一个待办应用', ['/test/app.ts（核心）']),
+      [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
+      // 同轮：report_completion（置 resolution pending）+ propose_plan（乱序换卡）+ read（兄弟普通工具）
       [
-        toolCall.proposePlan('单文件落地', [{ path: '/test/app.ts', reason: '核心' }]),
-        toolCall.read('/test/app.ts'),
-        chunk.done(),
+        [
+          toolCall.reportCompletion('完成', [{ command: 'ls dist', passed: true }], []),
+          toolCall.proposePlan('换方案', [{ path: '/test/other.ts', reason: '其他' }], {
+            goal: '换目标',
+          }),
+          toolCall.read('/test/app.ts'),
+          chunk.done(),
+        ],
       ],
-    ]),
+    ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 无目标卡（协议分支 reject——不置 pending）
-  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0, { timeout: 10000 })
-  // 协议工具 reject 文本回灌（引导先 propose_goal）
-  await expectText(page.locator('.nf-chat__list'), 'propose_goal', 5000)
-  // 兄弟 read 不挂起（reject 分支无决策点待确认——挂起标记只在 pending 分支置位）：
-  // 照常执行（read 调用计数 1——只读在 goal 未确认时也放行；无授权卡）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
+  await page.getByRole('button', { name: '确认执行' }).click()
+  // 完成声明置 resolution pending → 已解决卡
+  await expectVisible(page.getByRole('button', { name: '已解决' }), 15000)
+  // 乱序 propose_plan 被拒（拒绝文本回灌——卡仍是已解决，不是方案卡）
+  await expectText(page.locator('.nf-chat__list'), '当前正在等待用户确认完成声明', 8000)
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0)
+  // 兄弟 read 挂起（pending 分支同置位——不执行）
   await expect(
     await page.evaluate(() => (window as unknown as { __readExec: () => number }).__readExec()),
-  ).toBe(1)
+  ).toBe(0)
   await expect(page.locator('.nf-toolcall--need-approval')).toHaveCount(0)
 })
 
@@ -1025,11 +1057,10 @@ test('A-017-3：reject（乱序）协议工具与普通工具并存 → 普通�
 // （files/summary/assumptions）、resolution 卡 evidence+pendingQuestions——每条断言
 // 「工具路径产出的 decisionContent 与文本路径字段级相等」（卡渲染组件零改动——同 decisionContent 派生）。
 // 双通道并存断言：同一会话文本标记与工具调用先后出现 → 状态机无冲突（deriveDecisionPoint 现有优先级语义）。
-test('V1.5-S2-1：goal 卡字段级相等——文本标记降级引导 vs 工具 propose_goal（statement/assumptions）', async ({
+test('V1.5-S2-1（P3b）：文本【目标确认】降级引导 → 模型改用 propose_plan → 合并卡字段完整', async ({
   page,
 }) => {
-  // 降级路径：文本标记 → 降级引导 → 模型改用 propose_goal 工具 → goal 卡渲染 statement + assumptions
-  // （S3 后文本标记不直接产卡——V1.5-S3-1 已验证降级闭环；此处验证降级后的工具产卡字段）
+  // 降级路径：文本标记不产卡 → 引导 propose_plan → 合并卡渲染 goal + 方案三要素
   await installMockBridge(page, {
     project: 'none',
     script: compose(
@@ -1043,36 +1074,42 @@ test('V1.5-S2-1：goal 卡字段级相等——文本标记降级引导 vs 工�
       ],
       [
         [
-          toolCall.proposeGoal('做一个待办清单应用', ['用 React 实现', '数据存 localStorage']),
+          toolCall.proposePlan('单文件落地', [{ path: 'app.ts', reason: '入口' }], {
+            goal: '做一个待办清单应用',
+            assumptions: ['用 React 实现', '数据存 localStorage'],
+          }),
           chunk.done(),
         ],
       ],
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 降级引导 → 第二轮工具产卡（字段与直接工具路径一致——V1.5-S2-1b 对照）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 15000)
+  // 降级引导 → 第二轮工具产合并卡
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 15000)
   await expectText(page.locator('.nf-confirmcard'), '做一个待办清单应用', 5000)
   await expectText(page.locator('.nf-confirmcard'), '用 React 实现', 5000)
   await expectText(page.locator('.nf-confirmcard'), '数据存 localStorage', 5000)
 })
 
-test('V1.5-S2-1b：goal 卡字段级相等——工具 propose_goal 路径渲染 statement/assumptions 与文本路径一致', async ({
+test('V1.5-S2-1b（P3b）：合并卡 goal 字段渲染——goal 文本 + assumptions 直接入卡', async ({
   page,
 }) => {
-  // 工具路径：propose_goal 调用（statement + assumptions）→ goal 卡渲染同字段
+  // 工具路径：propose_plan（goal + assumptions）→ 合并卡顶部渲染 goal、假设区渲染逐条来源
   await installMockBridge(page, {
     project: 'none',
     script: compose([
       [
-        toolCall.proposeGoal('做一个待办清单应用', ['用 React 实现', '数据存 localStorage']),
+        toolCall.proposePlan('单文件落地', [{ path: 'app.ts', reason: '入口' }], {
+          goal: '做一个待办清单应用',
+          assumptions: ['用 React 实现', '数据存 localStorage'],
+        }),
         chunk.done(),
       ],
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  // 字段级相等：与文本路径（V1.5-S2-1）渲染完全一致（statement + assumptions 同内容）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
+  // 字段级相等：与文本降级路径（V1.5-S2-1）渲染完全一致（goal + assumptions 同内容）
   await expectText(page.locator('.nf-confirmcard'), '做一个待办清单应用', 5000)
   await expectText(page.locator('.nf-confirmcard'), '用 React 实现', 5000)
   await expectText(page.locator('.nf-confirmcard'), '数据存 localStorage', 5000)
@@ -1103,8 +1140,6 @@ test('V1.5-S2-2：plan 卡字段级相等——工具 propose_plan（files/summa
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await expectText(page.locator('.nf-confirmcard'), 'src/App.tsx（核心组件）', 5000)
   await expectText(page.locator('.nf-confirmcard'), 'src/store.ts（状态管理）', 5000)
@@ -1138,8 +1173,6 @@ test('V1.5-S2-2b：plan 卡字段级相等——工具 propose_plan 路径渲染
     ]),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   // 字段级相等：与文本路径（V1.5-S2-2）渲染完全一致（files/summary/assumptions/verificationPlan）
   await expectText(page.locator('.nf-confirmcard'), 'src/App.tsx（核心组件）', 5000)
@@ -1166,8 +1199,7 @@ test('V1.5-S2-3：resolution 卡渲染——工具 report_completion 路径（ve
       } };
     `,
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
       [
         [
@@ -1182,8 +1214,6 @@ test('V1.5-S2-3：resolution 卡渲染——工具 report_completion 路径（ve
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 已解决卡出现（工具路径——verification 映射 evidence.verification → verifyThenResolve 通过）
@@ -1225,8 +1255,6 @@ test('V1.5-S2-4：双通道并存——工具 goal + 工具 plan 依次出现 �
   })
   await startFromScratch(page, '做个待办应用')
   // 工具通道 goal 卡 → 确认
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 工具通道 plan 卡（并存——状态机无冲突，deriveDecisionPoint 优先级语义）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await expectText(page.locator('.nf-confirmcard'), '/test/app.ts（核心）', 5000)
@@ -1259,8 +1287,6 @@ test('V1.5-S2-4b：双通道并存（降级对照）——文本 goal 降级引�
   })
   await startFromScratch(page, '做个待办应用')
   // 降级引导 → 第二轮工具 goal 卡
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 15000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   // 工具 plan 卡（降级通道已改道——状态机无冲突）
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await expectText(page.locator('.nf-confirmcard'), '/test/app.ts（核心）', 5000)
@@ -1268,36 +1294,40 @@ test('V1.5-S2-4b：双通道并存（降级对照）——文本 goal 降级引�
   await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
 })
 
-// V1.5 S2 Spec 轴（S2-Sp-3 补缺）：pending 冻结——工具路径置 pending 后状态机冻结
-// （A0 §3.4「用户决策是下一状态唯一输入」——shouldStopContinuation 停续聊，模型不再自动调工具）；
-// 用户确认后恢复（决策点走完——卡消失）。
-test('V1.5-S2-5：工具路径 pending 冻结——propose_goal 置 pending 后模型停轮（不自动续聊）→ 确认后恢复', async ({
+// P3b（ADR-024）：pending 冻结——合并卡置 pending:plan 后状态机冻结，确认后解除。
+test('V1.5-S2-5（P3b）：merge 卡 pending:plan 冻结——模型停轮（不自动续聊）→ 确认后恢复', async ({
   page,
 }) => {
   await installMockBridge(page, {
     project: 'none',
     capture: { chatCount: true },
     script: compose(
-      // 工具路径 goal 提议 → pending:goal（冻结开始）
-      [[toolCall.proposeGoal('做一个待办应用'), chunk.done()]],
+      // 首个工具轮即合并卡提议 → pending:plan（冻结开始）
+      [
+        [
+          toolCall.proposePlan('单文件落地', [{ path: 'app.ts', reason: '入口' }], {
+            goal: '做一个待办应用',
+          }),
+          chunk.done(),
+        ],
+      ],
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 目标卡弹出（工具路径 pending:goal）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  // 冻结：pending 置位后模型不自动续聊（chatCount 停在 1——shouldStopContinuation 停；无第二轮 read 等）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
+  // 冻结：pending 置位后模型不自动续聊（chatCount 停在 1）
   await page.waitForTimeout(1200)
   expect(
     await page.evaluate(() => (window as unknown as { __nfChatCount: number }).__nfChatCount),
   ).toBe(1)
-  // 确认目标 → 冻结解除（卡消失——决策点走完）
-  await page.getByRole('button', { name: '确认目标' }).click()
-  await expect(page.getByRole('button', { name: '确认目标' })).toHaveCount(0, { timeout: 10000 })
+  // 确认 → 冻结解除（卡消失——决策点走完）
+  await page.getByRole('button', { name: '确认执行' }).click()
+  await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0, { timeout: 10000 })
 })
 
 // V1.5 S3：文本标记降级专项（stage-spec r2 S3 DoD——标记命中不直接产卡 → text_fallback 打点
 // + 合成引导 → maybeContinue/forceTool 推动一轮改道——模型改用工具）
-test('V1.5-S3-1：文本标记降级——【目标确认】标记 → 不弹卡 + text_fallback 打点 + 引导改用 propose_goal', async ({
+test('V1.5-S3-1（P3b）：文本【目标确认】降级 → 不弹卡 + text_fallback + 引导改用 propose_plan', async ({
   page,
 }) => {
   await installMockBridge(page, {
@@ -1311,14 +1341,21 @@ test('V1.5-S3-1：文本标记降级——【目标确认】标记 → 不弹卡
     script: compose(
       // 第一轮：模型输出【目标确认】文本标记（降级——不产卡，触发引导）
       [[chunk.content('好的。【目标确认：做一个待办应用】'), chunk.done()]],
-      // 第二轮：模型收到引导后改用 propose_goal 工具（一轮改道闭环）
-      [[toolCall.proposeGoal('做一个待办应用'), chunk.done()]],
+      // 第二轮：模型收到引导后改用 propose_plan 合并卡（一轮改道闭环）
+      [
+        [
+          toolCall.proposePlan('单文件落地', [{ path: 'app.ts', reason: '入口' }], {
+            goal: '做一个待办应用',
+          }),
+          chunk.done(),
+        ],
+      ],
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  // 降级：第一轮标记 → 不弹目标卡（text_fallback 打点 + silent 引导 → 第二轮工具）
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 15000)
-  // 目标卡由第二轮 propose_goal 工具弹出（一轮改道完成——模型已改用工具）
+  // 降级：第一轮标记 → 不弹任何确认卡（text_fallback 打点 + silent 引导 → 第二轮工具）
+  await expectVisible(page.getByRole('button', { name: '确认执行' }), 15000)
+  // 合并卡由第二轮 propose_plan 弹出（一轮改道完成——模型已改用工具）
   await expectText(page.locator('.nf-confirmcard'), '做一个待办应用', 5000)
   // text_fallback 打点存在（marker=goal）
   const tlogs = await page.evaluate(
@@ -1330,7 +1367,6 @@ test('V1.5-S3-1：文本标记降级——【目标确认】标记 → 不弹卡
   expect(fb).toBeTruthy()
   expect(fb?.detail?.marker).toBe('goal')
   // 一轮改道：chatCount = 2（第一轮标记 + 第二轮工具——引导 send 是 silent 不计入 chat 脚本轮）
-  // 注：降级引导走 silent send 触发第二轮——chatCount 计 2（首轮 + 工具轮）
   expect(
     await page.evaluate(() => (window as unknown as { __nfChatCount: number }).__nfChatCount),
   ).toBe(2)
@@ -1380,8 +1416,7 @@ test('S4-3b：对账持续失败达引导上限 → 状态栏提示可见（A-01
       }
     `,
     script: compose(
-      goalConfirm('完成待办应用'),
-      planPropose(['/test/app.ts（核心）']),
+      mergedPlanProposeLines('完成待办应用', ['/test/app.ts（核心）']),
       [[toolCall.write('/test/app.ts', 'x'), chunk.done()]],
       // 引导 send 每次触发下一轮——3 轮 completion：第 1/2 次自动引导（计数 1/2），第 3 次达上限 → 状态栏提示
       [
@@ -1405,8 +1440,6 @@ test('S4-3b：对账持续失败达引导上限 → 状态栏提示可见（A-01
     ),
   })
   await startFromScratch(page, '做个待办应用')
-  await expectVisible(page.getByRole('button', { name: '确认目标' }), 10000)
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expectVisible(page.getByRole('button', { name: '确认执行' }), 10000)
   await page.getByRole('button', { name: '确认执行' }).click()
   // 达防死循环上限 → 状态栏提示可见（不再自动重试）

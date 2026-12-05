@@ -39,12 +39,13 @@ export interface PlanProposal {
   assumptions: Assumption[] // 方案假设（技术选型/行为细节——用户审阅点）
   verificationPlan: string[] // 验证计划（怎么证明做成了——「已解决」的证据承诺）
   /**
-   * 2026-12-05 ADR-023（快速路径）：轻任务的合并目标文本。
-   * 轻任务不产生独立目标决策点——目标随方案一起声明；大任务仍走 propose_goal 两卡流程。
+   * 2026-12-05 ADR-023（快速路径）/ P3b ADR-024：合并卡目标文本。
+   * P3b 起对 intent='plan'（重任务）也必填——重任务不再有独立目标卡，目标随方案卡一并确认；
+   * quick 轻任务同义（系统按授权自动确认）。
    */
   goal?: string
   /** ADR-023：模型的任务大小声明（quick=轻任务——能否自动确认由 canAutoConfirmPlan 决定，
-   *  模型不能自我授权；缺省/plan=走确认卡）。 */
+   *  模型不能自我授权；缺省/plan=走方案确认卡（P3b 起为合并卡）。 */
   intent?: 'quick' | 'plan'
 }
 
@@ -229,6 +230,7 @@ export function userDecided(
     next.lastRejectReason = null // S7（P1-4）：确认清除拒绝原因（诊断字段只保留最近一次拒绝；ADR-013 显式 null）
     next.rejectStreak = 0 // §4.1 C8：决策点确认 → 连续拒绝计数重置
     if (point === 'goal') {
+      // P3b（ADR-024）：目标卡已退场——本分支仅旧快照/单测可达（兼容壳）。
       // 目标确认 = 任务边界（A0 §9 目标驱动原点；对齐 clearTrust 语义）——新任务清零进度/清单/达成/拒绝记忆
       next.goalConfirmed = true
       next.planConfirmed = false
@@ -247,22 +249,15 @@ export function userDecided(
       next.quickAuthorization = undefined
     }
     if (point === 'plan') {
-      // 方案确认蕴含目标确认（继承 handleExecutionConfirmed 现状语义）；plannedFiles 只由已确认方案派生（不变量 6）
-      next.goalConfirmed = true
-      next.planConfirmed = true
-      // 决策内容按 kind 收窄（Q3 审计：不裸收窄三型 union——kind 非 plan 视同无 proposal，防御）
-      const dc = s.decisionContent
-      if (
-        dc?.kind === 'plan' &&
-        dc.proposal &&
-        Array.isArray((dc.proposal as PlanProposal).files)
-      ) {
-        const proposal = dc.proposal as PlanProposal
-        next.plannedFiles = derivePlannedFiles(s, proposal, rootPath)
-        if (proposal.goal) next.confirmedGoalText = proposal.goal
+      // P3b（ADR-024）：合并单卡——一次确认同时置目标+方案确认位；任务边界只在 isNewTask 时清理
+      // （同任务修订保留产物/信任/清单进度）。isNewTask 必须由转换前状态判定。
+      const p = planProposalOf(s.decisionContent)
+      if (p) {
+        const isNewTask = planConfirmIsNewTask(s, p)
+        return applyPlanConfirmation(s, p, rootPath, { isNewTask, clearQuick: true })
       }
-      // ADR-023：卡片确认作废快速授权（同一任务内后来再声明 quick 不得自动确认）
-      next.quickAuthorization = undefined
+      // fail-closed：无可确认方案的 plan pending（纯占位/损坏快照）——只解冻，不置确认位、不派生清单。
+      // 旧实现无条件置 goalConfirmed+planConfirmed，空清单确认后 sessionGate 空清单门必然拦死所有 write。
     }
     if (point === 'resolution') {
       next.resolutionConfirmed = true
@@ -282,7 +277,13 @@ export function userDecided(
       // plan 决策点派生（规则 2 的 !planConfirmed）——该组合在任何合法路径下都不可达。
       next.planConfirmed = false
     }
-    if (point === 'plan') next.planConfirmed = false
+    if (point === 'plan') {
+      next.planConfirmed = false
+      // P3b（ADR-024）：合并卡拒绝 = 回到方案澄清——目标确认位一并清（对齐 D-6 语义：
+      // 不存在「目标已确认但方案被拒」的停靠态）。confirmedGoalText 保留：模型重提议后再确认
+      // 仍判为同一任务（不误触任务边界、不重置信任/产物）。
+      next.goalConfirmed = false
+    }
     if (point === 'resolution') next.resolutionConfirmed = false
     // §4.1 C8：同一决策点连续拒绝计数（含 kind='modify'——修改=拒绝）——超限处理（AskToAct 澄清/人工接管）S3 消费
     next.rejectStreak = s.rejectStreak + 1
@@ -374,11 +375,16 @@ export function canAutoConfirmPlan(
 }
 
 /** 新任务边界判定（ADR-023：原「目标确认=任务边界」迁移到「新任务方案确认」）。
- *  首任务 / 上一任务已解决 / 合并卡目标文本变化 → 新任务；同任务修订 → false。 */
+ *  P3b（ADR-024）：人工方案卡与快速自动确认共用——任务身份 = 已确认目标文本。
+ *  - 首任务（无任何已确认目标）→ 新任务
+ *  - 上一任务已解决 → 新任务
+ *  - 合并卡目标文本变化 → 新任务
+ *  同任务修订（目标相同——含「修改方案→重提议→再确认」）→ false（不重置信任/产物/清单）。
+ *  注意：goalConfirmed 不再参与判定——方案拒绝会清它，保留目标文本即可判出「同任务修订」。 */
 export function planConfirmIsNewTask(s: ConversationState, p: PlanProposal): boolean {
-  if (!s.goalConfirmed) return true
   if (s.resolutionConfirmed) return true
-  if (p.goal && s.confirmedGoalText && p.goal !== s.confirmedGoalText) return true
+  if (!s.goalConfirmed && !s.confirmedGoalText.trim()) return true
+  if (p.goal && s.confirmedGoalText && p.goal.trim() !== s.confirmedGoalText) return true
   return false
 }
 
@@ -397,16 +403,33 @@ export function beginNewTask(s: ConversationState): ConversationState {
   }
 }
 
-/** 自动确认（只由应用层在 canAutoConfirmPlan 通过后调用；一次性——消耗授权）。
- *  - 新任务：beginNewTask 清理 + plannedFiles 从方案派生（不变量 6 唯一来源）
- *  - 同任务修订：不清进度，仅追加派生清单
- *  - pending 置 none、清 decisionContent；授权标记 autoConfirmed（不可再用） */
-export function autoConfirmPlan(
+/** P3b（ADR-024）：从决策快照取方案提议——kind plan 直取；system_clarify 取 wrapped。
+ *  合并卡确认与任务边界判定的唯一取数点（D-8：包装时原始提议在 wrapped 里）。 */
+export function planProposalOf(dc?: DecisionContent): PlanProposal | undefined {
+  if (!dc) return undefined
+  if (dc.kind === 'plan') {
+    const p = dc.proposal as PlanProposal | undefined
+    return p && Array.isArray(p.files) ? p : undefined
+  }
+  if (dc.kind === 'system_clarify') {
+    const w = (dc.proposal as SystemClarifyProposal | undefined)?.wrapped as
+      PlanProposal | undefined
+    return w && Array.isArray(w.files) ? w : undefined
+  }
+  return undefined
+}
+
+/** P3b（ADR-024）：方案确认的共享转换核心——人工卡确认与快速自动确认同一条路径。
+ *  - isNewTask **在调用前**由 planConfirmIsNewTask 判定（转换后 planConfirmed 恒真，无法再判）
+ *  - 新任务：beginNewTask 清理进度/清单/拒绝记忆；同任务修订：不清（只追加清单）
+ *  - 一次性置双确认位 + 从方案派生清单（不变量 6 唯一来源）+ 目标文本入状态 */
+export function applyPlanConfirmation(
   s: ConversationState,
   p: PlanProposal,
-  rootPath: string,
+  rootPath: string | null | undefined,
+  opts: { isNewTask: boolean; clearQuick: boolean },
 ): ConversationState {
-  const base = planConfirmIsNewTask(s, p) ? beginNewTask(s) : { ...s }
+  const base = opts.isNewTask ? beginNewTask(s) : s
   const next: ConversationState = {
     ...base,
     goalConfirmed: true,
@@ -415,15 +438,29 @@ export function autoConfirmPlan(
     pending: 'none',
     decisionContent: undefined,
     plannedFiles: derivePlannedFiles(base, p, rootPath),
-    confirmedGoalText: p.goal ?? s.confirmedGoalText,
-    quickAuthorization: s.quickAuthorization
-      ? { ...s.quickAuthorization, autoConfirmed: true }
-      : undefined,
+    confirmedGoalText: p.goal?.trim() || s.confirmedGoalText,
+    quickAuthorization: opts.clearQuick ? undefined : s.quickAuthorization,
   }
   next.pendingRepeatCount = 0
   next.unresolvedTextReplies = 0
   next.rejectStreak = 0
   next.lastRejectReason = null
+  return next
+}
+
+/** 自动确认（只由应用层在 canAutoConfirmPlan 通过后调用；一次性——消耗授权）。
+ *  P3b（ADR-024）：与人工确认共用 applyPlanConfirmation（任务边界/清单/目标文本语义同源）；
+ *  差别只有授权标记 autoConfirmed（不可再用）——确认位、清单派生不设旁路。 */
+export function autoConfirmPlan(
+  s: ConversationState,
+  p: PlanProposal,
+  rootPath: string,
+): ConversationState {
+  const isNewTask = planConfirmIsNewTask(s, p)
+  const next = applyPlanConfirmation(s, p, rootPath, { isNewTask, clearQuick: false })
+  next.quickAuthorization = s.quickAuthorization
+    ? { ...s.quickAuthorization, autoConfirmed: true }
+    : undefined
   return next
 }
 
@@ -475,20 +512,13 @@ export function detectUnproductiveDialogue(
  */
 export function forcedClarifyUnderlying(
   pending: PendingKind,
-  flags?: { goalConfirmed?: boolean; planConfirmed?: boolean; resolutionConfirmed?: boolean },
-): 'goal' | 'plan' | 'resolution' {
-  if (pending === 'plan' || pending === 'resolution') return pending
-  // T4 深度上限（pending='none'）：目标与方案都已确认、任务未宣布解决时，
-  // 强制卡 = 「继续/调整执行」的门槛，不能把确认委派成换目标。
-  if (
-    pending === 'none' &&
-    flags?.goalConfirmed &&
-    flags?.planConfirmed &&
-    !flags?.resolutionConfirmed
-  ) {
-    return 'plan'
-  }
-  return 'goal'
+  _flags?: { planConfirmed?: boolean; resolutionConfirmed?: boolean },
+): 'plan' | 'resolution' {
+  if (pending === 'resolution') return 'resolution'
+  // P3b（ADR-024）：目标卡退场——值域收为 plan/resolution。plan / approval / none / system_clarify /
+  // 旧 goal 一律按 plan 包装：方案是「继续/调整执行」唯一有内容的门槛（T4 语义保留：确认不了方案
+  // 方向就不该继续动手）。
+  return 'plan'
 }
 
 /** 授权决策（设计 §3.4 approvalDecided——允许清 pending；拒绝 + reason 登记拒绝记忆） */
@@ -544,6 +574,7 @@ export function setPending(
   // 而不是等到恢复时才静默丢状态。
   if (kind === 'system_clarify' && content) {
     const underlying = (content.proposal as SystemClarifyProposal | undefined)?.underlying
+    // P3b（ADR-024）：goal 仅为旧快照兼容保留（新写入应只剩 plan/resolution）——写入口接受
     if (
       underlying !== undefined &&
       underlying !== 'goal' &&
@@ -960,17 +991,12 @@ export function sessionGate(
   // 副作用（hazardous/write/edit）：确认点前置
   // #8（拦截引导优化）：拒绝回填给出**下一步明确动作**（对齐 sysPrompt ⑬⑭ 提议格式契约——
   // 模型被拦后按引导重提议，而非盲目重试）
-  if (!s.goalConfirmed) {
-    return {
-      ok: false,
-      reason: '目标未确认——先调用 propose_goal 提议目标（用户确认后工具才放行）',
-    }
-  }
+  // P3b（ADR-024）：目标门退场——方案确认同时置双确认位；唯一前置 = 方案已确认（合并单卡）
   if (!s.planConfirmed) {
     return {
       ok: false,
       reason:
-        '方案未确认——先调用 propose_plan 提交方案（文件清单+理由）等用户确认（确认后工具才放行）',
+        '方案未确认——先调用 propose_plan 提交方案（goal 一句话目标+summary+文件清单及理由）等用户确认（确认后工具才放行）',
     }
   }
   // A0 §3.5：方案已确认 → 按计划清单判定（write/edit 新建/清单外 → 拒绝）
@@ -1243,7 +1269,8 @@ export interface DecisionProposals {
 
 /**
  * 决策点派生（设计 §3.3）：状态 × 提议 × 待执行动作 × 用户主动请求 → 唯一决策点
- * 规则（顺序命中）：goal → plan → approval → resolution；userRequested（goalFallback 语义——用户无提议时主动发起确认）
+ * 规则（顺序命中）：plan → approval → resolution；userRequested（goalFallback 语义——用户无提议时主动发起确认）
+ * P3b（ADR-024）：goal 决策点已退场（目标折入方案卡）——规则 1 删除；goal 提议字段仅为旧快照兼容保留。
  */
 export function deriveDecisionPoint(
   state: ConversationState,
@@ -1251,36 +1278,24 @@ export function deriveDecisionPoint(
   pendingActions: ActionAttribute[] = [],
   userRequested?: DecisionKind,
 ): PendingKind | 'none' {
-  // 1. 目标提议存在（或用户主动请求目标确认）→ goal
-  //    #7（ADR-006）：goal 已确认后的新目标提议 = 换目标/新任务提议——仍触发（确认=任务边界清理，
-  //    拒绝=维持当前任务）；误弹防御：模型同任务内重复【目标确认】标记（sysPrompt ⑬ 契约 + 测试锁定）
-  if (proposals.goal !== undefined || userRequested === 'goal') return 'goal'
-  // 2. 目标已确认 && 方案提议存在（或用户主动请求方案确认）&& 方案未确认 → plan
-  if (
-    state.goalConfirmed &&
-    !state.planConfirmed &&
-    (proposals.plan !== undefined || userRequested === 'plan')
-  )
+  // 1. 方案提议存在（或用户主动请求方案确认）&& 方案未确认 → plan
+  //    合并单卡：不再要求 goalConfirmed 前置（首任务首次方案卡即可派生）。
+  if (!state.planConfirmed && (proposals.plan !== undefined || userRequested === 'plan'))
     return 'plan'
-  // 3. 目标+方案已确认 && 存在需授权动作 → approval（不变量 3 同源：动作属性判定）
-  if (state.goalConfirmed && state.planConfirmed && pendingActions.some(actionNeedsApproval))
-    return 'approval'
-  // 4. 完成声明存在（含证据——不变量 4：无证据不进入对账）&& 未确认解决 → resolution
+  // 2. 方案已确认 && 存在需授权动作 → approval（不变量 3 同源：动作属性判定）
+  if (state.planConfirmed && pendingActions.some(actionNeedsApproval)) return 'approval'
+  // 3. 完成声明存在（含证据——不变量 4：无证据不进入对账）&& 未确认解决 → resolution
   if (!state.resolutionConfirmed && proposals.completion !== undefined) {
     if (completionEvidenceComplete(proposals.completion.evidence)) return 'resolution'
     return 'none' // 证据不足 → 不进入对账（引导由 S4 回填）
   }
-  // 5. 用户主动请求（goalFallback 兜底——其余决策点）
+  // 4. 用户主动请求（goalFallback 兜底——其余决策点）
   // 已确认的一次性决策点不再触发（plan/resolution 确认后，滞后的 UI 信号不得重开决策点——
   // 2026-11-23 真机 repro：write 成功后 UI 卡片状态未回填，sideEffectPendingUi 仍为真 →
-  // 事件层把信号翻译成 userRequested=plan → 本规则绕过规则 2 的 !planConfirmed 门，
+  // 事件层把信号翻译成 userRequested=plan → 本规则绕过规则 1 的 !planConfirmed 门，
   // 置 pending=plan 而方案卡渲染条件仍要求 !planConfirmed → 无卡可点、模型停等死锁）
   if (userRequested && userRequested !== 'approval') {
-    // 2026-11-30 长程任务修复：目标未确认时不得弹 plan/resolution——
-    // write 被 gate 拦下（「目标未确认」）会被翻译成 userRequested='plan'，
-    // 旧规则直接返回 'plan' → 弹出一张无 proposal 的方案卡，模型等一个不该存在的决策。
-    // （本分支已排除 approval；'goal' 走不到这里——规则 1 已处理，故只需拦 plan/resolution。）
-    if (!state.goalConfirmed) return 'none'
+    if (userRequested === 'goal') return 'none' // P3b：goal 决策点退场（旧信号不重开）
     if (userRequested === 'plan' && state.planConfirmed) return 'none'
     if (userRequested === 'resolution' && state.resolutionConfirmed) return 'none'
     return userRequested
@@ -1547,8 +1562,9 @@ export function decideProgressGuarantee(
 ): ProgressGuaranteeDecision {
   // pending 非 none → 恒 auto（P1 继承：等用户决策不强制——模型停住等用户）
   if (s.pending !== 'none') return { mode: 'auto', reason: 'pending-user-decision' }
-  // 未确认目标/方案 → 不强制（澄清/方案期模型自由输出）
-  if (!s.goalConfirmed || !s.planConfirmed) return { mode: 'auto', reason: 'not-confirmed' }
+  // 未确认方案 → 不强制（澄清/方案期模型自由输出）
+  // P3b（ADR-024）：goalConfirmed 门退场（方案确认蕴含目标确认）
+  if (!s.planConfirmed) return { mode: 'auto', reason: 'not-confirmed' }
   // 失败诊断优先（坑 93——turnPolicy 继承：上一轮工具失败 → 释放强制，模型停下看 stderr 修正）
   if (s.lastToolFailed) return { mode: 'auto', reason: 'tool-failed-diagnose' }
   // 本轮推进（S5 维度：本轮产出/结构化提议/完成声明带证据）→ 不强制（模型在推进）

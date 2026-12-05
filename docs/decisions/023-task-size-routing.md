@@ -125,6 +125,10 @@ ADR-015 的值链与持久化不变（`trust:get/set`、三档枚举、main 二�
 
 ## 修订注记（对既有 ADR）
 
-- **ADR-006**（卡片与决策点）：轻路径不产生目标决策点；任务边界由方案自动确认的 `beginNewTask`（清 plannedFiles/producedFiles/filesApproved/deniedApprovals/resolutionConfirmed）承载——完整边界语义迁移在 P3 批次。
-- **ADR-009**（协议工具）：`propose_plan` 扩展 `intent`（`'quick'|'plan'`，缺省 `'plan'`）与 `goal`（quick 时必填）；`propose_goal` 降级为残余路径（目标无法陈述时才用）。
+- **ADR-006**（卡片与决策点）：轻路径不产生目标决策点；任务边界由方案自动确认的 `beginNewTask`（清 plannedFiles/producedFiles/filesApproved/deniedApprovals/resolutionConfirmed）承载——完整边界语义迁移在 P3 批次（**已落地，见 ADR-024，2026-12-06**）。
+- **ADR-009**（协议工具）：`propose_plan` 扩展 `intent`（`'quick'|'plan'`，缺省 `'plan'`）与 `goal`（quick 时必填）；`propose_goal` 降级为残余路径（目标无法陈述时才用，**ADR-024 已整体删除**）。
 - **ADR-015**（信任模式）：`approvalSource:'quick'` 新增；三档展示语义更新；值链/持久化/main 二次校验不变。
+
+## 修订注记 r2（2026-12-06，ADR-024 落地）
+
+- :16「合并单卡见 P3 后续批次」、:30「重任务 → 同今日卡流程（目标卡 + 方案卡 + 已解决卡）」、:128「完整边界语义迁移在 P3 批次」——**均已落地**：重任务改为单张合并卡（目标文本折入方案卡），`propose_goal` 与目标卡整体退场，任务边界 = 新任务的方案确认（`isNewTask` 判定 + 原子 `reset-task-plan` IPC）。本文其余语义（三分流、`canAutoConfirmPlan` 机械门、quickAuthorization、危险单一源、三档映射）**不变**——快速路径自动确认与人工确认共用 `applyPlanConfirmation`。

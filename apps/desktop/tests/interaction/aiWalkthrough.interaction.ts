@@ -35,22 +35,20 @@ test.describe('AI 辅助可用性走查', () => {
     await startFromScratch(page)
     await sendChat(page, '做一个待办应用')
 
-    await h.emit([toolCall.proposeGoal('做一个待办应用'), chunk.done()])
-    await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-    await shot(page, '02-goal-confirmation.png')
-    await page.getByRole('button', { name: '确认目标' }).click()
-    await expect(
-      page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
-    ).toBeVisible({ timeout: 5000 })
-
+    // P3b（ADR-024）：合并单卡（目标与执行方案一张卡）
     await h.emit([
-      toolCall.proposePlan('单页方案', [
-        { path: 'app.ts', reason: '入口' },
-        { path: 'other.ts', reason: '辅助' },
-      ]),
+      toolCall.proposePlan(
+        '单页方案',
+        [
+          { path: 'app.ts', reason: '入口' },
+          { path: 'other.ts', reason: '辅助' },
+        ],
+        { goal: '做一个待办应用' },
+      ),
       chunk.done(),
     ])
     await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
+    await shot(page, '02-merged-card.png')
     await shot(page, '03-plan-confirmation.png')
     await page.getByRole('button', { name: '确认执行' }).click()
     await page.waitForTimeout(300)

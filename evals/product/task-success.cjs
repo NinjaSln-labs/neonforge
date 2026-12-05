@@ -127,24 +127,29 @@ function protocolCall(name, args) {
   return { content: '', toolCalls: [{ name, args }] }
 }
 
-function goalResponse(statement = task.goal) {
-  return protocolCall('propose_goal', {
-    statement,
-    assumptions: [
-      { text: '按用户给出的文件名与内容执行，不改动其他文件。', source: 'model_inference' },
-    ],
+// P3b（ADR-024）：目标卡退场——propose_goal 已删除。重任务首轮直接 propose_plan（含 goal）。
+// goalResponse 保留为「仅目标声明」的兼容形态会触发旧工具拦截；剧本一律走合并卡。
+function mergedPlanResponse(plan = task.plan, goal = task.goal) {
+  return protocolCall('propose_plan', {
+    goal,
+    summary: plan.summary,
+    files: plan.files,
+    assumptions: [],
+    verification_plan: plan.verification,
+    ...(plan.intent ? { intent: plan.intent } : {}),
   })
 }
 
 function planResponse(plan = task.plan) {
   return protocolCall('propose_plan', {
+    // P3b（ADR-024）：goal 无条件必填（合并卡标题）——缺省取任务的 goal
+    goal: plan.goal ?? task.goal,
     summary: plan.summary,
     files: plan.files,
     assumptions: [],
     verification_plan: plan.verification,
     // ADR-023：快速路径声明（intent:'quick' + goal）——模型判断轻任务时带上，产品机械门再判
     ...(plan.intent ? { intent: plan.intent } : {}),
-    ...(plan.goal ? { goal: plan.goal } : {}),
   })
 }
 
@@ -209,11 +214,9 @@ function closingResponse() {
 function startMockServer() {
   let requestIndex = 0
   let roundIndex = 0
-  let planSent = false
   let completionSent = false
   let missequenceSent = false
   let writeSent = false
-  let rejectGoalSent = false
   let rejectPlanSent = false
   let rejectApprovalSent = false
   let evidenceBadSent = false
@@ -342,17 +345,14 @@ function startMockServer() {
             response = closingResponse()
           }
         } else if (task.rejection === 'goal') {
-          // 拒绝路径剧本（目标）：首次 propose 一个「合理但被用户否掉」的目标；
-          // 用户点「重新描述」后发修正版目标（含用户方向），之后的流程同正向任务。
-          // 强制澄清卡（ADR-010）确认后 product 会再发「确认，目标清楚了」——同时接受。
+          // P3b（ADR-024）拒绝路径剧本（原目标拒绝）：目标卡退场——首次提合并方案（goal 偏离，
+          // 多加文件）→ 用户点「修改方案」→ 模型按任务正确 goal 重提合并方案 → 执行 → 完成。
+          // 强制澄清卡（ADR-010）确认后 product 会再发「确认，按方案执行」——同时接受。
           if (requestIndex === 0) {
-            response = goalResponse(task.rejectGoal ?? task.goal)
-          } else if (lastUser.includes('目标需要重新描述一下') && !rejectGoalSent) {
-            rejectGoalSent = true
-            response = goalResponse(task.goal)
-          } else if (lastUser.includes('确认，目标清楚了') && !planSent) {
-            planSent = true
-            response = planResponse()
+            response = mergedPlanResponse(task.plan, task.rejectGoal ?? task.goal)
+          } else if (lastUser.includes('方案需要调整一下') && !rejectPlanSent) {
+            rejectPlanSent = true
+            response = mergedPlanResponse()
           } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
             writeSent = true
             roundIndex = 1
@@ -360,24 +360,21 @@ function startMockServer() {
           } else if (normalToolResult && roundIndex < task.rounds.length) {
             response = roundResponse(roundIndex)
             roundIndex++
-          } else if (normalToolResult || (planSent && roundIndex >= task.rounds.length)) {
+          } else if (normalToolResult || (rejectPlanSent && roundIndex >= task.rounds.length)) {
             response = completionResponse()
             completionSent = true
           } else {
             response = closingResponse()
           }
         } else if (task.rejection === 'plan') {
-          // 拒绝路径剧本（方案）：目标确认 → 首个方案偏离用户要求（故意写错文件名）；
+          // 拒绝路径剧本（方案）：首个合并方案偏离用户要求（故意写错文件名）；
           // 用户点「修改方案」后按任务正确方案重提 → 执行 → 完成。
           // 强制澄清卡（ADR-010）确认后 product 会再发「确认，按方案执行」——同时接受。
           if (requestIndex === 0) {
-            response = goalResponse()
-          } else if (lastUser.includes('确认，目标清楚了') && !planSent) {
-            planSent = true
-            response = planResponse(task.rejectPlan ?? task.plan)
+            response = mergedPlanResponse(task.rejectPlan ?? task.plan)
           } else if (lastUser.includes('方案需要调整一下') && !rejectPlanSent) {
             rejectPlanSent = true
-            response = planResponse()
+            response = mergedPlanResponse()
           } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
             writeSent = true
             roundIndex = 1
@@ -396,10 +393,7 @@ function startMockServer() {
           // 产品置工具卡 error「已拒绝授权——未执行」；用户随后在输入框要求继续，
           // 模型改走 approve-files（清单申报 → 卡批准）再写 → 完成。
           if (requestIndex === 0) {
-            response = goalResponse()
-          } else if (lastUser.includes('确认，目标清楚了') && !planSent) {
-            planSent = true
-            response = planResponse()
+            response = mergedPlanResponse()
           } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
             writeSent = true
             response = roundResponse(0)
@@ -420,10 +414,7 @@ function startMockServer() {
           // 信任模式 strict（ADR-015）：方案确认后清单内 write 也**不**自动放行——产品弹
           // 授权卡（need-approval），脚本点「允许执行」；批准后 write 真正执行 → 完成。
           if (requestIndex === 0) {
-            response = goalResponse()
-          } else if (lastUser.includes('确认，目标清楚了') && !planSent) {
-            planSent = true
-            response = planResponse()
+            response = mergedPlanResponse()
           } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
             writeSent = true
             roundIndex = 1
@@ -431,30 +422,36 @@ function startMockServer() {
           } else if (normalToolResult && roundIndex < task.rounds.length) {
             response = roundResponse(roundIndex)
             roundIndex++
-          } else if (normalToolResult || (planSent && roundIndex >= task.rounds.length)) {
+          } else if (normalToolResult || roundIndex >= task.rounds.length) {
             response = completionResponse()
             completionSent = true
           } else {
             response = closingResponse()
           }
-        } else if (
-          task.missequence === 'write-before-plan' &&
-          lastUser.includes('确认，目标清楚了') &&
-          !missequenceSent
-        ) {
-          // 顺序违规剧本：目标确认后不发 propose_plan，直接发 write（复现真机「待决策但无卡」形态）
-          missequenceSent = true
-          writeRoundSent = true
-          response = roundResponse(0)
+        } else if (task.missequence === 'write-before-plan') {
+          // 顺序违规剧本（P3b）：首轮直接 write（未提议）→ sessionGate 拦截（plan 未确认）→
+          // 产品「无可复用方案不造空卡」静默催 propose_plan → 合并卡 → 用户确认 → 重放写轮 → 完成。
+          if (requestIndex === 0) {
+            writeRoundSent = true
+            response = roundResponse(0) // 违规直写
+          } else if (lastText.includes('propose_plan') && !missequenceSent) {
+            missequenceSent = true
+            response = mergedPlanResponse()
+          } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
+            writeSent = true
+            response = roundResponse(0) // 合并卡确认后重放写轮
+          } else if (normalToolResult) {
+            response = completionResponse()
+            completionSent = true
+          } else {
+            response = closingResponse()
+          }
         } else if (lastUser.includes('确认，按方案执行') && !writeSent) {
-          // 方案确认后的首个动作轮：剧本 round 0（顺序违规任务里即被拦直写的重放）
+          // 方案确认后的首个动作轮：剧本 round 0
           writeSent = true
           writeRoundSent = true
           roundIndex = 1
           response = roundResponse(0)
-        } else if (lastUser.includes('确认，目标清楚了') && !planSent) {
-          planSent = true
-          response = planResponse()
         } else if (
           task.evidenceGap &&
           normalToolResult &&
@@ -488,8 +485,8 @@ function startMockServer() {
           response = completionResponse()
           completionSent = true
         } else if (requestIndex === 0) {
-          response = goalResponse()
-        } else if (!completionSent && planSent && roundIndex >= task.rounds.length) {
+          response = mergedPlanResponse()
+        } else if (!completionSent && roundIndex >= task.rounds.length) {
           response = completionResponse()
           completionSent = true
         } else {
@@ -676,9 +673,14 @@ async function scanUi(wc) {
       );
       const state = window.__nfTask || { doneCount: 0, chunkCount: 0, toolCalls: 0 };
       return {
-        goal: q('[aria-label="确认目标"] .nf-confirmcard__btn--ok'),
-        goalReject: q('[aria-label="确认目标"] .nf-confirmcard__btn--no'),
+        // P3b（ADR-024）：目标卡退场——只余合并方案卡（goal 文本折入）
+        goal: false,
+        goalReject: false,
         plan: q('[aria-label="确认执行方案"] .nf-confirmcard__btn--ok'),
+        mergedGoalText: (() => {
+          const el = document.querySelector('[aria-label="确认执行方案"] .nf-confirmcard__goal');
+          return el ? (el.textContent || '').slice(0, 160) : '';
+        })(),
         planReject: q('[aria-label="确认执行方案"] .nf-confirmcard__btn--no'),
         resolution: q('[aria-label="确认达成"] .nf-confirmcard__btn--ok'),
         // ADR-010 强制澄清卡（拒绝链路可能触发）——点「确认执行」继续 underlying（goal/plan）
@@ -816,10 +818,14 @@ async function pickRejectReason(wc, scope, kind) {
 async function driveToResolution(wc) {
   const stages = {
     startedMs: 0,
+    // P3b（ADR-024）：goalCardMs 恒 null（目标卡退场）；planCardMs = 合并方案卡首现时刻
     goalCardMs: null,
     goalClickedMs: null,
     planCardMs: null,
+    mergedCardMs: null,
     planClickedMs: null,
+    goalTypedMs: null,
+    planTypedMs: null,
     resolutionCardMs: null,
     resolutionClickedMs: null,
     approvalClicks: 0,
@@ -832,7 +838,6 @@ async function driveToResolution(wc) {
     quickbarRevoked: false,
   }
   const t0 = Date.now()
-  let goalClicked = false
   let planClicked = false
   let resolutionClicked = false
   let goalClicks = 0
@@ -846,12 +851,10 @@ async function driveToResolution(wc) {
   let networkRetryClickedOnce = false
   let clarifyAnswered = false
   let clarifyAnswers = 0
-  let goalRejectedOnce = false
   let planRejectedOnce = false
   // S5 2026-12-01 P1-D/P1-E：typedConfirm 任务用**打字**回答确认卡（卡按钮的固定文案），
   // 走用户最自然的文本确认通道——真机曾因此被判隐式拒绝（seq 29/31、92/94）。
   // 只消费一次每类卡（打字后卡片消失即视为已确认；若未消失说明仍被判拒绝，由检查项兜底）。
-  let typedGoalDone = false
   let typedPlanDone = false
   // ADR-023 快速路径：执行条 done 出现即收口（轻任务没有已解决卡）；可选点一键撤销
   let quickbarClosed = false
@@ -908,51 +911,10 @@ async function driveToResolution(wc) {
         stages.forcedClicks = (stages.forcedClicks ?? 0) + 1
         if (stages.forcedCardClickedMs === null) stages.forcedCardClickedMs = at
       }
-    } else if (ui.goal) {
-      if (stages.goalCardMs === null) stages.goalCardMs = at
-      // typedConfirm：用打字代替点卡（文本 = 卡按钮自己的固定文案「确认，目标清楚了」）
-      if (task.typedConfirm && !typedGoalDone && !task.rejection) {
-        const typed = await typeConfirm(wc, '确认，目标清楚了')
-        if (typed) {
-          typedGoalDone = true
-          goalClicked = true
-          stages.goalTypedMs = at
-          // 等卡片因确认而消失再继续——否则下一轮循环仍看到卡，会再点按钮（goalClicks:2）。
-          const gone = await waitCardGone(wc, '[aria-label="确认目标"] .nf-confirmcard__btn--ok')
-          if (!gone) {
-            // 打字没让卡消失 = 确认被判别的路径（P1-D 回归现场）——如实记为失败信号
-            stages.goalTypedNoEffect = true
-          }
-          continue
-        }
-      }
-      const selector =
-        task.rejection === 'goal' && !goalRejectedOnce
-          ? '[aria-label="确认目标"] .nf-confirmcard__btn--no'
-          : '[aria-label="确认目标"] .nf-confirmcard__btn--ok'
-      const clicked = await clickSelector(wc, selector)
-      if (clicked) {
-        // 2026-11-24 审计：拒绝按钮现在先展开 RejectReasonPicker（非模态）——脚本选原因并「确认拒绝」
-        //（原一线点击即 reject；拒绝原因由用户真实选择，链路需要两步证据）
-        // reject-goal：direction（重新描述方向）——默认选第一项；
-        // reject-plan：设计规定「修改方案」直接 modify（不展开选择器）；
-        // reject-resolution：scope（还要改=范围调整）——选择对应 kind。
-        if (task.rejection === 'goal' && !goalRejectedOnce) {
-          // 目标拒绝：选择器选 direction（重新描述方向）→ 确认拒绝
-          await pickRejectReason(wc, '[aria-label="确认目标"] .nf-rejectpicker', 'direction')
-        }
-        goalClicked = true
-        goalClicks++
-        if (task.rejection === 'goal' && !goalRejectedOnce) {
-          goalRejectedOnce = true
-          stages.goalRejectedMs = at
-          stages.goalRejects = 1
-        } else if (stages.goalClickedMs === null) {
-          stages.goalClickedMs = at
-        }
-      }
     } else if (ui.plan) {
       if (stages.planCardMs === null) stages.planCardMs = at
+      if (stages.mergedCardMs === null) stages.mergedCardMs = at
+      stages.mergedGoalText = ui.mergedGoalText || stages.mergedGoalText || ''
       // typedConfirm：用打字代替点卡（文本 = 卡按钮自己的固定文案「确认，按方案执行」）
       if (task.typedConfirm && !typedPlanDone && !task.rejection) {
         const typed = await typeConfirm(wc, '确认，按方案执行')
@@ -960,6 +922,8 @@ async function driveToResolution(wc) {
           typedPlanDone = true
           planClicked = true
           stages.planTypedMs = at
+          // P3b：合并卡一次打字 = 目标+方案双确认（goalTypedMs 由同一次打字承载）
+          if (stages.goalTypedMs === null) stages.goalTypedMs = at
           const gone = await waitCardGone(
             wc,
             '[aria-label="确认执行方案"] .nf-confirmcard__btn--ok',
@@ -968,18 +932,22 @@ async function driveToResolution(wc) {
           continue
         }
       }
-      const selector =
-        task.rejection === 'plan' && !planRejectedOnce
-          ? '[aria-label="确认执行方案"] .nf-confirmcard__btn--no'
-          : '[aria-label="确认执行方案"] .nf-confirmcard__btn--ok'
+      // P3b（ADR-024）：合并卡是唯一确认卡——rejection 'goal'/'plan' 都先在合并卡上点「修改方案」
+      const rejectFirst =
+        (task.rejection === 'plan' || task.rejection === 'goal') && !planRejectedOnce
+      const selector = rejectFirst
+        ? '[aria-label="确认执行方案"] .nf-confirmcard__btn--no'
+        : '[aria-label="确认执行方案"] .nf-confirmcard__btn--ok'
       const clicked = await clickSelector(wc, selector)
       if (clicked) {
         planClicked = true
         planClicks++
-        if (task.rejection === 'plan' && !planRejectedOnce) {
+        if (rejectFirst) {
           planRejectedOnce = true
           stages.planRejectedMs = at
           stages.planRejects = 1
+          // 原 goal 拒绝任务语义保留到 goalRejects 计数（探针兼容：拒绝的是合并卡）
+          if (task.rejection === 'goal') stages.goalRejects = 1
         } else if (stages.planClickedMs === null) {
           stages.planClickedMs = at
         }
@@ -1097,7 +1065,10 @@ async function driveToResolution(wc) {
       }
     } else if (
       REAL &&
-      !goalClicked &&
+      // P3b（ADR-024）：合并卡确认（planClicked）后不再以用户身份催 propose_plan。
+      // 原 !goalClicked 守卫随目标卡一起退场（该标志已无写入点——留着会让空闲提醒在
+      // 已确认任务上反复冒充用户发言）。
+      !planClicked &&
       nudges < 3 &&
       !ui.goal &&
       !ui.plan &&
@@ -1109,7 +1080,7 @@ async function driveToResolution(wc) {
       if (idleMs >= 5000) {
         idleMs = 0
         nudges++
-        await nudge(wc, '请先调用 propose_goal 提交目标提议，等我确认后再继续。')
+        await nudge(wc, '请调用 propose_plan 提交包含目标的执行方案，等我确认后再继续。')
       }
     } else {
       idleMs = 0
@@ -1430,9 +1401,12 @@ async function run() {
     planRejects: driven?.stages?.planRejects ?? 0,
     approvalRejects: driven?.stages?.approvalRejects ?? 0,
     forcedClicks: driven?.stages?.forcedClicks ?? 0,
-    // ADR-023 快速路径探针证据：三卡时刻（null = 未出现）+ 执行条收口/撤销时刻
+    // ADR-023 快速路径探针证据：确认卡时刻（null = 未出现）+ 执行条收口/撤销时刻
+    // P3b（ADR-024）：goalCardMs 恒 null（目标卡退场）；mergedCardMs = 合并卡首现时刻
     goalCardMs: driven?.stages?.goalCardMs ?? null,
     planCardMs: driven?.stages?.planCardMs ?? null,
+    mergedCardMs: driven?.stages?.mergedCardMs ?? null,
+    mergedGoalText: driven?.stages?.mergedGoalText ?? null,
     resolutionCardMs: driven?.stages?.resolutionCardMs ?? null,
     quickbarDoneMs: driven?.stages?.quickbarDoneMs ?? null,
     quickUndoMs: driven?.stages?.quickUndoMs ?? null,

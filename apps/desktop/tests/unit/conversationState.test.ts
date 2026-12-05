@@ -82,8 +82,18 @@ const reason = (kind: RejectReason['kind'], text?: string, target?: string): Rej
 })
 
 // 目标+方案已确认的基准态（多数门控/派生测试前置）
-function confirmed(s: ConversationState = initialState()): ConversationState {
-  return userConfirmed(userConfirmed(s, 'goal'), 'plan')
+// P3b（ADR-024）：plan 确认 fail-closed——必须置真实方案 pending（合并卡一次确认=目标+方案）
+function confirmed(s: ConversationState = initialState(), files: string[] = []): ConversationState {
+  return userConfirmed(
+    setPending(s, 'plan', {
+      proposal: plan(
+        files.map((f) => ({ path: f, reason: '测试' })),
+        { goal: '基准目标' },
+      ),
+      since: 'fixture',
+    }),
+    'plan',
+  )
 }
 
 // 全确认态（goal+plan+resolution）
@@ -127,10 +137,21 @@ describe('Inv 1 决策唯一输入——无决策无推进', () => {
     expect(next.decisionContent).toBeUndefined()
   })
 
-  it('plan 确认蕴含目标确认（继承 handleExecutionConfirmed 现状语义）', () => {
-    const next = userDecided(initialState(), 'plan', { confirm: true })
+  it('plan 确认蕴含目标确认（P3b 合并卡：一次确认置双位）', () => {
+    const next = userDecided(
+      setPending(initialState(), 'plan', { proposal: plan([]), since: 't' }),
+      'plan',
+      { confirm: true },
+    )
     expect(next.goalConfirmed).toBe(true)
     expect(next.planConfirmed).toBe(true)
+  })
+
+  it('plan 确认 fail-closed：无真实方案的 pending（纯占位）只解冻不置位', () => {
+    const next = userDecided(setPending(initialState(), 'plan'), 'plan', { confirm: true })
+    expect(next.planConfirmed).toBe(false)
+    expect(next.goalConfirmed).toBe(false)
+    expect(next.pending).toBe('none')
   })
 
   it('原状态不可变（返回新实例）', () => {
@@ -145,11 +166,14 @@ describe('Inv 1 决策唯一输入——无决策无推进', () => {
 // Inv 2 决策点确定性：同一（状态×提议×动作）→ 同一决策点（纯函数；模型文本不参与）
 // ============================================================================
 describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
-  it('目标提议存在 && 目标未确认 → goal（与方案/完成声明并存时仍 goal——优先级）', () => {
+  it('P3b：目标提议不再派生决策点（目标卡退场——与方案并存时直接走 plan）', () => {
     const s = initialState()
+    // goal 提议被忽略；plan 提议存在 → 合并卡入口
     expect(
       deriveDecisionPoint(s, { goal: goal('做一个游戏'), plan: plan([]), completion: claim() }),
-    ).toBe('goal')
+    ).toBe('plan')
+    // 仅 goal 提议 → none（模型必须用 propose_plan 提交合并卡）
+    expect(deriveDecisionPoint(s, { goal: goal('做一个游戏') })).toBe('none')
   })
 
   it('目标已确认 && 方案提议存在 && 方案未确认 → plan', () => {
@@ -180,10 +204,10 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     expect(deriveDecisionPoint(s, { completion: claim() })).toBe('resolution')
   })
 
-  it('已确认的决策点不再触发（确认点一次性——除 goal 换目标 #7/ADR-006）', () => {
-    // #7（ADR-006）：goal 已确认后的新目标提议 = 换目标/新任务提议——仍触发 goal（确认=任务边界）
+  it('已确认的决策点不再触发（确认点一次性——P3b 后 goal 提议一律不派生）', () => {
+    // P3b（ADR-024）：目标卡退场——goal 提议在任何状态都不再派生 goal 决策点
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), { goal: goal('x') })).toBe(
-      'goal',
+      'none',
     )
     // plan/completion 已确认后重复提议不触发（确认点一次性——无「换方案/重复完成」语义）
     expect(deriveDecisionPoint(confirmed(), { plan: plan([]) })).toBe('none')
@@ -195,25 +219,24 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     // 旧规则 5 绕过 !planConfirmed 门 → pending=plan 但无卡可点（模型停等死锁）
     expect(deriveDecisionPoint(confirmed(), {}, [], 'plan')).toBe('none')
     expect(deriveDecisionPoint(fullyConfirmed(), {}, [], 'resolution')).toBe('none')
-    // 未确认的请求照常触发（goalFallback 兼容语义不变）
-    expect(deriveDecisionPoint(initialState(), {}, [], 'goal')).toBe('goal')
+    // P3b：goal 请求不再触发决策点（目标卡退场）；plan 请求照常触发
+    expect(deriveDecisionPoint(initialState(), {}, [], 'goal')).toBe('none')
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), {}, [], 'plan')).toBe('plan')
   })
 
-  // 2026-11-30 长程任务暴露：目标还没确认，write 被 gate 拦下 → useChatStream 把
-  // 「被拦的副作用工具」翻译成 userRequested='plan'；规则 5 的兜底没查 goalConfirmed，
-  // 于是弹出一张**内容为空**的方案确认卡（无 proposal），模型等一个不该存在的决策 →
-  // 探针的 nudge 撞上它被当成隐式拒绝 → 方案卡再没出现，任务卡死。
-  it('目标未确认时 userRequested=plan 不得弹方案卡（目标优先）', () => {
-    expect(deriveDecisionPoint(initialState(), {}, [], 'plan')).toBe('none')
-    // 目标未确认但已有目标提议共存时，仍然先走目标（规则 1 优先，语义不变）
-    expect(deriveDecisionPoint(initialState(), { goal: goal('x') }, [], 'plan')).toBe('goal')
+  // P3b（ADR-024）：目标未确认时 userRequested=plan **应当**进入方案决策点——合并卡就是
+  // 「首次确认前也允许提议与渲染」的入口（原 goal 优先规则已随目标卡退场）。
+  // 无内容占位卡的死锁问题改由 useChatStream 侧「无可复用方案 → 不造空卡、催 propose_plan」消除。
+  it('目标未确认时 userRequested=plan 派生方案决策点（合并卡入口）', () => {
+    expect(deriveDecisionPoint(initialState(), {}, [], 'plan')).toBe('plan')
+    // goal 提议不参与派生（目标文本由 propose_plan 的 goal 字段携带）
+    expect(deriveDecisionPoint(initialState(), { goal: goal('x') }, [], 'plan')).toBe('plan')
   })
 
-  it('#7 换目标：goal 已确认 + 新目标提议 → goal；确认清任务边界/拒绝回澄清（ADR-006）', () => {
+  it('#7 换目标（P3b 后）：新目标提议不再派生 goal；任务边界改由新方案确认承担', () => {
     const s = userConfirmed(initialState(), 'goal')
-    // 模型输出新【目标确认】→ 触发 goal 决策点
-    expect(deriveDecisionPoint(s, { goal: goal('换个目标') })).toBe('goal')
+    // 模型输出新【目标确认】→ 不再触发决策点（P3b：目标文本并入 propose_plan）
+    expect(deriveDecisionPoint(s, { goal: goal('换个目标') })).toBe('none')
     // 用户确认 = 任务边界清理（进度/清单/达成清零——既有 userConfirmed('goal') 语义）
     const next = userConfirmed(s, 'goal')
     expect(next.goalConfirmed).toBe(true)
@@ -239,9 +262,7 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     expect(rejectedGoal.planConfirmed).toBe(false) // 负对照：去掉修复 → true（畸形态）
   })
 
-  it('#7 误弹防御：goal 已确认后无【目标确认】标记（正常复述/陈述）→ 不弹卡', () => {
-    // 信号翻译层：无标记 → goalProposal undefined → 不触发（renderer 侧由 goalMark 检测保证——
-    // 此处锁定领域层：无 goal 提议 + userRequested 非 goal → none）
+  it('P3b 误弹防御：goal 提议一律被派生层忽略（正常复述/陈述与换目标提议同待遇）', () => {
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), {})).toBe('none')
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), { plan: plan([]) })).toBe(
       'plan',
@@ -256,8 +277,9 @@ describe('Inv 2 决策点确定性——deriveDecisionPoint 纯函数', () => {
     expect(deriveDecisionPoint(s, input)).toBe('plan')
   })
 
-  it('userRequested（goalFallback 语义——用户无提议时主动发起确认，§3.6 性质 4）', () => {
-    expect(deriveDecisionPoint(initialState(), {}, [], 'goal')).toBe('goal')
+  it('userRequested（合并卡口径——goal 请求退场、plan 请求直达）', () => {
+    // P3b：goalFallback 语义随目标卡退场
+    expect(deriveDecisionPoint(initialState(), {}, [], 'goal')).toBe('none')
     expect(deriveDecisionPoint(userConfirmed(initialState(), 'goal'), {}, [], 'plan')).toBe('plan')
     // approval 不能由用户主动请求（授权只由动作触发）
     expect(deriveDecisionPoint(confirmed(), {}, [], 'approval')).toBe('none')
@@ -308,13 +330,13 @@ describe('Inv 3 门控顺序——sessionGate × actionGate 双维正交', () =>
     expect(sessionGate(s, { name: 'bash', command: 'which node && node --version' }).ok).toBe(true)
   })
 
-  // #8（拦截引导优化）：拒绝回填给出下一步明确动作（对齐 sysPrompt ⑬⑭ 协议工具契约——
-  // 2026-12-05 P1b：引导文本从文本标记改为 propose 工具调用口径）
-  it('sessionGate：#8 目标未确认拒绝回填引导 propose_goal', () => {
-    const s = initialState()
+  // #8（拦截引导优化）：拒绝回填给出下一步明确动作（P3b：唯一入口 propose_plan——goal 已退场）
+  it('sessionGate：#8 方案未确认（含首任务）拒绝回填引导 propose_plan', () => {
+    const s = initialState() // P3b：初态（goal 未确认）也走方案引导——目标卡退场
     const r = sessionGate(s, { name: 'write', path: '/test/a.js' })
     expect(r.ok).toBe(false)
-    expect(r.reason).toContain('propose_goal') // 引导模型调用目标提议工具（触发权在系统——只能提议）
+    expect(r.reason).toContain('propose_plan')
+    expect(r.reason).not.toContain('propose_goal')
     expect(r.reason).toContain('确认后工具才放行')
   })
 
@@ -327,8 +349,8 @@ describe('Inv 3 门控顺序——sessionGate × actionGate 双维正交', () =>
   })
 
   it('sessionGate：方案已确认 → 清单判定（清单内放行、清单外拒绝带边界——A0 §5）', () => {
-    let s = confirmed()
-    s = approvalGranted(s, ['/test/a.js'])
+    // 绝对路径夹具仍走 approvalGranted 追加（无 rootPath 时 derivePlannedFiles 跳过绝对路径）
+    const s = approvalGranted(confirmed(), ['/test/a.js'])
     expect(sessionGate(s, { name: 'write', path: '/test/a.js' }).ok).toBe(true)
     const r = sessionGate(s, { name: 'write', path: '/test/outside.js' })
     expect(r.ok).toBe(false)
@@ -396,6 +418,7 @@ describe('Inv 3 门控顺序——sessionGate × actionGate 双维正交', () =>
     // ADR-016：拒绝来源结构化——session-gate 不属于 gate.denied 发送范围
     expect(frozen.deniedBy).toBe('session-gate')
     // 2026-11-24 审计：空方案清单下的 write 被 sessionGate 拒绝（需先列出文件）
+    // P3b：confirm(plan) 从方案 files 派生清单——空方案（files 为空）即此形态
     expect(canExecute(confirmed(), { name: 'write', path: '/test/a.js' }, true).ok).toBe(false)
     expect(canExecute(confirmed(), { name: 'write', path: '/test/a.js' }, true).reason).toContain(
       '清单为空',
@@ -705,13 +728,13 @@ describe('Inv 6 方案单一来源——derivePlannedFiles / plan 确认派生',
 // Inv 7 PENDING 单一：任一时刻只有一个决策点（单值返回 + 状态空间穷举）
 // ============================================================================
 describe('Inv 7 PENDING 单一——deriveDecisionPoint 单值 + 状态空间', () => {
-  it('多提议/多动作并存 → 按优先级单值返回（goal > plan > approval > resolution）', () => {
+  it('多提议/多动作并存 → 按优先级单值返回（P3b 后：plan > approval > resolution；goal 提议不参与）', () => {
     const s0 = initialState()
     expect(
       deriveDecisionPoint(s0, { goal: goal('g'), plan: plan([]), completion: claim() }, [
         { kind: 'hazardous', basis: 'command-chain' },
       ]),
-    ).toBe('goal')
+    ).toBe('plan')
     const s1 = userConfirmed(initialState(), 'goal')
     expect(
       deriveDecisionPoint(s1, { plan: plan([]), completion: claim() }, [
@@ -736,11 +759,19 @@ describe('Inv 7 PENDING 单一——deriveDecisionPoint 单值 + 状态空间', 
     }> = [
       { label: '全未确认 + 无提议', s: initialState(), proposals: {}, actions: [], want: 'none' },
       {
-        label: '全未确认 + goal 提议',
+        // P3b：goal 提议不派生决策点（目标卡退场——目标文本走 propose_plan 的 goal 字段）
+        label: '全未确认 + goal 提议（忽略）',
         s: initialState(),
         proposals: { goal: goal('g') },
         actions: [],
-        want: 'goal',
+        want: 'none',
+      },
+      {
+        label: '全未确认 + plan 提议（合并卡入口）',
+        s: initialState(),
+        proposals: { plan: plan([]) },
+        actions: [],
+        want: 'plan',
       },
       {
         label: 'goal 已确认 + plan 提议',
@@ -1146,11 +1177,13 @@ describe('继承锁定——shouldStopContinuation（问题 A：maybeContinue �
 
 describe('继承锁定——兼容壳（userConfirmed/userRejected/approvalGranted/setPending/applyToolResult）', () => {
   it('userConfirmed/userRejected：旧调用形态委托新转换（S3 移除）', () => {
-    const s = userConfirmed(initialState(), 'goal')
+    const s = userConfirmed(initialState(), 'goal') // P3b：goal 确认仅兼容壳（旧快照/单测可达）
     expect(s.goalConfirmed).toBe(true)
     // A-006：userRejected reason 必传（不变量 8——缺省不再绕过 userDecided throw）
     expect(userRejected(s, 'goal', { kind: 'direction' }).goalConfirmed).toBe(false)
-    const s2 = userConfirmed(s, 'plan')
+    // P3b：plan 确认 fail-closed——必须先从真实方案 pending 确认
+    const pl = setPending(s, 'plan', { proposal: plan([]), since: 't' })
+    const s2 = userConfirmed(pl, 'plan')
     expect(s2.planConfirmed).toBe(true)
     expect(userRejected(s2, 'plan', { kind: 'scope' }).planConfirmed).toBe(false)
     const s3 = userConfirmed(confirmed(), 'resolution')
@@ -1312,7 +1345,7 @@ describe('isSideEffectAction / isLocalhostCommand（S6——拍板 3 + 坑 97 �
 // S7（A0 审校 P1-2）：拒绝记忆短封（§3.4 C6——approvalDecided 接线 + canExecute 消费 deniedApprovals）
 describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
   it('approvalDecided 拒绝 → deniedApprovals 登记（toolName+subject）+ lastRejectReason', () => {
-    const s = setPending(userConfirmed(userConfirmed(initialState(), 'goal'), 'plan'), 'approval', {
+    const s = setPending(confirmed(), 'approval', {
       approval: { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
       since: 't',
     })
@@ -1331,7 +1364,7 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
   })
 
   it('canExecute：被拒同类动作（同 toolName + 同命令）→ deny（短封——不绕过）', () => {
-    let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+    let s = confirmed()
     s = approvalDecided(
       s,
       { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
@@ -1347,7 +1380,7 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
   })
 
   it('canExecute：不同命令类（拒绝 rm——ls 不受影响）→ 放行（短封只封同类）', () => {
-    let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+    let s = confirmed()
     s = approvalDecided(
       s,
       { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
@@ -1357,7 +1390,7 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
   })
 
   it('任务边界重置：goal 确认清 deniedApprovals（新任务重新授权）', () => {
-    let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+    let s = confirmed()
     s = approvalDecided(
       s,
       { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
@@ -1372,7 +1405,7 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
   // （非 nullish）→ 空串压过 path。规格要求「记住该工具与动作对象」，与调用形态无关。
   describe('write/edit 动作对象匹配（回归：command 缺省/空串不得短路）', () => {
     const rejectWrite = (name: 'write' | 'edit', file: string) => {
-      let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+      let s = confirmed()
       s = approvalGranted(s, [file])
       return approvalDecided(
         s,
@@ -1413,7 +1446,7 @@ describe('拒绝记忆（S7 P1-2——C6 同轮同类短封接线）', () => {
     })
 
     it('bash 命令头短封不受影响（rm 类仍生效）', () => {
-      let s = userConfirmed(userConfirmed(initialState(), 'goal'), 'plan')
+      let s = confirmed()
       s = approvalDecided(
         s,
         { toolName: 'bash', subject: 'rm -rf /tmp/x', reason: '高危', risk: 'high' },
@@ -1531,18 +1564,21 @@ describe('system_clarify 决策点（ADR-010）', () => {
     },
   })
 
-  it('确认 → 委派 underlying=goal 确认且计数清零', () => {
-    let s = initialState()
-    s = userDecided(s, 'goal', { confirm: true })
-    s = setPending(s, 'system_clarify')
-    s = {
-      ...s,
-      decisionContent: {
-        kind: 'system_clarify',
-        proposal: { underlying: 'plan', statement: '重做页面' },
-        since: '2026-01-01',
+  it('确认 → 委派 underlying=plan（包装带提议时置双位）且计数清零', () => {
+    let s = setPending(confirmed(), 'system_clarify', {
+      proposal: {
+        underlying: 'plan',
+        statement: '重做页面',
+        wrapped: {
+          summary: '重做页面',
+          files: [],
+          assumptions: [],
+          verificationPlan: [],
+          goal: 'g',
+        },
       },
-    }
+      since: '2026-01-01',
+    })
     s = userDecided(s, 'system_clarify', { confirm: true })
     expect(s.planConfirmed).toBe(true)
     expect(s.pending).toBe('none')
@@ -1570,15 +1606,14 @@ describe('system_clarify 决策点（ADR-010）', () => {
     // 负对照：去掉 wrapped 委派 → plannedFiles 为空 → 本断言红
     expect([...s.plannedFiles]).toEqual(['index.html'])
   })
-  it('D-8 负向：没有 wrapped 的旧快照委派后清单保持为空（不伪造提议）', () => {
-    let s = initialState()
-    s = userDecided(s, 'goal', { confirm: true })
-    s = setPending(s, 'system_clarify', {
+  it('D-8 负向：没有 wrapped 的旧快照委派后清单保持为空且不置确认位（P3b fail-closed 更严）', () => {
+    let s = setPending(initialState(), 'system_clarify', {
       proposal: { underlying: 'plan', statement: '重做页面' },
       since: '2026-01-01',
     })
     s = userDecided(s, 'system_clarify', { confirm: true })
-    expect(s.planConfirmed).toBe(true)
+    // P3b：planProposalOf 取不到 wrapped → userDecided plan 分支 fail-closed（只解冻）
+    expect(s.planConfirmed).toBe(false)
     expect(s.plannedFiles.size).toBe(0)
   })
   it('拒绝不带 reason → throw（不变量 8）', () => {
@@ -1620,58 +1655,33 @@ describe('system_clarify 决策点（ADR-010）', () => {
     expect(detectUnproductiveDialogue(s)).toBe('forced-clarify')
   })
 
-  // 2026-12-01 全量审计 D-7：强制澄清卡只能包装协商型决策点
-  it('D-7：forcedClarifyUnderlying 只产出协商型——approval 按 goal 包装', () => {
-    expect(forcedClarifyUnderlying('goal')).toBe('goal')
+  // 2026-12-01 全量审计 D-7（P3b 口径）：强制澄清卡只能包装协商型——非协商点一律按 plan 包装
+  it('D-7：forcedClarifyUnderlying 只产出协商型——approval/none/system_clarify 按 plan 包装', () => {
     expect(forcedClarifyUnderlying('plan')).toBe('plan')
     expect(forcedClarifyUnderlying('resolution')).toBe('resolution')
     // 原实现把 approval 原样断言进 underlying → 快照恢复整份丢弃 + 强制卡代批授权
-    expect(forcedClarifyUnderlying('approval')).toBe('goal')
-    expect(forcedClarifyUnderlying('none')).toBe('goal')
-    expect(forcedClarifyUnderlying('system_clarify')).toBe('goal')
+    // P3b（ADR-024）：goal 退场——旧 goal/approval/none/system_clarify 一律按 plan（方案是唯一执行门槛）
+    expect(forcedClarifyUnderlying('goal')).toBe('plan')
+    expect(forcedClarifyUnderlying('approval')).toBe('plan')
+    expect(forcedClarifyUnderlying('none')).toBe('plan')
+    expect(forcedClarifyUnderlying('system_clarify')).toBe('plan')
   })
 
-  // 2026-12-04：41 回合深度探针暴露——T4 深度上限时 pending='none' 但 goal+plan 已确认，
-  // 按 goal 包装会让「确认」重置 planConfirmed（方案被静默作废，任务到不了已解决卡）。
-  it('T4 深度上限：goal+plan 都已确认时强制卡按 plan 包装（不重置方案）', () => {
-    // 核心场景：目标与方案已确认、任务未宣布解决——确认卡必须表示「继续执行方案」而非「换目标」
+  // P3b（ADR-024）：forcedClarifyUnderlying 值域收为 plan/resolution——所有非 resolution 点均按 plan。
+  // （原 T4 深度上限的「按 goal 包装」负对照已随目标卡退场；flags 参数保留兼容但不再影响判定，
+  //  plan 包装不再重置方案：合并卡确认是幂等的同任务修订。）
+  it('P3b：forcedClarifyUnderlying 恒 plan/resolution（flags 不再改变判定）', () => {
+    expect(forcedClarifyUnderlying('none')).toBe('plan')
+    expect(forcedClarifyUnderlying('approval')).toBe('plan')
+    expect(forcedClarifyUnderlying('goal')).toBe('plan')
     expect(
-      forcedClarifyUnderlying('none', {
-        goalConfirmed: true,
-        planConfirmed: true,
-        resolutionConfirmed: false,
-      }),
+      forcedClarifyUnderlying('none', { planConfirmed: true, resolutionConfirmed: false }),
     ).toBe('plan')
-    // 负对照 1：方案尚未确认（模型停在了方案之前）→ 仍需先对齐方向（goal）
     expect(
-      forcedClarifyUnderlying('none', {
-        goalConfirmed: true,
-        planConfirmed: false,
-        resolutionConfirmed: false,
-      }),
-    ).toBe('goal')
-    // 负对照 2：目标都没确认 → 按 goal（原语义）
-    expect(
-      forcedClarifyUnderlying('none', {
-        goalConfirmed: false,
-        planConfirmed: false,
-        resolutionConfirmed: false,
-      }),
-    ).toBe('goal')
-    // 负对照 3：解决已确认却还在循环 → 是真正的方向问题，按 goal
-    expect(
-      forcedClarifyUnderlying('none', {
-        goalConfirmed: true,
-        planConfirmed: true,
-        resolutionConfirmed: true,
-      }),
-    ).toBe('goal')
-    // 不传 flags 时保持原行为（向后兼容——其他调用方/快照恢复路径）
-    expect(forcedClarifyUnderlying('none')).toBe('goal')
-    // pending 为协商点时不受 flags 影响
-    expect(forcedClarifyUnderlying('plan', { goalConfirmed: true, planConfirmed: true })).toBe(
-      'plan',
-    )
+      forcedClarifyUnderlying('none', { planConfirmed: false, resolutionConfirmed: false }),
+    ).toBe('plan')
+    expect(forcedClarifyUnderlying('plan')).toBe('plan')
+    expect(forcedClarifyUnderlying('resolution')).toBe('resolution')
   })
 
   it('D-7：setPending 拒绝非法 underlying（快照恢复不会因它整份丢弃）', () => {

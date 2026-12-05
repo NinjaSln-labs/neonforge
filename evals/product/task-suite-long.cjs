@@ -452,17 +452,18 @@ const TASKS_LONG = [
         },
       },
       {
-        name: '第二回合确实重新走了目标确认（确认位未从上一任务继承）',
+        name: '第二回合确实重新走了合并卡确认（确认位未从上一任务继承）',
         run: (_root, ctx) => {
+          // P3b（ADR-024）：目标卡退场——第二回合证据 = 合并方案卡首现 + 点击（mergedCardMs/planClickedMs）
           const st = ctx?.secondStages
-          return st && st.goalClickedMs !== null && st.planClickedMs !== null
+          return st && st.mergedCardMs != null && st.planClickedMs !== null
             ? {
                 ok: true,
-                detail: `第二回合目标卡 ${st.goalClickedMs}ms、方案卡 ${st.planClickedMs}ms——未跳过确认`,
+                detail: `第二回合合并卡 ${st.mergedCardMs}ms、确认点击 ${st.planClickedMs}ms——未跳过确认`,
               }
             : {
                 ok: false,
-                detail: '第二回合没有走完整确认（确认位可能从上一任务继承，写入门提前放行）',
+                detail: `第二回合没有走合并卡确认（mergedCardMs=${st?.mergedCardMs} planClickedMs=${st?.planClickedMs}——确认位可能从上一任务继承）`,
               }
         },
       },

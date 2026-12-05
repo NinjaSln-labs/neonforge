@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import SessionPanel from './SessionPanel'
+import type { PlanConfirmResult } from './useConversationState'
 import SettingsPanel from './SettingsPanel'
 // 2026-08-07 无阶段重构 S4：DeliveryFlowPanel（阶段卡/推进按钮/STAGE_HINT）删除——阶段体系移除
 import OutputPanel from './OutputPanel'
@@ -647,28 +648,6 @@ export default function MainWorkspace({
       /* 日志失败不影响 */
     }
   }
-  const handleGoalConfirmed = (title: string) => {
-    setGoalConfirmed(true) // 目标已确认 → 解锁执行确认卡
-    setPlanConfirmed(false) // A-023（S5 真机 2026-09-06）：换目标重确认 = 新任务边界——镜像必须随领域状态
-    // （stateRef.confirm('goal') 已重置 planConfirmed）同步回 false，否则执行确认卡渲染条件
-    // `!planConfirmed` 恒 false → 换目标后 propose_plan 卡永不渲染（真机 repro：卡不渲染死锁）
-    setGoalSeq((s) => s + 1) // 任务边界递增——ConversationPanel clearTrust（授权收回）
-    // 2026-08-07 会话时间线（Session Timeline BC）：目标确认事件（来源：模型标记 onGoalConfirmed / 用户打字确认词）
-    if (activeProblem) {
-      setProblems((prev) =>
-        prev.map((p) =>
-          p.id === activeProblem
-            ? {
-                ...updateProblemSnapshot(p, { goal: title }),
-                title: title.length > 20 ? title.slice(0, 20) + '…' : title,
-              }
-            : p,
-        ),
-      )
-      tlog('problem.snapshot_updated', { problemId: activeProblem, field: 'goal' })
-    }
-    if (rootPath) void window.neonforge.workspace.updateProjectTitle(rootPath, title)
-  }
   // 2026-08-04 P2：目标确认卡确认 → 回写（确定性收敛，不依赖模型标记）
   // 2026-08-07 无阶段重构 S4：不再 handleStageChange（无阶段无推进）——确认目标即结束澄清，进入能力检查/执行方案
   const [goalConfirmed, setGoalConfirmed] = useState(false)
@@ -676,16 +655,37 @@ export default function MainWorkspace({
   // 2026-08-04 体验修复：需求阶段用户需求文本暂存（无阶段重构 S4：目标文本暂存——「确认目标」兜底回写/注入用——不依赖模型【目标确认：】标记）
   const goalTextRef = useRef('')
   // 2026-08-07 用户决策（行业共识——显式结构化确认，非确认词匹配）：确认全部走对话内嵌确认/拒绝卡片（像授权卡）
-  // 目标确认卡【确认目标】→ handleGoalConfirmed；执行确认卡【确认执行】→ handlePlanConfirmed；达成确认卡【已解决】→ goalAchieved
-  const handlePlanConfirmed = () => {
-    if (!goalConfirmed) handleGoalConfirmed(goalTextRef.current || initialPrompt || '目标已确认')
-    setPlanConfirmed(true)
+  // P3b（ADR-024）：合并单卡——方案确认即任务边界（isNewTask 时 goalSeq+1）；不再有目标卡路径的
+  // 重入调用（原 `if (!goalConfirmed) handleGoalConfirmed()` 会在 syncPlanMirror 之后触发
+  // planned-files:reset，把刚同步的清单清空而 planConfirmedRef 仍 true——main 不一致态）。
+  const handlePlanConfirmed = (info?: PlanConfirmResult) => {
+    setGoalConfirmed(info ? info.goalConfirmed : true)
+    setPlanConfirmed(info ? info.planConfirmed : true)
+    const goal = info?.goal?.trim() || goalTextRef.current || initialPrompt || '目标已确认'
+    goalTextRef.current = goal
+    if (activeProblem) {
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.id === activeProblem
+            ? {
+                ...updateProblemSnapshot(p, { goal }),
+                title: goal.length > 20 ? goal.slice(0, 20) + '…' : goal,
+              }
+            : p,
+        ),
+      )
+      tlog('problem.snapshot_updated', { problemId: activeProblem, field: 'goal' })
+    }
+    if (rootPath) void window.neonforge.workspace.updateProjectTitle(rootPath, goal)
+    // P3b：仅新任务边界递增（同任务修订不重置本地信任——清单/信任的 main 侧重置已由 hook 原子 IPC 完成）
+    if (info?.isNewTask) setGoalSeq((s) => s + 1)
   }
-  // 2026-08-15 D1：拒绝路径对称回退（渲染镜像与状态机一致——修复「拒绝被 effect 反转」；状态机权威在 ConversationPanel stateRef）
-  const handleGoalRejected = () => {
-    setGoalConfirmed(false)
-  }
+  // P3b（ADR-024）：目标卡退场——handleGoalConfirmed/handleGoalRejected 已无消费方删除。
+  // goal 确认只余领域兼容壳（confirm('goal')，旧快照路径可达但无 UI 触发点）；
+  // 其镜像/台账回写职责并入 handlePlanConfirmed 的 PlanConfirmResult（goal 字段）。
   const handleExecutionRejected = () => {
+    // P3b（ADR-024）：合并卡拒绝 = 双确认位回退（对齐领域 userDecided 的拒绝语义）
+    setGoalConfirmed(false)
     setPlanConfirmed(false)
   }
   // ADR-013：任务快照跨重启——恢复确认位到 MainWorkspace 渲染镜像（领域权威仍在 ConversationPanel stateRef）
@@ -971,14 +971,11 @@ export default function MainWorkspace({
               stopRequest={stopRequest}
               onToolResult={handleToolResult}
               onUserMessage={handleUserMessage}
-              onGoalConfirmed={handleGoalConfirmed}
               onPlanConfirmed={handlePlanConfirmed}
               onTurnSettled={handleTurnSettled}
               taskId={activeProblem}
-              onGoalRejected={handleGoalRejected}
               onPlanRejected={handleExecutionRejected}
               onTaskStateRestored={handleTaskStateRestored}
-              goalConfirmed={goalConfirmed}
               planConfirmed={planConfirmed}
               goalSeq={goalSeq}
               recentFilesExternal={projectFiles}

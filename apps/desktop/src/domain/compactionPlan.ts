@@ -123,7 +123,7 @@ export interface ScrubbedHistoryItem {
 }
 
 /** 决策点工具——完整保留调用与参数（体量小、信息关键） */
-const DECISION_TOOLS = new Set(['propose_goal', 'propose_plan', 'report_completion', 'ask_user'])
+const DECISION_TOOLS = new Set(['propose_plan', 'report_completion', 'ask_user'])
 /** 写/改工具——保留文件路径与改动摘要 */
 const MUTATION_TOOLS = new Set(['write', 'edit'])
 /** 只读排查工具——压成「排查了 X」 */
@@ -213,7 +213,7 @@ interface ScrubInputItem {
  *
  * 保留策略：
  * - 用户消息：**完整保留**（澄清回答 = 用户偏好来源）；
- * - 决策点工具（propose_goal/plan/report_completion/ask_user）：完整参数（体量小、关键）；
+ * - 决策点工具（propose_plan/report_completion/ask_user）：完整参数（体量小、关键）；
  * - 写/改工具：保留「工具名 + 文件路径 + 改动摘要」；
  * - 只读排查：结果压成「（内容 N 字，首行：…）」类摘要；
  * - assistant 正文：完整保留（模型的表态与承诺是摘要素材）。

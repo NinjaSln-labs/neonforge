@@ -19,15 +19,14 @@
 // 即使没有修复也绿——因为 goal 确认分支本来就重置 resolutionConfirmed；已改成同目标追加路径。
 import { test, expect } from '@playwright/test'
 import { installMockBridge, chunk, toolCall } from './mockBridge'
-import { compose, goalConfirm, planPropose, startFromScratch, sendChat } from './scenarios'
+import { compose, mergedPlanProposeLines, startFromScratch, sendChat } from './scenarios'
 
 test('P1-1：同一目标下追加工作完成，「已解决」卡仍能弹出并可确认', async ({ page }) => {
   await installMockBridge(page, {
     project: 'none',
     script: compose(
       // ── 第一段：目标 → 方案 → 写 → 完成声明（证据通过）──────────────
-      goalConfirm('做一个导出工具'),
-      planPropose(['/test/a.ts']),
+      mergedPlanProposeLines('做一个导出工具', ['/test/a.ts']),
       [[toolCall.write('/test/a.ts', 'a'), chunk.done()]],
       [
         [
@@ -42,7 +41,10 @@ test('P1-1：同一目标下追加工作完成，「已解决」卡仍能弹出�
       // ── 第二段（同一目标，不重提目标）：追加工作的方案提议 ──────────
       [
         [
-          toolCall.proposePlan('追加导出', [{ path: '/test/b.ts', reason: '追加模块' }]),
+          // P3b：同任务追加方案也要带 goal（同目标——planConfirmIsNewTask 判假，不重置任务边界）
+          toolCall.proposePlan('追加导出', [{ path: '/test/b.ts', reason: '追加模块' }], {
+            goal: '做一个导出工具',
+          }),
           chunk.done(),
         ],
       ],
@@ -61,8 +63,6 @@ test('P1-1：同一目标下追加工作完成，「已解决」卡仍能弹出�
 
   // 第一段走到「已解决」
   await sendChat(page, '做一个导出工具')
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 15000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 15000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   await expect(page.getByRole('button', { name: '已解决' })).toBeVisible({ timeout: 20000 })

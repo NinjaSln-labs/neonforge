@@ -2,8 +2,7 @@ import { test, expect } from '@playwright/test'
 import { installMockBridge } from '../interaction/mockBridge'
 import {
   compose,
-  goalConfirm,
-  planPropose,
+  mergedPlanProposeLines,
   executeWrite,
   executeBash,
   enterWorkspace,
@@ -49,8 +48,8 @@ test('工具卡片（bash 需授权 🔒）', async ({ page }) => {
     project: 'open',
     approval: 'all',
     script: compose(
-      goalConfirm('查看当前目录'),
-      planPropose(['README.md（只读参考）']),
+      // P3b（ADR-024）：合并单卡——一次确认即进入执行
+      mergedPlanProposeLines('查看当前目录', ['README.md（只读参考）']),
       executeBash('pwd && ls -la'),
     ),
     executeResults: {
@@ -59,8 +58,7 @@ test('工具卡片（bash 需授权 🔒）', async ({ page }) => {
   })
   await enterWorkspace(page)
   await sendChat(page, '看看当前目录')
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b：合并卡直接出现（无独立目标卡）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 8000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   const bashCard = page.locator('.nf-toolcall').filter({ hasText: 'bash' })
@@ -77,15 +75,12 @@ test('工具卡片（write 授权执行 → 可回滚 ↩️ → 已回滚）', 
   await installMockBridge(page, {
     project: 'open',
     script: compose(
-      goalConfirm('写一个 notes 文件'),
-      planPropose(['/test/notes.txt（新建）']),
+      mergedPlanProposeLines('写一个 notes 文件', ['/test/notes.txt（新建）']),
       executeWrite('/test/notes.txt', 'hello'),
     ),
   })
   await enterWorkspace(page)
   await sendChat(page, '帮我写一个 notes 文件')
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 8000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   const writeCard = page.locator('.nf-toolcall').filter({ hasText: 'write' })

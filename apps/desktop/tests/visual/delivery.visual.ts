@@ -2,8 +2,7 @@ import { test, expect } from '@playwright/test'
 import { installMockBridge } from '../interaction/mockBridge'
 import {
   compose,
-  goalConfirm,
-  planPropose,
+  mergedPlanProposeLines,
   executeWrite,
   enterWorkspace,
   sendChat,
@@ -71,19 +70,17 @@ test('交付包空态（无交付时）', async ({ page }) => {
 })
 
 test('真实执行 → 产物区交付包联动（write 授权后）', async ({ page }) => {
-  // V1.5：确认卡门控走 propose_goal / propose_plan；清单内 write 自动执行（无授权卡）
+  // P3b（ADR-024）：合并单卡——目标文本折入方案卡；清单内 write 自动执行（无授权卡）
   await installMockBridge(page, {
     project: 'open',
     script: compose(
-      goalConfirm('写一个 notes 文件'),
-      planPropose(['/test/notes.txt（新建）']),
+      mergedPlanProposeLines('写一个 notes 文件', ['/test/notes.txt（新建）']),
       executeWrite('/test/notes.txt', 'hello'),
     ),
   })
   await enterWorkspace(page)
   await sendChat(page, '帮我写一个 notes 文件')
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b：合并卡直接出现（无独立目标卡）
   await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 8000 })
   await page.getByRole('button', { name: '确认执行' }).click()
   // 清单内 write 自动落地 → 可回滚

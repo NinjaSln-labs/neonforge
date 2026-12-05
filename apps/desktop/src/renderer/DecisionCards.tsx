@@ -1,9 +1,10 @@
-// P1-05 阶段 2：确认卡展示组件（目标/执行/达成）。
+// P1-05 阶段 2：确认卡展示组件（方案合并卡/达成卡）。
 // 只接收领域快照与回调，不读写 stateRef——决策状态仍由 ConversationPanel/状态机持有。
 // 2026-11-24 审计补全：解决卡证据呈现、PlanCard summary/重出、RejectReasonPicker（设计 §02）。
+// P3b（ADR-024）：目标卡（GoalConfirmCard）退场——目标文本折入方案卡顶部（合并单卡：
+// 一次「确认执行」同时确认目标与方案）。
 import { useState } from 'react'
 import type {
-  Assumption,
   CompletionClaim,
   PlanProposal,
   RejectKind,
@@ -81,56 +82,6 @@ function RejectReasonPicker({
   )
 }
 
-export function GoalConfirmCard({
-  statement,
-  assumptions,
-  onConfirm,
-  onReject,
-}: {
-  statement: string
-  assumptions: Array<Assumption | string>
-  onConfirm: () => void
-  /** 2026-11-24 审计：拒绝先展开原因选择器（RejectReasonPicker）——kind 由用户选择 */
-  onReject: (reason: RejectReason) => void
-  onCancelReject?: () => void
-}) {
-  const [picking, setPicking] = useState(false)
-  return (
-    <div className="nf-confirmcard" role="group" aria-label="确认目标">
-      <div className="nf-confirmcard__head">目标确认——需要你确认</div>
-      <div className="nf-confirmcard__goal">{statement}</div>
-      <AssumptionList items={assumptions} />
-      {picking ? (
-        <RejectReasonPicker
-          ariaLabel="目标拒绝原因"
-          onSubmit={(r) => {
-            setPicking(false)
-            onReject(r)
-          }}
-          onCancel={() => setPicking(false)}
-        />
-      ) : (
-        <div className="nf-confirmcard__actions">
-          <button
-            type="button"
-            className="nf-confirmcard__btn nf-confirmcard__btn--ok"
-            onClick={onConfirm}
-          >
-            确认目标
-          </button>
-          <button
-            type="button"
-            className="nf-confirmcard__btn nf-confirmcard__btn--no"
-            onClick={() => setPicking(true)}
-          >
-            重新描述
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function PlanConfirmCard({
   proposal,
   onConfirm,
@@ -146,9 +97,11 @@ export function PlanConfirmCard({
 }) {
   return (
     <div className="nf-confirmcard" role="group" aria-label="确认执行方案">
-      <div className="nf-confirmcard__head">执行方案——需要你确认后动手</div>
+      {/* P3b（ADR-024）：合并单卡——目标 + 方案一次确认（按钮名「确认执行」保持不变：探针与 L3 选择器契约） */}
+      <div className="nf-confirmcard__head">目标与执行方案——确认后开始动手</div>
       {proposal && (
         <div className="nf-confirmcard__plan">
+          {proposal.goal && <div className="nf-confirmcard__goal">{proposal.goal}</div>}
           {/* 2026-11-24 审计：summary 是设计三要素之一——原先漏渲染 */}
           {proposal.summary && (
             <div className="nf-confirmcard__plan-summary">{proposal.summary}</div>

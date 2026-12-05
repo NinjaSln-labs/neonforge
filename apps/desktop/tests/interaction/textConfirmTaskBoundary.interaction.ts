@@ -1,4 +1,6 @@
-// 2026-11-30 审计修复（P1-3-4）：文本「确认」必须与点「确认目标」卡等价——含任务边界副作用。
+// 2026-11-30 审计修复（P1-3-4）：文本「确认」必须与点确认卡等价——含任务边界副作用。
+// P3b（ADR-024）：卡形态改为合并方案卡，任务边界由「新目标文本的方案确认」承担。
+//   resetTaskPlan（原子通道）捕获改为 P3b 语义（__nfPlannedCalls op=resetTaskPlan）。
 // 原实现：send 的 pending 文本分流只调 confirm(pendingKind)（领域状态 + 镜像），
 // 但任务边界（goalSeq 递增 → clearTrust 清任务信任 + planned-files:reset）只在卡片按钮路径触发
 // （MainWorkspace.handleGoalConfirmed）。结果：打字确认的换目标提议，旧任务的「已记住路径」
@@ -15,21 +17,20 @@ test('文本「确认」换目标 = 任务边界：清空任务信任并对 main
       window.__nfResets = 0;
       (() => {
         const pf = bridge.plannedFiles;
-        const orig = pf.reset;
-        pf.reset = async () => { window.__nfResets++; return orig ? orig() : { files: [], approved: false }; };
+        const orig = pf.resetTaskPlan;
+        pf.resetTaskPlan = async (files) => { window.__nfResets++; return orig ? orig(files) : { files: files || [], approved: false, planConfirmed: true }; };
       })();
     `,
   })
   await startFromScratch(page)
   await sendChat(page, '做个待办应用')
-  await h.emit([chunk.tool('propose_goal', { statement: '做一个待办应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
-  await page.getByRole('button', { name: '确认目标' }).click()
+  // P3b（ADR-024）：合并卡（propose_plan 带 goal——首任务即可确认）
   await expect(
     page.locator('.nf-msg--assistant .nf-msg__body').filter({ hasText: '搭档处理中' }),
   ).toBeVisible({ timeout: 5000 })
   await h.emit([
     chunk.tool('propose_plan', {
+      goal: '做一个待办应用',
       summary: '单页方案',
       files: [{ path: '/test/first.ts', reason: '入口' }],
     }),
@@ -56,9 +57,16 @@ test('文本「确认」换目标 = 任务边界：清空任务信任并对 main
     () => (window as unknown as { __nfResets: number }).__nfResets,
   )
 
-  // 换目标重提议（goal 已确认——按 ADR-006 渲染，再确认 = 新任务边界）
-  await h.emit([chunk.tool('propose_goal', { statement: '换成记账应用' }), chunk.done()])
-  await expect(page.getByRole('button', { name: '确认目标' })).toBeVisible({ timeout: 10000 })
+  // 换目标重提议——P3b：新目标文本的合并卡（确认 = 新任务边界——planConfirmIsNewTask 判真）
+  await h.emit([
+    chunk.tool('propose_plan', {
+      goal: '换成记账应用',
+      summary: '记账方案',
+      files: [{ path: '/test/budget.ts', reason: '记账页' }],
+    }),
+    chunk.done(),
+  ])
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible({ timeout: 10000 })
 
   // 用**文本**确认（不是点卡）——必须等同点卡：边界重置
   await sendChat(page, '确认')

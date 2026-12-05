@@ -36,6 +36,7 @@ import {
 import { COMPACT_TRIGGER_RATIO, decideCompaction } from '../domain/compactionPlan.js'
 import type { Msg, ToolCallMsg } from './ConversationPanel'
 import type { useConversationState } from './useConversationState'
+import type { PlanConfirmResult } from './useConversationState'
 import { buildSysHint } from './sysPrompt'
 import type { SendFn } from './sendOptions'
 import { isSystemNudgeText, systemNudgeKind } from './systemNudge'
@@ -63,15 +64,10 @@ export interface ChatEngineDeps {
   onActionPromiseHint?: (hint: string | null) => void
   onUserMessage?: (text: string) => void
   onWorkingChange?: (working: boolean) => void
-  /**
-   * P1-3-4（2026-11-30）：文本确认与卡片按钮同语义——目标确认的任务边界副作用
-   * （goalSeq 递增 → clearTrust 清任务信任 + planned-files:reset）只挂在组件层回调里
-   * （MainWorkspace.handleGoalConfirmed）。文本路径必须走同一回调，否则打字确认的
-   * 换目标提议会保留上一任务的「已记住路径」——信任跨任务。
-   */
-  onGoalConfirmed?: (title: string) => void
-  /** P1-3-4：方案确认的渲染镜像（MainWorkspace.handlePlanConfirmed——卡路径同样只在组件层） */
-  onPlanConfirmed?: () => void
+  /** P1-3-4 / P3b（ADR-024）：方案确认的渲染镜像（MainWorkspace.handlePlanConfirmed）——
+   *  消费 confirm 返回的 PlanConfirmResult（isNewTask → goalSeq；flags → 镜像位；goal → 台账标题）。
+   *  文本确认（打字「确认，按方案执行」）走同一回调——任务边界/信任重置不因输入通道而分叉。 */
+  onPlanConfirmed?: (info?: PlanConfirmResult) => void
   /** 2026-11-30：本回合收口（失败/成功）——队列点「开始」跑的任务据此把队列条目收口。
    *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
   onTurnSettled?: (failed: boolean) => void
@@ -157,7 +153,6 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     nextMsgId,
     onActionPromiseHint,
     onCompactionMarkerChange,
-    onGoalConfirmed,
     onPlanConfirmed,
     onTurnSettled,
     onUserMessage,
@@ -250,7 +245,8 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   // · goalConfirmed && pending==='none' —— 卡在等用户决策时不是停滞。
   const chainEndGuard = (depth: number, sid: number): boolean => {
     if (depth <= 0) return false
-    if (!stateRef.current.goalConfirmed || stateRef.current.pending !== 'none') return false
+    // P3b（ADR-024）：goalConfirmed 前置退场——卡在等用户决策时不是停滞（pending 门足够）
+    if (stateRef.current.pending !== 'none') return false
     if (pendingSendRef.current.length > 0) return false
     // b) 方案未提交就停：一次性 propose_plan 引导（每 (sid:depth) 一次——有界，不自我喂养）。
     // 诚实标注：补催的 silent send 回合本身是 depth=0（用户回合语义），若模型被催后仍只回话，
@@ -755,18 +751,19 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // （runChat 已用同一 ref 做 forceTool 判定——同源，无闭包滞后）。
     const st = stateRef.current
     const confirmParts: string[] = []
+    // P3b（ADR-024）：目标卡退场——确认位叙事合并为「方案（含目标）」
     confirmParts.push(
-      `当前状态：目标${st.goalConfirmed ? '已确认' : '未确认'}、方案${st.planConfirmed ? '已确认' : '未确认'}、解决${st.resolutionConfirmed ? '已确认' : '未确认'}。`,
+      `当前状态：方案（含目标）${st.planConfirmed ? '已确认' : '未确认'}、解决${st.resolutionConfirmed ? '已确认' : '未确认'}。`,
     )
     let confirmHint = `【确认位】${confirmParts.join('')}`
     if (st.pending !== 'none') {
       confirmHint += `当前有一个待用户决策的「${st.pending}」决策点——用户点确认卡按钮或用文本确认（「行/确认/按这个方案/已解决」等）都会让它确认；用户表达确认意图后**不要**再要求其点按钮。`
-    } else if (st.goalConfirmed && !st.planConfirmed) {
+    } else if (!st.planConfirmed) {
       confirmHint +=
-        '目标已确认但方案未确认——下一步应调用 propose_plan 提交执行方案（不要直接写文件：会被门拦下）。'
-    } else if (st.goalConfirmed && st.planConfirmed && !st.resolutionConfirmed) {
+        '方案未确认——下一步应调用 propose_plan 提交合并方案卡（goal 必填 + summary + files；不要直接写文件：会被门拦下）。'
+    } else if (st.planConfirmed && !st.resolutionConfirmed) {
       confirmHint +=
-        '目标与方案均已确认——可以执行工具；写完请用只读命令自检后调用 report_completion。'
+        '方案（含目标）已确认——可以执行工具；写完请用只读命令自检后调用 report_completion。'
     }
     // ADR-023：本回合执行模式注入（轻/重判定标准在 sysPrompt；这里给当前档位与授权事实）
     if (st.quickAuthorization && !st.quickAuthorization.autoConfirmed) {
@@ -877,7 +874,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
           'system',
         )
         loopGuardSuffix =
-          '\n\n【系统对账·非用户发言】对话出现循环：卡片与文本确认等效；禁止要求用户改说固定措辞。请检查你的提议（目标 propose_goal / 执行方案 propose_plan）是否已提交——若尚未提交（或刚被用户拒绝），必须重新调用对应提议工具提交修订后的提议（吸收用户反馈），否则界面上不会出现确认卡；提交后停止输出，等待用户点击确认卡。如需用户选择，请用 ask_user 提供明确选项。'
+          '\n\n【系统对账·非用户发言】对话出现循环：卡片与文本确认等效；禁止要求用户改说固定措辞。请检查你的提议（合并方案卡 propose_plan：goal + files）是否已提交——若尚未提交（或刚被用户拒绝），必须重新调用 propose_plan 提交修订后的提议（吸收用户反馈），否则界面上不会出现确认卡；提交后停止输出，等待用户点击确认卡。如需用户选择，请用 ask_user 提供明确选项。'
         console.log('[adr010] loop guard injected')
       } else if (dialogueVerdict === 'forced-clarify') {
         // 二级（强制澄清卡）：系统直接置 system_clarify 决策点（不经模型）——本回合不再调用模型
@@ -885,7 +882,6 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         // （原实现直接把 pending 断言成协商点，授权等待期间会写入非法 underlying='approval'：
         //  快照恢复整体丢弃 + 强制卡代批授权的回潮）。
         const underlying = forcedClarifyUnderlying(stateRef.current.pending, {
-          goalConfirmed: stateRef.current.goalConfirmed,
           planConfirmed: stateRef.current.planConfirmed,
           resolutionConfirmed: stateRef.current.resolutionConfirmed,
         })
@@ -1180,12 +1176,12 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
                   ? (dc.proposal as SystemClarifyProposal | undefined)?.underlying
                   : undefined
                 : pendingKind
-            void confirm(pendingKind).then(() => {
-              if (effective === 'goal') {
-                const proposed = dc?.proposal as GoalProposal | undefined
-                onGoalConfirmed?.(proposed?.statement ?? text)
-              } else if (effective === 'plan') {
-                onPlanConfirmed?.()
+            void confirm(pendingKind).then((res) => {
+              // P3b（ADR-024）：目标卡退场——文本确认只剩「方案合并卡」与「解决」两语义。
+              // onPlanConfirmed 改为消费 confirm 返回的 PlanConfirmResult（含 isNewTask/goal/flags——
+              // 任务边界与镜像位由结果驱动，不再靠 pending kind 猜）。
+              if (effective === 'plan' && res && 'plan' in res) {
+                onPlanConfirmed?.(res)
               }
             })
           } else {
@@ -1377,7 +1373,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     if (
       errorType === 'service' &&
       stateRef.current.pending === 'none' &&
-      (stateRef.current.goalConfirmed || stateRef.current.planConfirmed) &&
+      (stateRef.current.planConfirmed || stateRef.current.goalConfirmed) &&
       !autoRetriedServiceRef.current
     ) {
       // 失败轮期间已有排队用户消息（当前轮 finally 会 flush）：由用户消息继任，不再自动续跑

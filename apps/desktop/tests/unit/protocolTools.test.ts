@@ -27,12 +27,11 @@ function getDef(name: string) {
 }
 
 describe('PROTOCOL_TOOL_DEFS（协议工具 schema 单源——V1.5 Task 1.1）', () => {
-  it('四工具存在，每个有 name/description/parameters', () => {
+  it('三工具存在（P3b：propose_goal 已退场），每个有 name/description/parameters', () => {
     const names = PROTOCOL_TOOL_DEFS.map((d) => d.name)
-    expect(names).toEqual(
-      expect.arrayContaining(['propose_goal', 'propose_plan', 'report_completion', 'ask_user']),
-    )
-    expect(PROTOCOL_TOOL_DEFS).toHaveLength(4)
+    expect(names).toEqual(expect.arrayContaining(['propose_plan', 'report_completion', 'ask_user']))
+    expect(names).not.toContain('propose_goal')
+    expect(PROTOCOL_TOOL_DEFS).toHaveLength(3)
     for (const def of PROTOCOL_TOOL_DEFS) {
       expect(typeof def.name).toBe('string')
       expect(def.description.length).toBeGreaterThan(0)
@@ -63,9 +62,8 @@ describe('PROTOCOL_TOOL_DEFS（协议工具 schema 单源——V1.5 Task 1.1）'
 
   it('parameters 的 required 齐全（必填字段在 required 中，可选字段不在）', () => {
     const plan = getDef('propose_plan')
-    expect(plan.parameters.required).toEqual(expect.arrayContaining(['files', 'summary']))
-    const goal = getDef('propose_goal')
-    expect(goal.parameters.required).toEqual(['statement'])
+    // P3b（ADR-024）：goal 无条件必填（合并卡标题）
+    expect(plan.parameters.required).toEqual(expect.arrayContaining(['files', 'summary', 'goal']))
     const completion = getDef('report_completion')
     expect(completion.parameters.required).toEqual(
       expect.arrayContaining(['summary', 'verification']),
@@ -88,12 +86,13 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
     const r = validateProtocolArgs('propose_plan', {
       files: [{ path: 'index.html', reason: '新建首页' }],
       summary: '首页',
+      goal: '做一个首页',
     })
     expect(r).toEqual({ ok: true })
   })
 
   it('propose_plan files 为空数组 → { ok: false, errors } 含 "files"', () => {
-    const r = validateProtocolArgs('propose_plan', { files: [], summary: '空' })
+    const r = validateProtocolArgs('propose_plan', { files: [], summary: '空', goal: '目标' })
     expect(r.ok).toBe(false)
     if (r.ok) return
     expect(r.errors.some((e) => e.includes('files'))).toBe(true)
@@ -103,6 +102,7 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
     const r = validateProtocolArgs('propose_plan', {
       files: [{ path: '新建 index.html（说明）：详情', reason: '' }],
       summary: '首页',
+      goal: '首页',
     })
     expect(r).toEqual({ ok: true })
   })
@@ -111,6 +111,7 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
     const r = validateProtocolArgs('propose_plan', {
       files: [{ path: '所有需要修改的文件都列在这里', reason: '' }],
       summary: 'x',
+      goal: '目标',
     })
     expect(r.ok).toBe(false)
     if (r.ok) return
@@ -137,14 +138,21 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
     expect(r).toEqual({ ok: true })
   })
 
-  it('propose_goal 合格样例 → { ok: true }；缺 statement → errors 含 "statement"', () => {
-    expect(validateProtocolArgs('propose_goal', { statement: '做一个待办应用' })).toEqual({
-      ok: true,
+  it('P3b（ADR-024）：propose_goal 已退场——校验器拒收（unknown tool）', () => {
+    const r = validateProtocolArgs('propose_goal', { statement: '做一个待办应用' })
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.errors.some((e) => e.includes('unknown tool'))).toBe(true)
+  })
+
+  it('P3b：propose_plan 缺 goal → errors 含 "goal"（合并卡标题必填）', () => {
+    const r = validateProtocolArgs('propose_plan', {
+      summary: '首页',
+      files: [{ path: 'index.html', reason: '新建首页' }],
     })
-    const bad = validateProtocolArgs('propose_goal', {})
-    expect(bad.ok).toBe(false)
-    if (bad.ok) return
-    expect(bad.errors.some((e) => e.includes('statement'))).toBe(true)
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.errors.some((e) => e.includes('goal'))).toBe(true)
   })
 
   it('ask_user 合格样例（含 options）→ { ok: true }；type 非枚举值 → errors 含 "type"', () => {
@@ -190,14 +198,18 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
     expect(badType.errors.some((e) => e.includes('assumptions[1]'))).toBe(true)
   })
 
-  it('propose_goal assumptions 结构化来源：合法 source 保留；非法 source → errors 含 "source"', () => {
-    const ok = validateProtocolArgs('propose_goal', {
-      statement: '做一个待办应用',
+  it('propose_plan assumptions 结构化来源：合法 source 保留；非法 source → errors 含 "source"', () => {
+    const ok = validateProtocolArgs('propose_plan', {
+      summary: 's',
+      goal: '做一个待办应用',
+      files: [{ path: 'a.ts', reason: 'r' }],
       assumptions: [{ text: '用 React', source: 'clarification' }],
     })
     expect(ok).toEqual({ ok: true })
-    const bad = validateProtocolArgs('propose_goal', {
-      statement: '做一个待办应用',
+    const bad = validateProtocolArgs('propose_plan', {
+      summary: 's',
+      goal: '做一个待办应用',
+      files: [{ path: 'a.ts', reason: 'r' }],
       assumptions: [{ text: '用 React', source: 'user' }],
     })
     expect(bad.ok).toBe(false)
@@ -214,12 +226,12 @@ describe('validateProtocolArgs（协议参数校验器——V1.5 Task 1.1）', (
 // ============================================================================
 // decideProtocolToolCall 乱序矩阵（V1.5 Task 1.2/1.2b——顺序严格单向，stage-spec r2）
 // 契约：
-// - 硬序门只约束「推进提议」：goal 未确认 → propose_plan/report_completion 一律 reject（引导先
-//   propose_goal）；goal 已确认 plan 未确认 → report_completion reject（引导先 propose_plan）
+// P3b（ADR-024）：硬序门退场——propose_plan 不再要求 goalConfirmed（合并卡一次确认双位）；
+// 唯一新守卫：resolution 对账期间 propose_plan reject；plan 未确认 report_completion reject
 // - ask_user 为会话级澄清（Task 1.2b 裁定）：任何时点合法 → clarify 分支——不进硬序矩阵、
-//   不置 DecisionPoint（pre-goal 澄清→收敛→propose_goal 是设计主流程）
-// - 提议分支：propose_goal 恒 pending:goal（ADR-006 换目标语义）；propose_plan goal 确认后恒
-//   pending:plan（重复提议幂等覆盖）；report_completion goal+plan 确认后 pending:resolution
+//   不置 DecisionPoint（pre-plan 澄清→收敛→propose_plan 是设计主流程）
+// - 提议分支：propose_plan 恒 pending:plan（重复提议幂等覆盖）；report_completion plan 确认后
+//   pending:resolution；propose_goal 已退场（unknown tool → invalid）
 // - 载荷映射：args → GoalProposal/PlanProposal/CompletionClaim（字段名一致）；
 //   evidence.diffs 恒 []（V1b 系统派生——工具无法自证对账）
 // - invalid：参数校验失败/未知工具名 → 路径化错误模板（回灌模型修参）——ask_user 同样先过校验
@@ -231,24 +243,38 @@ function state(over: Partial<ConversationState> = {}): ConversationState {
 }
 
 describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task 1.2）', () => {
-  it('goal 未确认：propose_plan → reject，resultText 引导先 propose_goal', () => {
+  it('P3b：首任务（无任何确认位）propose_plan → pending:plan（合并卡不要求目标先确认）', () => {
     const r = decideProtocolToolCall(state(), 'propose_plan', {
       summary: '单文件落地',
+      goal: '做一个首页',
       files: [{ path: 'index.html', reason: '新建首页' }],
     })
-    expect(r.action).toBe('reject')
-    if (r.action !== 'reject') return
-    expect(r.resultText).toContain('propose_goal')
+    expect(r).toMatchObject({ action: 'pending', kind: 'plan' })
   })
 
-  it('goal 未确认：report_completion → reject，resultText 引导先 propose_goal', () => {
+  it('P3b：resolution 待决期间 propose_plan → reject（完成卡不得被方案卡偷换）', () => {
+    const r = decideProtocolToolCall(
+      state({ planConfirmed: true, pending: 'resolution' }),
+      'propose_plan',
+      {
+        summary: '新方案',
+        goal: '换个做法',
+        files: [{ path: 'index.html', reason: 'r' }],
+      },
+    )
+    expect(r.action).toBe('reject')
+    if (r.action !== 'reject') return
+    expect(r.resultText).toContain('等待用户确认完成声明')
+  })
+
+  it('P3b：plan 未确认：report_completion → reject，resultText 引导先 propose_plan', () => {
     const r = decideProtocolToolCall(state(), 'report_completion', {
       summary: '完成',
       verification: [{ command: 'node a.js', passed: true }],
     })
     expect(r.action).toBe('reject')
     if (r.action !== 'reject') return
-    expect(r.resultText).toContain('propose_goal')
+    expect(r.resultText).toContain('propose_plan')
   })
 
   it('goal 未确认：ask_user 合法 args → clarify（澄清不设序——pre-goal 澄清是设计主流程），question/options/type 映射', () => {
@@ -306,36 +332,14 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
     expect(r.resultText).toContain('type')
   })
 
-  it('goal 未确认：propose_goal 合法 args → pending:goal，proposal.statement/assumptions 映射', () => {
+  it('P3b：propose_goal 已退场——任何状态 → invalid（fail-closed，不置 pending）', () => {
     const r = decideProtocolToolCall(state(), 'propose_goal', {
       statement: '做一个待办应用',
-      assumptions: ['数据存内存即可', '单用户本地使用'],
+      assumptions: ['数据存内存即可'],
     })
-    expect(r).toMatchObject({ action: 'pending', kind: 'goal' })
-    if (r.action !== 'pending') return
-    expect(r.content.kind).toBe('goal')
-    expect(r.content.proposal).toEqual({
-      statement: '做一个待办应用',
-      assumptions: [
-        { text: '数据存内存即可', source: 'model_inference' },
-        { text: '单用户本地使用', source: 'model_inference' },
-      ],
-    })
-    expect(typeof r.content.since).toBe('string')
-    expect(r.content.since.length).toBeGreaterThan(0)
-  })
-
-  it('propose_goal 结构化假设：source 原样映射；字符串缺省 model_inference', () => {
-    const r = decideProtocolToolCall(state(), 'propose_goal', {
-      statement: '做一个待办应用',
-      assumptions: [{ text: '用户要单页', source: 'clarification' }, '数据存 localStorage'],
-    })
-    expect(r.action).toBe('pending')
-    if (r.action !== 'pending') return
-    expect((r.content.proposal as { assumptions: unknown[] }).assumptions).toEqual([
-      { text: '用户要单页', source: 'clarification' },
-      { text: '数据存 localStorage', source: 'model_inference' },
-    ])
+    expect(r.action).toBe('invalid')
+    if (r.action !== 'invalid') return
+    expect(r.resultText).toContain('unknown tool')
   })
 
   it('ask_user assumptions 映射到 clarify.content（假设核对卡数据源）', () => {
@@ -349,9 +353,10 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
     expect(r.content.assumptions).toEqual(['使用原生 HTML', '数据存 localStorage'])
   })
 
-  it('goal 已确认 plan 未确认：propose_plan 合法 → pending:plan，files/summary/verificationPlan 映射', () => {
-    const r = decideProtocolToolCall(state({ goalConfirmed: true }), 'propose_plan', {
+  it('propose_plan 合法 → pending:plan，goal/files/summary/verificationPlan 映射', () => {
+    const r = decideProtocolToolCall(state(), 'propose_plan', {
       summary: '单文件落地首页',
+      goal: '做一个首页',
       files: [{ path: 'index.html', reason: '新建首页' }],
       assumptions: ['纯静态页即可'],
       verification_plan: ['npx vitest run'],
@@ -361,21 +366,11 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
     expect(r.content.kind).toBe('plan')
     expect(r.content.proposal).toEqual({
       summary: '单文件落地首页',
+      goal: '做一个首页',
       files: [{ path: 'index.html', reason: '新建首页' }],
       assumptions: [{ text: '纯静态页即可', source: 'model_inference' }],
       verificationPlan: ['npx vitest run'],
     })
-  })
-
-  it('goal 已确认：propose_goal（新目标）→ pending:goal（ADR-006 换目标语义）', () => {
-    const r = decideProtocolToolCall(
-      state({ goalConfirmed: true, planConfirmed: true }),
-      'propose_goal',
-      { statement: '换一个新目标' },
-    )
-    expect(r).toMatchObject({ action: 'pending', kind: 'goal' })
-    if (r.action !== 'pending') return
-    expect(r.content.proposal).toEqual({ statement: '换一个新目标', assumptions: [] })
   })
 
   it('goal+plan 已确认：report_completion 合法 → pending:resolution，evidence 映射（verification 对齐 output、diffs=[]、pendingQuestions 映射）', () => {
@@ -413,6 +408,7 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
       'propose_plan',
       {
         summary: '修订后的方案',
+        goal: '调整组件结构',
         files: [{ path: 'src/App.jsx', reason: '调整组件结构' }],
       },
     )
@@ -420,6 +416,7 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
     if (r.action !== 'pending') return
     expect(r.content.proposal).toEqual({
       summary: '修订后的方案',
+      goal: '调整组件结构',
       files: [{ path: 'src/App.jsx', reason: '调整组件结构' }],
       assumptions: [],
       verificationPlan: [],
@@ -429,6 +426,7 @@ describe('decideProtocolToolCall（协议工具调用乱序矩阵——V1.5 Task
   it('args 校验失败（propose_plan files 空）→ invalid，resultText 含「files」路径化错误', () => {
     const r = decideProtocolToolCall(state({ goalConfirmed: true }), 'propose_plan', {
       summary: '空方案',
+      goal: '目标',
       files: [],
     })
     expect(r.action).toBe('invalid')
@@ -468,6 +466,7 @@ describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', (
   it('尾括号注释 → 存裸路径，并把括号内容作为 reason', () => {
     const files = planFiles({
       summary: '单页',
+      goal: '目标',
       files: [{ path: 'index.html（新建首页）', reason: '' }],
     })
     expect(files).toEqual([{ path: 'index.html', reason: '新建首页' }])
@@ -476,6 +475,7 @@ describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', (
   it('动词前缀 → 剥掉动词（原样入库会让清单与真实文件对不上）', () => {
     const files = planFiles({
       summary: '改入口',
+      goal: '目标',
       files: [{ path: '新建 src/App.jsx', reason: '调整组件结构' }],
     })
     expect(files[0]).toEqual({ path: 'src/App.jsx', reason: '调整组件结构' })
@@ -484,6 +484,7 @@ describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', (
   it('冒号说明 → 路径取冒号左侧，reason 用调用方给的那句', () => {
     const files = planFiles({
       summary: '两文件',
+      goal: '目标',
       files: [{ path: 'game.js：游戏主循环', reason: '游戏入口' }],
     })
     expect(files[0]?.path).toBe('game.js')
@@ -493,6 +494,7 @@ describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', (
   it('已经是干净路径 → 原样保留（修复不能改动正常输入）', () => {
     const files = planFiles({
       summary: '正常',
+      goal: '目标',
       files: [{ path: 'src/App.tsx', reason: '核心组件' }],
     })
     expect(files).toEqual([{ path: 'src/App.tsx', reason: '核心组件' }])
@@ -503,11 +505,13 @@ describe('P1-11：propose_plan 持久化的路径 = 校验时使用的路径', (
     const actual = 'index.html'
     const v = validateProtocolArgs('propose_plan', {
       summary: 's',
+      goal: '目标',
       files: [{ path: 'index.html（新建首页）', reason: 'r' }],
     })
     expect(v.ok).toBe(true)
     const files = planFiles({
       summary: 's',
+      goal: '目标',
       files: [{ path: 'index.html（新建首页）', reason: 'r' }],
     })
     expect(matchesPlannedPath(files[0]!.path, new Set([actual]))).toBe(true)
