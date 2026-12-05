@@ -102,7 +102,11 @@ plan 拒绝清 `goalConfirmed + planConfirmed`（对齐 ADR-006 追记的拒绝�
   - `plan-first-override`（「先给我方案」覆盖 → 合并卡）23s；
   - `long-refactor-module`（重任务合并单卡全链路）80s；
   - `long-second-task-isolation` 226s——第一回合合并卡 69s / 已解决卡 93s；第二回合合并卡 111s（**确认位未从上一任务继承**——任务边界清零语义在真实路径成立），两任务产物共存。
-- 真实模型 Mac（LAN 直连 magpie）：待 P3c 双机复验 + L5 基线 `--update-snapshots` 刷新。
+- 真实模型 Mac（2026-12-06，LAN 直连 magpie `http://192.168.31.109:3425/v1`，lanKey 只从本机凭据文件读取不落盘）：**4/4 PASS**
+  - `write-single` 28s / `plan-first-override` 46s / `long-refactor-module`（合并卡）161s；
+  - `long-second-task-isolation` 317s——两回合各自的合并卡确认完整出现（确认位未继承、边界清零成立）。
+- Mac 夹具：L1 **1305 passed / 107 files**；L3 全量 **145 passed · 3 skipped**（0 失败）；L5 **35/35** 并已刷新合并卡相关基线（`toolcall-bash-approval` / `toolcall-read` / `toolcall-write-revert` 三张，macOS `--update-snapshots`）。
+- CI（PR #261 最终头）：quality ×2 + perf-gate ×2 全绿（perf-gate 一次 251ms `tools.bash.p95` 单点红经重跑转绿——抖动类，见 [[perf-gate 记忆]]）。
 
 ## 修订注记（对既有 ADR）
 
