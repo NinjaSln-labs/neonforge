@@ -26,6 +26,7 @@ import {
   isPathInsideRoot,
   normalizeComparePath,
 } from '../domain/conversationState.js'
+import { isDangerousAction } from '../domain/dangerousAction.js'
 import { configStore } from './configStore.js'
 import { webSearch, webFetch } from './webTools.js'
 import { isKillablePid, killProcessGroupBestEffort } from './processGuard.js'
@@ -450,13 +451,26 @@ class ToolRegistry {
     args: Record<string, unknown>,
     opts: {
       approved?: boolean
-      approvalSource?: 'user' | 'auto' | 'delegate'
+      approvalSource?: 'user' | 'auto' | 'delegate' | 'quick'
       rootPath?: string
       sessionId?: string
     } = {},
   ): Promise<ToolResult | null> {
     const tool = this.tools.get(name)
     if (!tool) return { ok: false, error: `未知工具：${name}` }
+    // 2026-12-05 ADR-023：危险动作单一判定源——无论 approvalSource 为何（quick/auto/delegate），
+    // 危险命中即回授权卡（fail-closed）。「危险永远单独确认」不依赖 renderer 判定。
+    // 例外：user 来源（用户已逐次点了授权卡）——那是本判定的出口。
+    if (opts.approvalSource !== 'user') {
+      const danger = isDangerousAction(name, args, { rootPath: opts.rootPath })
+      if (danger.dangerous) {
+        return {
+          ok: false,
+          needApproval: true,
+          error: `「${name}」需要单独确认（${danger.reason}）——approved=true 后执行`,
+        }
+      }
+    }
     // 2026-08-04 规划级授权强制（用户实测：模型说了调 approve-files 但没调——指令不可靠，机制兜底）：
     // write/edit 首次执行前必须 approve-files 已批准——否则返回错误引导模型先规划（一次性授权整批，不再逐个授权）
     // 2026-08-08 根因 3 修复②：policy=true——策略引导非执行失败（renderer 不置 lastToolFailed，forceTool 保持强制逼模型调 approve-files）
@@ -592,7 +606,7 @@ class ToolRegistry {
     args: Record<string, unknown>,
     opts: {
       approved?: boolean
-      approvalSource?: 'user' | 'auto' | 'delegate'
+      approvalSource?: 'user' | 'auto' | 'delegate' | 'quick'
       rootPath?: string
       sessionId?: string
     } = {},

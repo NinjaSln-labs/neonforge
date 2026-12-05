@@ -103,9 +103,11 @@ export function shouldAutoApproveTool(input: AutoApproveInput): boolean {
   return false
 }
 
-/** 自动批准的来源：任务信任/标准方案放行 = auto；低危委托模式的文件自动批准 = delegate
- *（main 只对 delegate 做执行边界二次校验——委托模式下 write/edit 都走同一防线）。 */
-export function autoApprovalSource(input: AutoApproveInput): 'auto' | 'delegate' | null {
+/** 自动批准的来源：任务信任/标准方案放行 = auto；低危委托模式的文件自动批准 = delegate；
+ *  ADR-023 快速路径（用户发送动作授权后方案内自动确认）= quick。
+ *（main 只对 delegate 做执行边界二次校验；quick 与 auto 同走 auto 边界防线——
+ *  main 的 dangerousAction 判定先于一切放行分支。） */
+export function autoApprovalSource(input: AutoApproveInput): 'auto' | 'delegate' | 'quick' | null {
   if (!shouldAutoApproveTool(input)) return null
   if (input.trusted) return 'auto'
   if (input.mode === 'delegated' && isFileTool(input.name)) return 'delegate'

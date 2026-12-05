@@ -35,6 +35,7 @@ export type TimelineEventType =
   | 'conversation.compaction_failed' // 2026-12-05：压缩失败（截断/空摘要——main 发，诊断用）
   // —— Task 聚合：确认点（06 §1.1）——
   | 'task.goal_proposed' // 模型提议目标（【目标确认】标记）
+  | 'task.quick_authorized' // 2026-12-05（ADR-023）：用户发送动作授予快速路径执行授权（审计链起点）
   | 'task.goal_confirmed' // 用户确认目标
   | 'task.goal_rejected' // 用户重新描述
   | 'task.plan_proposed' // P2-01：方案提议（规范名）
@@ -222,13 +223,20 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     emitter: 'main',
   },
   'task.goal_proposed': { domain: 'task', role: 'assistant', detailKeys: ['goalText'] },
+  // ADR-023：用户发送动作授予快速路径授权（审计链起点——用户指令 → 授权 → 自动确认 → 执行）
+  'task.quick_authorized': {
+    domain: 'task',
+    role: 'system',
+    detailKeys: ['instruction', 'policy', 'rootPath', 'since'],
+  },
   'task.goal_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.goal_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.plan_proposed': { domain: 'task', role: 'assistant', detailKeys: ['plan', 'files'] },
-  'task.plan_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
+  // ADR-023：确认来源可区分（card=点卡 / text=打字确认 / quick=快速路径自动确认）
+  'task.plan_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
   'task.plan_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.resolution_proposed': { domain: 'task', role: 'assistant', detailKeys: ['summary'] },
-  'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point'] },
+  'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
   'task.resolution_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.files_produced': { domain: 'task', role: 'tool', detailKeys: ['files'] },
   'session.pending_set': { domain: 'session', role: 'system', detailKeys: ['kind'] },
@@ -562,10 +570,12 @@ export interface DerivedStateEvent {
 }
 
 /** 转换原因（应用层在唯一写入口传入——确认/拒绝不能只靠确认位 diff 推断：
- * goal 重确认时 goalConfirmed 已为 true，确认位无「上升」；而任务边界重置会让确认位掉落。 */
+ * goal 重确认时 goalConfirmed 已为 true，确认位无「上升」；而任务边界重置会让确认位掉落。
+ * ADR-023：via 区分确认来源（card=点卡 / text=打字确认 / quick=快速路径自动确认）——审计链用。 */
 export interface StateTransitionCause {
   action: 'confirm' | 'reject' | 'system'
   point: 'goal' | 'plan' | 'resolution' | 'approval' | 'system_clarify'
+  via?: 'card' | 'text' | 'quick'
 }
 
 const TASK_DECISION_POINTS = new Set(['goal', 'plan', 'resolution'])
@@ -607,7 +617,7 @@ export function deriveStateEvents(
         : point === 'plan'
           ? 'task.plan_confirmed'
           : 'task.resolution_confirmed'
-    events.push({ type, detail: { point } })
+    events.push({ type, detail: { point, ...(cause?.via ? { via: cause.via } : {}) } })
   }
   const pushRejection = (point: 'goal' | 'plan' | 'resolution'): void => {
     if (rejectedPoints.has(point)) return

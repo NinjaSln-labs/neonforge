@@ -628,7 +628,7 @@ export interface NeonForgeTools {
     args: Record<string, unknown>,
     opts?: {
       approved?: boolean
-      approvalSource?: 'user' | 'auto' | 'delegate'
+      approvalSource?: 'user' | 'auto' | 'delegate' | 'quick'
       rootPath?: string
       sessionId?: string
     },
