@@ -224,14 +224,14 @@ const TASKS = [
     ],
   },
   {
-    // 重任务回归（ADR-023 对照）：模型不声明 intent:quick → 即使 standard 档存在快速授权，
-    // 产品也必须走目标卡 → 方案卡 → 已解决卡三卡，不得自动确认。
+    // 重任务回归（ADR-023 对照 + ADR-024 合并单卡）：模型不声明 intent:quick → 即使 standard 档
+    // 存在快速授权，产品也必须走合并方案卡 → 已解决卡，不得自动确认。
     // mockOnly：真实模型对「创建单个 heavy.txt」会正确判为轻任务（真实跑实测走快速路径）——
     // 「模型判重」的真实重任务由 task-suite-long 的多文件任务（如 long-refactor-module）承载。
-    // 本任务是剧本级回归：锁死「非 quick 声明永远不会被自动确认」。
-    id: 'heavy-two-card',
+    // 本任务是剧本级回归：锁死「非 quick 声明永远不会被自动确认」+ 单卡形态。
+    id: 'heavy-single-card',
     mockOnly: true,
-    title: '重任务回归：模型不声明 quick → 目标卡+方案卡+已解决卡三卡照旧',
+    title: '重任务回归：模型不声明 quick → 合并方案卡（目标折入）+ 已解决卡，无目标卡',
     prompt: '创建 heavy.txt，内容必须是 HEAVY-OK，不要其他内容。',
     goal: '创建 heavy.txt，内容为 HEAVY-OK。',
     plan: {
@@ -247,13 +247,16 @@ const TASKS = [
     checks: [
       fileCheck('heavy.txt 内容精确', 'heavy.txt', 'HEAVY-OK'),
       {
-        name: '目标卡与方案卡都出现并确认（重任务两卡不变）',
+        name: '合并方案卡出现并确认（目标文本折入——无独立目标卡）',
         run: (_root, ctx) =>
-          ctx?.goalCardMs != null && ctx?.planCardMs != null
-            ? { ok: true, detail: `goal=${ctx.goalCardMs}ms plan=${ctx.planCardMs}ms` }
+          ctx?.mergedCardMs != null && ctx?.goalCardMs == null
+            ? {
+                ok: true,
+                detail: `merged=${ctx.mergedCardMs}ms goal=${ctx.goalCardMs}（单卡，含目标文本：${ctx.mergedGoalText ? '有' : '无'}）`,
+              }
             : {
                 ok: false,
-                detail: `goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs}（两卡必须都出现）`,
+                detail: `merged=${ctx?.mergedCardMs} goal=${ctx?.goalCardMs}（应为合并卡单卡、无目标卡）`,
               },
       },
       {
@@ -277,9 +280,9 @@ const TASKS = [
   },
   {
     // ADR-023 用户覆盖（真实可跑）：prompt 含「先给我方案」→ 本回合不创建快速授权，
-    // 即使轻任务也应走目标卡 → 方案卡（模型行为 + 产品压制双重验证）。
+    // 即使轻任务也应走合并方案卡（模型行为 + 产品压制双重验证；ADR-024 起单卡）。
     id: 'plan-first-override',
-    title: '用户覆盖「先给我方案」：轻任务意图也走两卡（快速授权被压制）',
+    title: '用户覆盖「先给我方案」：轻任务意图也走合并确认卡（快速授权被压制）',
     prompt: '先给我方案：创建 planfirst.txt，内容必须是 PLANFIRST-OK，不要其他内容。',
     goal: '创建 planfirst.txt，内容为 PLANFIRST-OK。',
     plan: {
@@ -295,13 +298,13 @@ const TASKS = [
     checks: [
       fileCheck('planfirst.txt 内容精确', 'planfirst.txt', 'PLANFIRST-OK'),
       {
-        name: '目标卡与方案卡都出现（用户覆盖压制了快速授权）',
+        name: '合并方案卡出现（用户覆盖压制了快速授权；无独立目标卡）',
         run: (_root, ctx) =>
-          ctx?.goalCardMs != null && ctx?.planCardMs != null
-            ? { ok: true, detail: `goal=${ctx.goalCardMs}ms plan=${ctx.planCardMs}ms` }
+          ctx?.mergedCardMs != null && ctx?.goalCardMs == null
+            ? { ok: true, detail: `merged=${ctx.mergedCardMs}ms（「先给我方案」强制确认卡）` }
             : {
                 ok: false,
-                detail: `goal=${ctx?.goalCardMs} plan=${ctx?.planCardMs}（「先给我方案」应强制两卡）`,
+                detail: `merged=${ctx?.mergedCardMs} goal=${ctx?.goalCardMs}（应出现合并卡且无目标卡）`,
               },
       },
       {
@@ -514,7 +517,7 @@ const TASKS = [
   },
   {
     id: 'direct-write-after-goal',
-    title: '目标确认后直接写入的恢复路径（占位方案卡 → 批量授权 → 写入）',
+    title: '未提方案直接写入的恢复路径（门控拦截 → 催 propose_plan → 合并卡确认 → 写入）',
     prompt: '创建 direct.txt，内容必须是 DIRECT-OK，不要其他内容。',
     goal: '创建 direct.txt，内容为 DIRECT-OK。',
     plan: {
@@ -523,18 +526,8 @@ const TASKS = [
       verification: ['cat direct.txt 核对内容'],
     },
     rounds: [
-      // 违规直写（目标确认后、未 propose_plan）——占位执行卡确认后重放一次
-      [{ name: 'write', args: { path: 'direct.txt', content: 'DIRECT-OK' } }],
-      // 被政策拦截（「先调 approve-files」）后的合规恢复路径：批量授权 → 再写
-      [
-        {
-          name: 'approve-files',
-          args: {
-            summary: '创建 direct.txt 并写入 DIRECT-OK',
-            files: [{ path: 'direct.txt', reason: '用户指定的交付文件' }],
-          },
-        },
-      ],
+      // P3b（ADR-024）：违规直写（未 propose_plan）——sessionGate 拦截（plan 未确认）→
+      // 产品静默催 propose_plan（无可复用方案不造空卡）→ 合并卡确认后重放本写轮
       [{ name: 'write', args: { path: 'direct.txt', content: 'DIRECT-OK' } }],
     ],
     completion: {
@@ -548,11 +541,11 @@ const TASKS = [
         run: (_root, ctx) =>
           (ctx?.blockedWrites ?? 0) >= 1
             ? { ok: true, detail: `首写被拦截 ${ctx.blockedWrites} 次后走恢复路径` }
-            : { ok: false, detail: '目标确认后直接 write 未被拦截（顺序违规路径未触发）' },
+            : { ok: false, detail: '合并卡确认后直接 write 未被拦截（顺序违规路径未触发）' },
       },
     ],
-    // 顺序违规剧本：mock 在「目标确认」后先发直接 write（跳过 propose_plan）——复现 2026-11-23
-    // 真机 approve-files-write 的 301 s 停等（pending=plan 但占位卡未渲染）；恢复路径 approve-files。
+    // 顺序违规剧本（P3b 形态）：mock 首轮先发直接 write（跳过 propose_plan）→ 门控拦截 →
+    // 产品催 propose_plan（plan-placeholder-missing 静默 nudge）→ 合并卡确认 → 重放写轮。
     missequence: 'write-before-plan',
   },
   {
@@ -585,7 +578,7 @@ const TASKS = [
   },
   {
     id: 'reject-goal',
-    title: '拒绝路径：目标被否 → 重新描述后再确认',
+    title: '拒绝路径：合并卡目标偏离被否 → 修改方案后重提确认（P3b 迁移）',
     prompt: '创建 refused.txt，内容必须是 REFUSED-OK，不要其他内容。',
     goal: '创建 refused.txt，内容为 REFUSED-OK，不改动其他文件。',
     // 首次提议故意偏离（多加文件）——用户点「重新描述」；mock 随后按 goal 重提。
@@ -603,11 +596,14 @@ const TASKS = [
     checks: [
       fileCheck('refused.txt 内容精确', 'refused.txt', 'REFUSED-OK'),
       {
-        name: '目标拒绝路径确实触发（goalRejects ≥1）',
+        name: '拒绝路径确实触发（合并卡被否 planRejects ≥1——P3b：原目标拒绝并入方案拒绝）',
         run: (_root, ctx) =>
-          (ctx?.goalRejects ?? 0) >= 1
-            ? { ok: true, detail: `目标拒绝 ${ctx.goalRejects} 次后重提并确认` }
-            : { ok: false, detail: '未记录目标拒绝（拒绝路径未触发）' },
+          (ctx?.planRejects ?? 0) >= 1 && (ctx?.goalRejects ?? 0) >= 1
+            ? { ok: true, detail: `合并卡拒绝 ${ctx.planRejects} 次后重提并确认` }
+            : {
+                ok: false,
+                detail: `planRejects=${ctx?.planRejects ?? 0} goalRejects=${ctx?.goalRejects ?? 0}（拒绝路径未触发）`,
+              },
       },
     ],
     // 拒绝路径剧本：拒绝后必须能恢复（重提 → 确认 → 执行 → 已解决）。
@@ -1195,8 +1191,9 @@ const TASKS = [
     //   ① 交付内容正确（确认确实生效、模型被放行）；
     //   ② 台账里没有任何以确认文案为标题的问题（打字确认不再造问题）；
     //   ③ 全程 0 次点击确认卡按钮（typedConfirm 驱动真的走了打字通道）。
+    // P3b（ADR-024）：合并卡一次打字（目标+方案）+ 已解决卡一次打字。
     id: 'typed-confirm-flow',
-    title: '打字确认全流程（目标/方案/已解决均以文本确认）',
+    title: '打字确认全流程（合并卡/已解决均以文本确认）',
     prompt: '创建 typed.txt，内容必须是 TYPED-OK，不要其他内容。',
     goal: '创建 typed.txt，内容为 TYPED-OK。',
     plan: {
@@ -1216,11 +1213,16 @@ const TASKS = [
         name: '确认全部走打字通道（0 次点击确认卡按钮）',
         run: (_root, ctx) => {
           const clicks = (ctx?.goalClicks ?? 0) + (ctx?.planClicks ?? 0)
-          const typed = (ctx?.goalTypedMs != null ? 1 : 0) + (ctx?.planTypedMs != null ? 1 : 0)
-          if (typed < 2) return { ok: false, detail: `打字确认仅 ${typed}/2（目标/方案）` }
+          // P3b（ADR-024）：合并卡一次打字 = 目标+方案双确认（goalTypedMs 由同一次打字承载）
+          const typed = ctx?.planTypedMs != null && ctx?.goalTypedMs != null ? 1 : 0
+          if (typed < 1)
+            return {
+              ok: false,
+              detail: `打字确认未完成（planTyped=${ctx?.planTypedMs} goalTyped=${ctx?.goalTypedMs}）`,
+            }
           if (clicks !== 0)
             return { ok: false, detail: `仍点击了 ${clicks} 次确认卡按钮（应为纯打字通道）` }
-          return { ok: true, detail: '目标/方案确认均由打字完成，未点任何确认卡按钮' }
+          return { ok: true, detail: '合并卡确认由打字完成，未点任何确认卡按钮' }
         },
       },
       {
