@@ -1299,13 +1299,13 @@ export function initTools(): void {
       // #6 真机 2026-08-31（复验轮用户指出）：硬序门——approve-files 只在确认执行**之后**可调
       // （sysPrompt ⑭「确认执行后如需批量放行再调」；坑 95：approve-files=批量授权非规划批准）。
       // 原先无门：方案未确认也放行弹卡 → 批准≠确认倒挂（复验轮提前弹卡实证）。
-      // policy=true——策略引导非执行失败（renderer 不置 lastToolFailed，模型重输出【执行方案】）
+      // policy=true——策略引导非执行失败（renderer 不置 lastToolFailed，模型重新调用 propose_plan）
       if (!planConfirmedRef) {
         return {
           ok: false,
           policy: true,
           error:
-            '方案未确认——先输出【执行方案】（文件清单 + 一句话方案）等待用户「确认执行」，之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）',
+            '方案未确认——先调用 propose_plan 提交方案（文件清单 + 一句话方案），等用户确认执行之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）',
         }
       }
       return {

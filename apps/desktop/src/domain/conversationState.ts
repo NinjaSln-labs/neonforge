@@ -808,13 +808,14 @@ export function sessionGate(
   if (!s.goalConfirmed) {
     return {
       ok: false,
-      reason: '目标未确认——先输出【目标确认：一句话目标】提议目标（用户确认后工具才放行）',
+      reason: '目标未确认——先调用 propose_goal 提议目标（用户确认后工具才放行）',
     }
   }
   if (!s.planConfirmed) {
     return {
       ok: false,
-      reason: '方案未确认——先输出【执行方案】清单（文件+原因）等用户确认（确认后工具才放行）',
+      reason:
+        '方案未确认——先调用 propose_plan 提交方案（文件清单+理由）等用户确认（确认后工具才放行）',
     }
   }
   // A0 §3.5：方案已确认 → 按计划清单判定（write/edit 新建/清单外 → 拒绝）

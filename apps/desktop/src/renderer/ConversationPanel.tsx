@@ -1355,7 +1355,7 @@ export default function ConversationPanel({
           return (
             <div className="nf-forcedcard" role="alertdialog" aria-label="需要你做出选择">
               <div className="nf-forcedcard__head">
-                对话出现循环——请直接选择（文字回复不能替代确认）
+                对话出现循环——点卡片选择，或直接打字说明想法
               </div>
               <div className="nf-forcedcard__body">{prop.statement}</div>
               <div className="nf-forcedcard__actions">

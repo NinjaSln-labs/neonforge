@@ -608,7 +608,7 @@ export function createApplyChunk(deps: ApplyChunkDeps) {
           if (status === 'done') {
             result = stateRef.current.planConfirmed
               ? '文件已批量授权（本任务不重复授权）'
-              : '方案未确认——先输出【执行方案】（文件清单 + 一句话方案）等待用户「确认执行」，之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）'
+              : '方案未确认——先调用 propose_plan 提交方案（文件清单 + 一句话方案），等用户确认执行之后再调 approve-files 请求批量放行（批准文件清单 ≠ 确认执行）'
           }
         }
         next.toolCalls = [

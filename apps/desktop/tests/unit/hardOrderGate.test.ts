@@ -44,10 +44,10 @@ describe('硬序门时序——main policy 分支硬序门（syncPlanConfirmed �
     )
     const gate = inner(r)
     expect(gate.ok).toBe(false)
-    expect(gate.policy).toBe(true) // 策略引导（renderer 不置 lastToolFailed——模型重走【执行方案】）
+    expect(gate.policy).toBe(true) // 策略引导（renderer 不置 lastToolFailed——模型重新调用 propose_plan）
     expect(gate.needApproval).toBeUndefined() // 不是授权请求（弹卡由 renderer planConfirmed 门控——不在此处）
     expect(gate.error).toContain('方案未确认')
-    expect(gate.error).toContain('【执行方案】')
+    expect(gate.error).toContain('propose_plan')
   })
 
   it('planConfirmed=true（syncPlanConfirmed 镜像同步后）：approve-files 放行——待批准语义（不假成功）', async () => {
