@@ -47,145 +47,14 @@ function sanitizedEnv() {
   return keep
 }
 
-function getPath(obj, dotted) {
-  let cur = obj
-  for (const part of dotted.split('.')) {
-    if (cur == null) return undefined
-    cur = cur[part]
-  }
-  return cur
-}
+// 2026-12-07：配置与判定抽到 perf-gate-config.cjs（纯函数，便于 node:test 单测）。
+const { CHECKS, evaluateMetric, checkPassed } = require('./perf-gate-config.cjs')
 
 function fmt(value) {
   if (value == null) return 'null'
   if (typeof value === 'number') return Number.isInteger(value) ? String(value) : value.toFixed(1)
   return String(value)
 }
-
-// 阈值来自 2026-11-22/23 基线，留约 2–4 倍余量；只在同平台同探针形状下使用。
-//
-// absolute: true 的指标是**绝对量**（时间/内存），CI 2 核共享 runner 必然比本地慢，
-// 在 CI 模式下按 NF_PERF_CI_FACTOR（默认 1.5）放宽。
-// 2026-12-02：原先靠 metric.path 白名单判断哪些是绝对量——新增指标极易漏标（tools.*.p95
-// 就漏了，CI 上 read.p95 441ms 假红）。改为每条指标显式声明 absolute，白名单已删除。
-const CHECKS = [
-  {
-    id: 'startup',
-    title: '冷启动与空载内存',
-    runner: 'run-startup-benchmark.cjs',
-    // 2026-12-02：--cold 3 时 p95 索引 = 2 = 末位，p95 恒等于 max——CI 上单个被抢占的
-    // 慢启动就会打穿阈值（a43d6a9 run 实测 readyScreenMsP95 3904 ms，同一代码另一次 1104 ms）。
-    // 冷启动太贵，不能靠加样本让 p95 有统计意义（21 个才排到第 n-2 名）。改为：
-    //   · 门禁看**中位数**（3 个样本的 median 是第 2 名，单个离群值打不穿）
-    //   · 单次上限放宽到 CI ×1.5 = 3000 / darwin 6000 作兜底
-    args: ['--cold', '3', '--warm', '2', '--timeout-ms', '45000'],
-    metrics: [
-      { key: 'startup.cold.ok', path: 'cold.ok', equals: 3 },
-      { key: 'startup.warm.ok', path: 'warm.ok', equals: 2 },
-      {
-        // 门禁用中位数（有统计意义）；p95 只在 3 样本时等于 max，留作参考不作门禁。
-        key: 'startup.cold.readyScreenMsMedian',
-        path: 'cold.readyScreenMsMedian',
-        absolute: true,
-        max: { linux: 2000, darwin: 4000 },
-      },
-      {
-        key: 'startup.cold.totalWorkingSetMBMedian',
-        path: 'cold.totalWorkingSetMBMedian',
-        absolute: true,
-        max: { linux: 900, darwin: 700 },
-      },
-      {
-        path: 'cold.totalPssMBMedian',
-        absolute: true,
-        max: { linux: 600 },
-        allowNull: true, // macOS 无 PSS
-      },
-    ],
-  },
-  {
-    id: 'tools',
-    title: '主进程 ToolRegistry',
-    runner: 'run-tool-benchmark.cjs',
-    // 2026-12-02：原 --iterations 20 --warmup 3 —— 20 样本时 p95 索引 = 19 = max，
-    // 单个冷启动离群值（CI 上 read 441ms）直接决定 p95，指标失去统计意义。
-    // 30 样本 p95 = 第 29 名，1 个离群值不再决定结果；warmup 提到 5 进一步压冷启动。
-    args: ['--runs', '1', '--iterations', '30', '--warmup', '5', '--timeout-ms', '180000'],
-    metrics: [
-      { key: 'tools.ok', path: 'ok', equals: 1 },
-      ...['read', 'search', 'write', 'edit', 'bash'].flatMap((name) => [
-        {
-          key: `tools.${name}.p95`,
-          path: `tools.${name}.p95`,
-          absolute: true,
-          max: {
-            linux: { read: 40, search: 40, write: 100, edit: 100, bash: 50 }[name],
-            darwin: { read: 300, search: 300, write: 800, edit: 800, bash: 300 }[name],
-          },
-        },
-        { key: `tools.${name}.failureCount`, path: `tools.${name}.failureCount`, equals: 0 },
-      ]),
-    ],
-  },
-  {
-    id: 'first-token',
-    title: 'mock 上游首 token 与渲染器可见正文',
-    runner: 'run-first-token-benchmark.cjs',
-    args: [
-      '--mode',
-      'mock',
-      '--delay-ms',
-      '0',
-      '--runs',
-      '3',
-      '--iterations',
-      '5',
-      '--warmup',
-      '1',
-      '--timeout-ms',
-      '45000',
-    ],
-    metrics: [
-      { key: 'first-token.ok', path: 'ok', equals: 3 },
-      { key: 'first-token.failureCount', path: 'failureCount', equals: 0 },
-      {
-        key: 'gate.firstToken.gatewayP95',
-        path: 'firstAnyDelta.p95',
-        absolute: true,
-        max: { linux: 100, darwin: 300 },
-      },
-      {
-        key: 'gate.firstToken.rendererP95',
-        path: 'renderer.p95',
-        absolute: true,
-        max: { linux: 1000, darwin: 2500 },
-      },
-    ],
-  },
-  {
-    id: 'stream-long',
-    title: '渲染器长流帧成本（前后段对比）',
-    runner: 'run-stream-long-session.cjs',
-    args: ['--rounds', '40', '--chunks', '60', '--timeout-ms', '900000'],
-    metrics: [
-      // 2026-12-02 新增：此前门禁只覆盖主进程/启动路径——渲染器在长会话中的帧成本无任何门禁。
-      // 这一项断言的是**不劣化**（后段 vs 前段），不是绝对帧率：CI runner 的绝对帧时间必然
-      // 比本地差，但「随消息数增长而劣化」是可移植的回归信号。
-      { key: 'stream.long.rounds', path: 'rounds', equals: 40 },
-      {
-        key: 'stream.long.tailOverHeadFrameAvg',
-        // 由 runner 的 summary 提供（已算好比值，避免这里重复实现除法）
-        path: 'tailOverHeadFrameAvg',
-        max: { linux: 1.5, darwin: 1.5 },
-      },
-      {
-        key: 'stream.long.tailOverHeadFrameP95',
-        path: 'tailOverHeadFrameP95',
-        max: { linux: 1.5, darwin: 1.5 },
-      },
-    ],
-  },
-]
 
 function readSummary(outPath) {
   if (!existsSync(outPath)) return null
@@ -201,42 +70,6 @@ function readSummary(outPath) {
     }
   }
   return summary
-}
-
-function evaluateMetric(metric, summary, host) {
-  const actual = getPath(summary, metric.path)
-  const base = { key: metric.key || metric.path, path: metric.path, actual }
-  if (actual == null) {
-    if (metric.allowNull && host === 'darwin') {
-      return { ...base, status: 'skip', limit: 'n/a（平台不提供）' }
-    }
-    return { ...base, status: 'fail', limit: 'missing', reason: '指标缺失' }
-  }
-  if (metric.equals !== undefined) {
-    return {
-      ...base,
-      limit: `== ${metric.equals}`,
-      status: actual === metric.equals ? 'pass' : 'fail',
-    }
-  }
-  const limit = metric.max[host]
-  if (limit == null) return { ...base, status: 'skip', limit: 'n/a（平台无阈值）' }
-  // 2026-12-02 CI 接入：CI runner 是 2 核共享虚拟机，冷启动/内存/工具 I/O 的绝对值必然高于本地。
-  // 用 NF_PERF_CI=1 放宽为 NF_PERF_CI_FACTOR 倍（默认 1.5）——只放宽 metric.absolute 显式标注的指标；
-  // 比值型指标（如 stream-long 的 tail/head）跨机器可比，不放宽。
-  const ciFactor = parseFloat(process.env.NF_PERF_CI_FACTOR || '1.5')
-  const effective =
-    process.env.NF_PERF_CI === '1' && metric.absolute && Number.isFinite(ciFactor) && ciFactor > 1
-      ? limit * ciFactor
-      : limit
-  if (effective === limit) {
-    return { ...base, limit: `<= ${limit}`, status: actual <= limit ? 'pass' : 'fail' }
-  }
-  return {
-    ...base,
-    limit: `<= ${effective}（CI ×${ciFactor}，基准 ${limit}）`,
-    status: actual <= effective ? 'pass' : 'fail',
-  }
 }
 
 function runCheck(check, host, outDir) {
@@ -295,7 +128,7 @@ function runCheck(check, host, outDir) {
     title: check.title,
     outPath,
     wallMs,
-    passed: metrics.every((m) => m.status !== 'fail'),
+    passed: checkPassed(metrics),
     metrics,
   }
 }
@@ -308,7 +141,7 @@ function printCheck(row) {
     return
   }
   for (const m of row.metrics) {
-    const tag = { pass: 'PASS', fail: 'FAIL', skip: 'SKIP' }[m.status]
+    const tag = { pass: 'PASS', fail: 'FAIL', skip: 'SKIP', info: 'INFO' }[m.status]
     console.log(`  ${tag} ${m.key.padEnd(38)} ${fmt(m.actual).padStart(6)}  ${m.limit}`)
   }
 }

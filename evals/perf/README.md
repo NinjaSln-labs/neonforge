@@ -117,8 +117,15 @@ node evals/perf/run-perf-regression-gate.cjs --dry-run    # 只打印将执行�
 
 - 按当前平台（可用 `--host` 显式指定）选择阈值；退出码 `0` 通过、`1` 超限/运行失败、`2` 参数错误。
 - 阈值是 2–4 倍余量的**回归上限**，不是 SLO；样本少于正式基线，仅同平台同探针形状可用。
+- **统计口径（2026-12-07）**：门控指标一律用有统计意义的统计量——`startup`（3 样本）、`tools`（30 样本）、
+  `first-token`（gateway 15 / renderer 3 样本）的打开/延迟类指标都看**中位数**；`p95` 在 n≤20 时退化为 max，
+  只以 `INFO` 行报告、不进判定（CI 2 核 runner 上单次抢占尖刺曾多次造成假红：`tools.bash.p95` 251.9/257.9 ms、
+  `rendererP95` 2324 ms，同提交 rerun 均正常）。`stream-long` 的比值指标本轮未假红，保持原口径。
+- 判定核心与阈值配置在 `evals/perf/perf-gate-config.cjs`（纯函数），负对照单测见
+  `evals/perf/test/perf-gate-config.test.mjs`（`node --test evals/perf/test/*.test.mjs`，CI 的 eval 步骤会跑）。
 - 报告写 `.scratch/evals/perf/perf-gate-<时间戳>/report.json`；全部场景用假 Key 与本地 mock，不发起外部模型调用。
-- 详见 `docs/evals/perf-regression-gate-2026-11-23.md`。
+- 详见 `docs/evals/perf-regression-gate-2026-11-23.md`、`docs/evals/perf-regression-gate-2026-12-02.md`
+  与 `docs/evals/perf-gate-statistics-2026-12-07.md`（统计口径评估）。
 
 ## 限制
 
