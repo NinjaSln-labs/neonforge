@@ -43,6 +43,7 @@
 - [2026-12-02 产品级首 token 复测（mock 与真实本机 Magpie）](baselines/2026-12-02-first-token-recheck.md)
 - [2026-11-23 性能回归门（初版，WSL2+xvfb 与单一 macOS 目标机）](perf-regression-gate-2026-11-23.md)
 - [2026-12-02 性能回归门复测（search 假失败根因 + 冷启动持平）](perf-regression-gate-2026-12-02.md)
+- [2026-12-07 perf-gate 统计口径评估（p95 在 n≤20 退化为 max → 门控改中位数）](perf-gate-statistics-2026-12-07.md)
 - [2026-11-23 产品级任务成功率基线（固定剧本 22 任务：正向写入/编辑 + 顺序违规恢复 + 4 条拒绝路径（目标/方案/授权/已解决返工） + strict/delegated 信任模式 + 允许并记住 + bash 产出对账 + mock-only 证据不足回填/工具失败恢复/根外写入约束/网络瞬态与断网恢复，WSL2+xvfb 与单一 macOS 目标机）](baselines/2026-11-23-product-task-success-baseline.md)
 - [2026-11-19 外部基准 → 产品 ToolRegistry 桥接设计](product-toolregistry-bridge-design.md)
 - [2026-11-18 用户体验与治理差距评估（初版）](governance-gap-assessment-2026-11-18.md)
