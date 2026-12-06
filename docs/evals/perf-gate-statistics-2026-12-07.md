@@ -65,13 +65,20 @@
 
 ## 验证
 
-| 项                                                      | 结果                   |
-| ------------------------------------------------------- | ---------------------- |
-| `node --test evals/perf/test/*.test.mjs`                | 11/11 pass             |
-| node --check（三个改动文件）                            | 干净                   |
-| Prettier（evals/**）                                    | 合规                   |
-| 本地门禁 `node evals/perf/run-perf-regression-gate.cjs` | 4/4 PASS（见 PR 记录） |
-| CI perf-gate                                            | 绿（见 PR 记录）       |
+| 项                                                      | 结果                                       |
+| ------------------------------------------------------- | ------------------------------------------ |
+| `node --test evals/perf/test/*.test.mjs`（Linux / Mac） | 11/11 pass（两平台）                       |
+| node --check（三个改动文件）                            | 干净                                       |
+| Prettier（evals/**）                                    | 合规                                       |
+| 本地门禁（Linux）                                       | **4/4 PASS**；p50 + INFO 行输出正确        |
+| CI perf-gate（PR #262，push + PR 双 run）               | **4/4 PASS ×2**；`node --test` 11/11       |
+| Mac 门禁（`--host darwin`）                             | **4/4 PASS**（PSS 正确 SKIP；INFO 行正常） |
+| 三 tsconfig / L1 / ESLint / Prettier                    | CLEAN / 1305·107 / 0 error / 绿            |
+
+CI 实测新口径输出（run 47710146811）：
+`tools.*.p50` 1.1–4.9 ms 全绿；`tools.bash.p50 4.9 ≤ 75` 而同日 `tools.bash.p95 15.5` 进 INFO；
+`gate.firstToken.rendererP50 98.6 ≤ 1500`（P95 131.6 INFO）。Mac（darwin）：
+`rendererP50 784.3 ≤ 2500`、`bash.p50 76.7 ≤ 300`，均有余量。
 
 ## 遗留判断（未做，如实记录）
 
