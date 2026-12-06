@@ -71,11 +71,12 @@ jobs:
           "../../.prettierrc.json" "../../lefthook.yml" "../../.github/workflows/qa.yml"
 
       # eval 脚本门禁（2026-11-30）：evals/ 不在 ESLint 覆盖范围（lint 在 apps/desktop 下跑），
-      # 线上真跑的评测脚本此前只靠人工。这里做两件不需要网关的检查：
+      # 线上真跑的评测脚本此前只靠人工。这里做三件不需要网关的检查：
       #   ① 语法（node --check）——脚本坏了真跑才发现太晚
       #   ② Prettier——与仓库其余 JS 同格式
+      #   ③ node:test（2026-12-07）——perf 门禁的判定核心是纯函数，配了负对照用例
       # 不进真实模型任务（需要网关凭据，CI 无）。
-      - name: eval 脚本（语法 + 格式）
+      - name: eval 脚本（语法 + 格式 + node:test）
         working-directory: .
         run: |
           fail=0
@@ -83,6 +84,7 @@ jobs:
             node --check "$f" || fail=1
           done
           node apps/desktop/node_modules/prettier/bin/prettier.cjs --check "evals/**/*.{cjs,mjs,md}" || fail=1
+          node --test evals/perf/test/*.test.mjs || fail=1
           exit $fail
 
       # L1 领域逻辑（确定性——CI 必跑）

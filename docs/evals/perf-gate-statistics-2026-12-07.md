@@ -1,0 +1,82 @@
+# perf-gate 统计口径评估（2026-12-07）
+
+> 性质：只改**门禁自身的统计口径**，不改产品代码、不就阈值调参。阈值仍是回归上限，不是 SLO。
+> 触发：P3b 收口期间 `tools.bash.p95` 在 CI 上两次假红（251.9 / 257.9 ms，限 75），同提交 rerun 正常。
+
+## 证据（全部来自 CI 实测数据）
+
+### 1. `tools.*.p95` 的尾部尖刺不是产品回归
+
+- 30 样本时 p95 索引 = `floor(0.95×30) = 28`（第 29 名），按理「1 个离群值不再决定结果」——
+  2026-12-02 的修正结论曾以此为据。
+- 但实测出现**两个尖刺同时进尾部**：run 47561784683 attempt-1 `tools.bash.p95 = 257.9 ms`，
+  同提交 attempt-2 rerun 为 **5.4 ms**；run 47559449121 attempt-1 = **251.9 ms**，attempt-2 = 3.4 ms。
+  同一提交、同一 runner 池、零代码差异。
+- 全量分布（2026-12-03 起 63 个 CI run 的 `tools.bash.p95`）：常态 3–8 ms，偶发 12/16/21/24 ms，
+  两次 250+ ms。250 ms 的尖刺意味着 ~0.5 s 级抢占两次命中尾部——不是 bash 工具本身变慢。
+- 同形状另一例：run 47507422274 attempt-1 `tools.read.p95 = 163.9 ms`（限 60），attempt-2 = 4.9 ms。
+
+### 2. `gate.firstToken.rendererP95` 只有 3 个样本，p95 恒为 max
+
+- renderer 首文本每个 run 只测 1 次（`first-token-renderer.cjs` 在 `first-token.cjs` 中最后调用一次），
+  `--runs 3` ⇒ **n = 3**；`floor(0.95×3) = 2` = 末位 ⇒ p95 就是 max。
+- run 47509481744 attempt-1 = **2324.2 ms**（限 1500），attempt-2 rerun 同提交 = **107 ms**。
+- 全量分布：常态 90–135 ms，偶发 197.9 / 944.2 / **1090.1**（后两例低于旧阈值 1500 未红，只是没戳穿而已）。
+
+### 3. `gateway.firstToken.p95` 同类（尚未假红）
+
+- `--runs 3 --iterations 5` ⇒ n = 15；`floor(0.95×15) = 14` = 末位 ⇒ p95 也是 max。
+- 历史值常态 4–20 ms（限 100），未出过红；与 renderer 同形状，一并改口径。
+
+### 4. 诊断时读取报告的方式
+
+- CI artifact（`perf-gate-report`）只含 `report.json`（判定后的指标行），不含探针原始样本；
+  attempt-1 的 artifact 与 attempt-2 同名分别保留，可按 `created_at` 区分。attempt-1 的日志
+  需用 jobs API 单独抓取（`gh run view --log` 只给当前 attempt）。
+- 30 样本的原始分布本地可复现：`node evals/perf/run-tool-benchmark.cjs --runs 3 --iterations 30 --warmup 5`
+  （`.scratch/evals/perf/tools-*.jsonl` 的 `run` 行含 `samples`）；CI artifact 不保留它们，故按 run 级
+  p95 分布（上表）判断。
+
+## 结论与修正
+
+| 检查项      | 指标                             | 修正前                    | 修正后                         |
+| ----------- | -------------------------------- | ------------------------- | ------------------------------ |
+| startup     | readyScreenMs / workingSet / PSS | median（2026-12-02 已改） | 不变                           |
+| tools       | read/search/write/edit/bash      | p95 门控                  | **p50 门控**；p95 降 INFO      |
+| first-token | gateway                          | p95 门控（n=15=max）      | **p50 门控**；p95 降 INFO      |
+| first-token | renderer                         | p95 门控（n=3=max）       | **p50 门控**；p95 降 INFO      |
+| stream-long | tail/head avg、p95 比值          | 比值门控                  | **不变**（比值型、历史未假红） |
+
+- 判定核心抽到 `evals/perf/perf-gate-config.cjs`（`CHECKS` / `evaluateMetric` / `checkPassed`），
+  `run-perf-regression-gate.cjs` 只保留运行编排。
+- 新增 `info: true` 指标状态：照常打印 `INFO` 行、汇总进报告，但**不参与判定**。
+- 阈值不调（同平台同探针形状、2–4 倍余量保持）；p50 阈值沿用原 p95 阈值——中位数通常低一个数量级，
+  阈值不变意味着「整体变慢」仍会红，只是单个尖刺不再打穿。
+
+### 负对照（ADR-012）
+
+全部实做于 `evals/perf/test/perf-gate-config.test.mjs`（node:test，11 例）：
+
+- 把 tools 门控临时还原成 p95 → 5 例转红（`tools 门控指标是 p50` / `bash p50 形状` / `p50 超限` /
+  `p95 为 INFO` / `CI 放宽`）；恢复后 11/11 绿。
+- 用例直接复刻 CI 实测形状：`{ p50: 4.1, p95: 257.9 }` → pass；`{ p50: 80 }` → fail；
+  `{ p50: 112, p95: 2324.2 }` → pass；`{ p50: 2000 }` → fail。
+- CI 的 eval 步骤新增 `node --test evals/perf/test/*.test.mjs`（语法 + Prettier 之外第三条）。
+
+## 验证
+
+| 项                                                      | 结果                   |
+| ------------------------------------------------------- | ---------------------- |
+| `node --test evals/perf/test/*.test.mjs`                | 11/11 pass             |
+| node --check（三个改动文件）                            | 干净                   |
+| Prettier（evals/**）                                    | 合规                   |
+| 本地门禁 `node evals/perf/run-perf-regression-gate.cjs` | 4/4 PASS（见 PR 记录） |
+| CI perf-gate                                            | 绿（见 PR 记录）       |
+
+## 遗留判断（未做，如实记录）
+
+- **p95 恢复门控的条件**：若将来某类指标需要尾部保证（如「99% 请求 < X」），正确做法是**扩样本**
+  （n > 20 才有第 n-2 名的 p95）或改用「单次上限 max」兜底（startup 已有先例），而不是在 3/15/30
+  样本上继续用 p95。当前 CI 成本下未做，p95 值继续以 INFO 行积累分布，为将来决策提供数据。
+- **perf-gate 仍是 `continue-on-error: true`**（观察期），本轮不改变。观察期满（≈2026-12-16）后，
+  基于 INFO 行积累的 p95/中位数分布再决定是否转硬门禁与是否引入「单次上限」。
