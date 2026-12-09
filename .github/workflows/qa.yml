@@ -168,8 +168,8 @@ jobs:
         run: npm run build
 
       # xvfb/Electron 在 ubuntu-latest 预装（evals/perf/electron-bin.cjs 检测 DISPLAY 缺失时
-      # 自动用 xvfb-run）；若 runner 上不可用，此步骤会失败并被 continue-on-error 兜住，
-      # 但会输出明确的 stderr——不要把它当成性能回归。
+      # 自动用 xvfb-run）；若 runner 上不可用，此步骤会失败并阻塞合并（2026-12-09 硬门禁后无兜底）——
+      # 此时按「先重跑一次再定性」惯例处理，不要把它当成性能回归。
       - name: 性能回归门（CI 阈值 ×1.5）
         working-directory: .
         env:
