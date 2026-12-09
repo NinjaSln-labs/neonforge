@@ -484,13 +484,15 @@ function stringArrayOf(v: unknown): string[] {
  * 协议工具调用判定（四分支——ADR-009 拦截点）：
  * - invalid（最优先）：参数校验失败/未知工具名 → 路径化错误模板回模型修参（坏参数即使顺序对也不进决策点）
  * - clarify（会话级澄清——Task 1.2b 裁定）：ask_user 任何 state 下 args 合法即 clarify，
- *   不进硬序矩阵、不置 DecisionPoint（澄清先于目标是设计主流程——⑬ 澄清→收敛→propose_goal）；
+ *   不进硬序矩阵、不置 DecisionPoint（澄清先于提议是设计主流程，⑬ 澄清→收敛→propose_plan）；
  *   不产生状态机决策点，模型发起后自然停轮等用户回复（等价旧 <candidates> 文本块）
- * - reject（硬序门——只约束「推进提议」）：goal 未确认 → propose_plan/report_completion 一律拒绝
- *   （先 propose_goal）；goal 已确认 plan 未确认 → report_completion 拒绝（先 propose_plan）
- * - pending（提议分支）：propose_goal 恒置（ADR-006：goal 已确认后再提议 = 换目标/新任务——确认即任务边界）；
- *   propose_plan goal 确认后恒置（重复提议幂等覆盖）；report_completion goal+plan 确认后置 resolution
- *   （evidence.diffs 恒 []——V1b 系统派生（deriveDiffs），工具无法自证对账）
+ * - reject（硬序门——只约束「推进提议」）：P3b（ADR-024）后只剩两条——
+ *   ① pending==='resolution' 时 propose_plan 拒绝（完成对账期间不得换卡）；
+ *   ② planConfirmed===false 时 report_completion 拒绝（先 propose_plan——方案确认蕴含目标确认）
+ * - pending（提议分支）：propose_plan 任何非 resolution pending 下恒置（goal 必填，一次确认双位）；
+ *   report_completion 在 planConfirmed 后置 resolution（evidence.diffs 恒 []——V1b 系统派生（deriveDiffs））
+ * 注：旧「goal 未确认 → 先 propose_goal」硬序与 propose_goal 分支已随 ADR-024 退场；
+ *     旧工具名调用由 LEGACY_PROTOCOL_TOOL_NAMES 前置拦截（不产生状态）。
  */
 export function decideProtocolToolCall(
   state: ConversationState,

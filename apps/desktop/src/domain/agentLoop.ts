@@ -434,4 +434,4 @@ export function summarizeCapability(data?: { capabilities?: CapabilityView[] }):
 
 // === 2026-08-15 D6：目标确认兜底词表（V1.5-S4 已退役——渲染层兜底卡删除后本函数无调用点） ===
 // 语义保留在 isQuestionLike/isConfirmIntent（渲染层不再自建正则）；`goalFallbackTrigger` 已移除，
-// 目标提议唯一来源 = 结构化 propose_goal（ADR-009 S4 DoD grep 清零）。
+// 提议唯一来源 = 结构化 propose_plan（P3b/ADR-024：propose_goal 已退场，目标折入合并方案卡）。
