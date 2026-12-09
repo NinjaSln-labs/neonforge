@@ -170,12 +170,14 @@ jobs:
       # xvfb/Electron 在 ubuntu-latest 预装（evals/perf/electron-bin.cjs 检测 DISPLAY 缺失时
       # 自动用 xvfb-run）；若 runner 上不可用，此步骤会失败并阻塞合并（2026-12-09 硬门禁后无兜底）——
       # 此时按「先重跑一次再定性」惯例处理，不要把它当成性能回归。
+      # 2026-12-09 审查 finding 9：step 预算改为逐检查合计（startup/first-token 45 s、tools 180 s、
+      # stream-long 900 s + 各自 60 s 编排余量 ≈ 21 min），不再出现「step 15 min 先砍掉编排」。
       - name: 性能回归门（CI 阈值 ×1.5）
         working-directory: .
         env:
           NF_PERF_CI: '1'
         run: node evals/perf/run-perf-regression-gate.cjs
-        timeout-minutes: 15
+        timeout-minutes: 25
 
       - name: 上传性能报告
         if: always()
