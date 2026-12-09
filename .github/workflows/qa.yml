@@ -122,17 +122,21 @@ jobs:
 
   # 性能回归门（2026-12-02 接入）。
   #
-  # 设计取舍：continue-on-error —— 先在 CI 上观察 2–3 周积累分布，再决定是否变硬门禁。
-  # 理由：本地 12 核与 CI 2 核共享 runner 的冷启动/内存绝对值不可比；直接硬门禁会天天假红，
-  # 反而让人忽略。CI 模式下绝对量阈值放宽 1.5 倍（NF_PERF_CI=1）；比值型指标（stream-long 的
-  # tail/head）跨机器可比，不放宽。
+  # 2026-12-09 转硬门禁（观察期提前结束）。观察期为 continue-on-error + 2–3 周积累分布；
+  # 数据到 12-09 已足够定性，无需等满：
+  #   · 修正前（2026-12-02～12-05，约 63 个 CI run）：5 次指标假红 ≈ 8% 的 run 会假红
+  #     （根因是 n≤20 时 p95 索引=末位=max，单次抢占尖刺打穿——修复见 perf-gate-statistics-2026-12-07.md）；
+  #   · 修正后（12-06～12-09，12 个 CI run + 本地 10 轮斑采）：0 假红；p50 门控是中位数（30 样本第 15 名），
+  #     数学上需要约 15 个样本同时变慢才触发——结构性结论，与样本量无关，无需更长窗口；
+  #   · 在修正后的 12 个 run 里，环境性失败（runner/构建）0 次。
+  # CI 模式下绝对量阈值放宽 1.5 倍（NF_PERF_CI=1）；比值型指标（stream-long 的 tail/head）跨机器可比，不放宽。
+  # 若出现「perf-gate 单红而 quality 绿」且代码未触性能路径，先重跑一次再定性（环境性 flake 重跑惯例）。
   #
   # 运行成本：本地约 23 s（startup 6 s + tools 2 s + first-token 3 s + stream-long 10–13 s）。
   # 注意：stream-long 的 runner 必须显式指定测试文件（streamLongSession.perf.ts）——perf 配置的
   # testDir 是 ./tests/perf，不指定会把 approval.perf.ts（20 轮审批往返，约 170 s）一并跑掉。
   perf-gate:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
