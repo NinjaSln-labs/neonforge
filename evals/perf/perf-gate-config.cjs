@@ -8,11 +8,20 @@
 //     的中位数是第 2 名——单个离群值打不穿。门控改中位数。
 //   · p95 仍保留为 INFO 行：继续在 CI 报告里积累分布，为将来恢复 p95 门控提供依据。
 //
-// 阈值来自 2026-11-22/23 基线，留约 2–4 倍余量；只在同平台同探针形状下使用。
+// 阈值来自 2026-11-22/23 基线（当时按 p95 口径留 2–4 倍余量）；改用 p50 门控后余量实际扩大到
+// 7–14 倍（CI 实测 p50 2–5 ms vs 限 40–100），意味着**均匀 2 倍级变慢会静默通过**——门禁定位仍是
+// 「抓断崖回归」而非 SLO。只在同平台同探针形状下使用。
 // absolute: true 的指标是**绝对量**（时间/内存），CI 2 核共享 runner 必然比本地慢，
 // 在 CI 模式下按 NF_PERF_CI_FACTOR（默认 1.5）放宽。比值型指标跨机器可比，不放宽。
 
 const TOOLS = ['read', 'search', 'write', 'edit', 'bash']
+
+// 工具阈值单一来源：新增/改名工具必须 TOOLS 与两张表同时更新——阈值缺项时 evaluateMetric
+// 现在 fail-closed（'阈值缺失' 红），不再静默 skip（2026-12-09 审查 finding 4）。
+const TOOL_LIMITS = {
+  linux: { read: 40, search: 40, write: 100, edit: 100, bash: 50 },
+  darwin: { read: 300, search: 300, write: 800, edit: 800, bash: 300 },
+}
 
 const CHECKS = [
   {
@@ -23,7 +32,8 @@ const CHECKS = [
     // 慢启动就会打穿阈值（a43d6a9 run 实测 readyScreenMsP95 3904 ms，同一代码另一次 1104 ms）。
     // 冷启动太贵，不能靠加样本让 p95 有统计意义（21 个才排到第 n-2 名）。改为：
     //   · 门禁看**中位数**（3 个样本的 median 是第 2 名，单个离群值打不穿）
-    //   · 单次上限放宽到 CI ×1.5 = 3000 / darwin 6000 作兜底
+    //   · 2026-12-09：p95（3 样本=真实 max）以 INFO 行报告——原先完全不可见，
+    //     极端慢启动（如 15 s）会让中位数门禁全绿却毫无记录
     args: ['--cold', '3', '--warm', '2', '--timeout-ms', '45000'],
     metrics: [
       { key: 'startup.cold.ok', path: 'cold.ok', equals: 3 },
@@ -48,6 +58,18 @@ const CHECKS = [
         max: { linux: 600 },
         allowNull: true, // macOS 无 PSS
       },
+      {
+        // 2026-12-09 审查 finding 6：启动尾部信号原先完全不可见——中位数门禁对
+        // 「一次 15 s 的极端慢启动」全绿。p95（3 样本即 max）以 INFO 行如实记录。
+        key: 'startup.cold.readyScreenMsP95',
+        path: 'cold.readyScreenMsP95',
+        info: true,
+      },
+      {
+        key: 'startup.cold.totalPssMBP95',
+        path: 'cold.totalPssMBP95',
+        info: true,
+      },
     ],
   },
   {
@@ -66,10 +88,8 @@ const CHECKS = [
           key: `tools.${name}.p50`,
           path: `tools.${name}.p50`,
           absolute: true,
-          max: {
-            linux: { read: 40, search: 40, write: 100, edit: 100, bash: 50 }[name],
-            darwin: { read: 300, search: 300, write: 800, edit: 800, bash: 300 }[name],
-          },
+          // 单表按工具名（与 TOOLS 同源）——阈值缺项时 evaluateMetric fail-closed 报红
+          max: { linux: TOOL_LIMITS.linux[name], darwin: TOOL_LIMITS.darwin[name] },
         },
         {
           // p95 仅供参考：不进判定（尾部尖刺是 runner 抢占，不是产品回归信号）。
@@ -102,6 +122,9 @@ const CHECKS = [
     metrics: [
       { key: 'first-token.ok', path: 'ok', equals: 3 },
       { key: 'first-token.failureCount', path: 'failureCount', equals: 0 },
+      // 2026-12-09 审查 finding 2：renderer 每 run 只测 1 次，错误不进 ok/failureCount——
+      // 1/3 错误时 n=2，中位数退化为 larger-of-two（尖刺又能决定生死）；门控样本数必须有下限。
+      { key: 'first-token.renderer.n', path: 'renderer.n', equals: 3 },
       {
         // 15 样本（3 run × 5 iteration）的中位数是第 7 名；p95 在同一样本量下仍是末位。
         key: 'gate.firstToken.gatewayP50',
@@ -181,8 +204,21 @@ function evaluateMetric(metric, summary, host, env = process.env) {
       status: actual === metric.equals ? 'pass' : 'fail',
     }
   }
-  const limit = metric.max[host]
-  if (limit == null) return { ...base, status: 'skip', limit: 'n/a（平台无阈值）' }
+  // 2026-12-09 审查 finding 1：非有限数值 fail-closed（'4.1'/true/[]/负数此前会静默 pass）
+  if (typeof actual !== 'number' || !Number.isFinite(actual) || actual < 0) {
+    return {
+      ...base,
+      status: 'fail',
+      limit: 'n/a',
+      reason: `非有限数值（${typeof actual}${typeof actual === 'number' ? ' ' + String(actual) : ''}）`,
+    }
+  }
+  const limits = metric.max || {}
+  const limit = limits[host]
+  if (limit == null) {
+    // 2026-12-09 审查 finding 4：配置缺阈值以前静默 skip（新增工具零覆盖也全绿）——改 fail-closed
+    return { ...base, status: 'fail', limit: 'n/a', reason: `阈值缺失（${host}）` }
+  }
   // 2026-12-02 CI 接入：CI runner 是 2 核共享虚拟机，冷启动/内存/工具 I/O 的绝对值必然高于本地。
   // 用 NF_PERF_CI=1 放宽为 NF_PERF_CI_FACTOR 倍（默认 1.5）——只放宽 metric.absolute 显式标注的指标；
   // 比值型指标（如 stream-long 的 tail/head）跨机器可比，不放宽。
@@ -201,9 +237,11 @@ function evaluateMetric(metric, summary, host, env = process.env) {
   }
 }
 
-// 一项检查是否通过：任何非 pass / 非 skip / 非 info 的指标都算失败。
+// 一项检查是否通过：任何非 pass / 非 skip / 非 info 的指标都算失败；空指标数组视为失败
+// （2026-12-09 审查 finding 4：metrics 被误清空时 `every` 真空通过）。
 function checkPassed(metrics) {
+  if (!Array.isArray(metrics) || metrics.length === 0) return false
   return metrics.every((m) => m.status !== 'fail')
 }
 
-module.exports = { CHECKS, evaluateMetric, getPath, checkPassed, TOOLS }
+module.exports = { CHECKS, evaluateMetric, getPath, checkPassed, TOOLS, TOOL_LIMITS }

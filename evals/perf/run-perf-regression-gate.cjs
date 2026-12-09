@@ -76,11 +76,17 @@ function runCheck(check, host, outDir) {
   const outPath = path.join(outDir, `${check.id}.jsonl`)
   const args = [path.join(__dirname, check.runner), ...check.args, '--out', outPath]
   const started = Date.now()
+  // 2026-12-09 审查 finding 9：原统一 300000（5 min）让 per-check 的 --timeout-ms 成为死配置
+  // （stream-long 的 900000 永远不可能触发）。改为逐检查上限：从 check.args 的 --timeout-ms
+  // 取该检查自己的预算，外加 60 s 编排余量；缺省仍 300000。
+  const argIdx = check.args.indexOf('--timeout-ms')
+  const perCheckMs = argIdx >= 0 ? Number(check.args[argIdx + 1]) : 0
+  const spawnTimeoutMs = perCheckMs > 0 ? perCheckMs + 60000 : 300000
   const result = spawnSync(process.execPath, args, {
     cwd: repoRoot,
     env: sanitizedEnv(),
     encoding: 'utf8',
-    timeout: 300000,
+    timeout: spawnTimeoutMs,
     maxBuffer: 4 * 1024 * 1024,
   })
   const wallMs = Date.now() - started
@@ -123,13 +129,29 @@ function runCheck(check, host, outDir) {
     }
   }
   const metrics = check.metrics.map((m) => evaluateMetric(m, summary, host))
+  // 2026-12-09 审查 finding 10：每行带 n（该指标原始样本数，能直接从 path 的段定位到 summary.n）
+  // 与探针样本摘要，硬门禁红时无需本地重跑去诊断。样本来自 summary（30/15/3 各不同）。
+  const sampleSizeOf = (metricPath) => {
+    const parts = metricPath.split('.')
+    // tools.read.p50 → summary.tools.read.n；renderer.p50 → summary.renderer.n；firstAnyDelta.p50 → n
+    if (parts.length >= 3 && parts[0] === 'tools') {
+      return summary?.tools?.[parts[1]]?.n ?? null
+    }
+    return summary?.[parts[0]]?.n ?? null
+  }
   return {
     id: check.id,
     title: check.title,
     outPath,
     wallMs,
     passed: checkPassed(metrics),
-    metrics,
+    metrics: metrics.map((m) => ({ ...m, n: sampleSizeOf(m.path) })),
+    // 首尾样本可见（截断到 40 个）——30 样本足够看完分布，又不会把 report.json 撑大
+    samples: Object.fromEntries(
+      Object.entries(summary)
+        .filter(([, v]) => v && typeof v === 'object' && Array.isArray(v.samples))
+        .map(([k, v]) => [k, v.samples.slice(0, 40)]),
+    ),
   }
 }
 
