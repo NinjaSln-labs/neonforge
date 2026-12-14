@@ -1417,8 +1417,12 @@ async function run() {
     goalTypedMs: driven?.stages?.goalTypedMs ?? null,
     planTypedMs: driven?.stages?.planTypedMs ?? null,
     resolutionTypedMs: driven?.stages?.resolutionTypedMs ?? null,
-    secondUi: secondDriven?.ui ?? null,
-    secondStages: secondDriven?.stages ?? null,
+    // 2026-12-14 真机修复：第二回合**失败**时也必须带出证据（原实现只读 secondDriven——
+    // 超时抛出后 stages/ui 挂在 secondError 上被丢弃，「第二回合重新走合并卡」检查读到
+    // null 报假 FAIL，而时间线证明卡确实出现过并被确认（decision.requested kind=plan +
+    // card.resolved execution confirm）。与第一回合的 `driven?.stages ?? driveError.stages` 同构。）
+    secondUi: secondDriven?.ui ?? (secondError && secondError.ui) ?? null,
+    secondStages: secondDriven?.stages ?? (secondError && secondError.stages) ?? null,
     // 多回合任务需要知道总共建了几个项目目录
     projectDirs: listProjectDirs(),
     compactionDiagnostics,
