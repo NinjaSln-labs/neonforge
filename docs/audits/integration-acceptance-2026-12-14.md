@@ -48,18 +48,19 @@ L3 回归 `initialPromptOneShot.interaction.ts`（断言 chatCount/消息内容�
   模型自己在收尾消息里也写明「shell 工作目录被固定在旧子目录（实为项目根本身）——改用绝对路径正常」。
 - 探针用户只「批准」不纠正（脚本化用户），证据门连续拒绝是**产品护栏按设计工作**。
 
-## 修复后全量链路（Linux）
+## 修复后全量链路
 
-| 层                                | 结果                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------ |
-| build                             | BUILD=0（dist/main/main.js mtime 2026-12-14 18:00）                            |
-| 三 tsconfig                       | renderer/main/tests 全 CLEAN                                                   |
-| L1                                | 1305 passed（107 files），0 failed                                             |
-| 新增 L3（负对照红→绿）            | initialPromptOneShot 1 passed                                                  |
-| 邻近 L3（新问题/语义 class/台账） | 5 passed                                                                       |
-| 全量 L3                           | **146 passed · 3 skipped · 0 failed**（7.9m，静默环境单跑；新增 1 条即负对照） |
-| mock 探针                         | **28/28 通过**（`task-success-2026-12-14T10-09-16-979Z.jsonl`）                |
-| 真实模型                          | **`long-second-task-isolation` PASS 226s，4/4 检查**（复验，修复前 FAIL 664s） |
+| 层                                | Linux                                                                          | macOS（同 commit `c5a26ac`/修复提交）               |
+| --------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------- |
+| build                             | BUILD=0（dist/main/main.js mtime 2026-12-14 18:00）                            | —                                                   |
+| 三 tsconfig                       | renderer/main/tests 全 CLEAN                                                   | renderer/main/tests 全 CLEAN                        |
+| L1                                | 1305 passed（107 files），0 failed                                             | **1305 passed（107 files），0 failed**              |
+| 新增 L3（负对照红→绿）            | initialPromptOneShot 1 passed                                                  | 含在下方全量                                        |
+| 邻近 L3（新问题/语义 class/台账） | 5 passed                                                                       | 含在下方全量                                        |
+| 全量 L3                           | **146 passed · 3 skipped · 0 failed**（7.9m，静默环境单跑；新增 1 条即负对照） | **146 passed · 3 skipped · 0 failed**（5.4m，同数） |
+| mock 探针                         | **28/28 通过**（`task-success-2026-12-14T10-09-16-979Z.jsonl`）                | —                                                   |
+| 真实模型                          | **`long-second-task-isolation` PASS 226s，4/4 检查**（复验，修复前 FAIL 664s） | —                                                   |
+| CI（commit `c5a26ac`）            | **quality success + perf-gate success**（硬门禁）                              | —                                                   |
 
 ### 真机复验证据（`task-success-2026-12-14T10-12-20-050Z.jsonl`）
 
