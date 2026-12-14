@@ -12,8 +12,21 @@ type Screen = 'boot' | 'config' | 'start' | 'workspace' | 'new-project'
 export default function App() {
   const [screen, setScreen] = useState<Screen>('boot')
   const [rootPath, setRootPath] = useState<string | null>(null)
-  // 2026-08-04 启动页方案 A：启动页输入/点选的问题 → 进入工作区后预填对话输入框（不自动发送）
+  // 2026-08-04 启动页方案 A：启动页输入/点选的问题 → 进入工作区后自动发送首句（initialPrompt）。
+  // 2026-12-14 真机修复（long-second-task-isolation 隔离探针 FAIL 根因）：**一次性消费**——
+  // 该值只属于「启动页首句」，ConversationPanel 每次重挂载（新问题 chatKey+1/面板恢复）都会
+  // 用 props.initialPrompt 自动发送一次；若不清除，新会话首条用户消息会变成上一任务的原句
+  // （真机时间线实证：第二回合会话开头 problem.rerun=hello.js 原文，0.4s 后才收到 world.js 指令
+  // ——两个任务搅进同一个回合）。进入工作区后首帧即清空：子组件挂载 effect 已在本次 commit
+  // 读到原值（父级 effect 晚于子级运行），下一 tick 清空只影响后续重挂载。
+  // 回到启动页再带新首句进入时 prefillPrompt 重新赋值——循环依赖 screen 条件，不被旧值卡住。
   const [prefillPrompt, setPrefillPrompt] = useState('')
+  useEffect(() => {
+    if (screen === 'workspace' && prefillPrompt) {
+      const t = setTimeout(() => setPrefillPrompt(''), 0)
+      return () => clearTimeout(t)
+    }
+  }, [screen, prefillPrompt])
 
   useEffect(() => {
     let mounted = true
