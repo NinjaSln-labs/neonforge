@@ -49,6 +49,12 @@ type Confirm = ReturnType<typeof useConversationState>['confirm']
 type Reject = ReturnType<typeof useConversationState>['reject']
 type SetPending = ReturnType<typeof useConversationState>['setPending']
 
+/** 2026-12-15（V1.5 Flow 7）：回合收口上下文——域层 pending 与授权卡等待都算「待决策」。 */
+export interface TurnSettledContext {
+  failed: boolean
+  pendingDecision: boolean
+}
+
 export interface ChatEngineDeps {
   capReadyRef: RefObject<boolean>
   chatRef: RefObject<{ msgs: HistoryMessage[]; depth: number } | null>
@@ -69,8 +75,11 @@ export interface ChatEngineDeps {
    *  文本确认（打字「确认，按方案执行」）走同一回调——任务边界/信任重置不因输入通道而分叉。 */
   onPlanConfirmed?: (info?: PlanConfirmResult) => void
   /** 2026-11-30：本回合收口（失败/成功）——队列点「开始」跑的任务据此把队列条目收口。
-   *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。 */
-  onTurnSettled?: (failed: boolean) => void
+   *  只在 gate 过的回合触发（停止按钮不带 gate；取消不算失败）。
+   *  2026-12-15（V1.5 Flow 7）：第二参携带收口上下文——队列自动推进据此区分
+   *  「成功且无待决策（可推进）」/「成功但等用户决策（审核暂停）」。
+   *  三条收口路径（send 正常/失败、retryFailedTurn）都经 emitTurnSettled 统一产生 ctx。 */
+  onTurnSettled?: (failed: boolean, ctx?: TurnSettledContext) => void
   /** 2026-12-04 ADR-022 E：压缩标记变化（null = 标记被丢弃）。
    *  存档侧用它把标记随会话持久化（请求历史缓存的落点）。 */
   onCompactionMarkerChange?: (marker: CompactionMarker | null) => void
@@ -219,6 +228,13 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
   const commitMessages = (next: Msg[]) => {
     messagesRef.current = next
     setMessages(next)
+  }
+  // 2026-12-15（V1.5 Flow 7）：回合收口统一出口——**收口瞬间**取 pending 快照再回调。
+  // 不能延后到 MainWorkspace 回调再读：send 在 finally 里先 releaseWorking 再调
+  // flushPendingSend，队列自动推进会把下一条消息以 queued 形式压入队列——若 ctx 取自
+  // 回调执行时的实时状态，后继回合已把 pending 改写成 'none'，待决策事实丢失。
+  const emitTurnSettled = (failed: boolean) => {
+    onTurnSettled?.(failed, { failed, pendingDecision: stateRef.current.pending !== 'none' })
   }
 
   // 2026-12-03（601s 停摆收口——按 12-03 补催撤销裁定重做：**接回既有判定，不另起机制**）：
@@ -984,7 +1000,9 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     // 不会再动它（settleStartedQueueEntry 有 sid 校验）。
     if (source === 'button') {
       try {
-        onTurnSettled?.(true)
+        // 2026-12-15：中断是终态——对队列自动推进语义固定为「失败」且不再推进
+        // （pendingDecision 不管当时值是什么都不影响 failed=true 的短路分支）。
+        onTurnSettled?.(true, { failed: true, pendingDecision: false })
       } catch {
         /* 收口失败不阻断停止 */
       }
@@ -1312,7 +1330,7 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
         workingRef.current = false
         setWorking(false)
         onWorkingChange?.(false)
-        onTurnSettled?.(turnFailedRef.current)
+        emitTurnSettled(turnFailedRef.current)
         // 2026-08-07 无阶段修复（输入≠打断）：当前轮（流式+工具链）完成 → 排队消息自动衔接发送
         flushPendingSend()
       }
@@ -1419,6 +1437,11 @@ export function useChatEngine(deps: ChatEngineDeps): ChatEngine {
     setWorkingStage('重试中…')
     const sid = ++sessionRef.current
     const hist = chatRef.current?.msgs ?? buildHistory(prev)
+    // 2026-12-15（V1.5 Flow 7）：重试回合同样按回合语义重置失败标记——原实现直接从
+    // 'error' 消息重启 runChat，turnFailedRef 保留上一回合的 true；若本次重试成功，
+    // 既有的 onTurnSettled（队列收口）只在 send 路径触发，本路径的收口缺失败标记重置
+    // 会让「重试成功后队列收口」误报 failed。
+    turnFailedRef.current = false
     const depth = chatRef.current?.depth ?? 0
     try {
       await runChat(hist, depth, sid)

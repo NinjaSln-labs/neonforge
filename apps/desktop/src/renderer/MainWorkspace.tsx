@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import SessionPanel from './SessionPanel'
 import type { PlanConfirmResult } from './useConversationState'
+import type { TurnSettledContext } from './useChatEngine'
 import SettingsPanel from './SettingsPanel'
 // 2026-08-07 无阶段重构 S4：DeliveryFlowPanel（阶段卡/推进按钮/STAGE_HINT）删除——阶段体系移除
 import OutputPanel from './OutputPanel'
@@ -508,6 +509,8 @@ export default function MainWorkspace({
     setRealChanges([])
     setActionHint(null)
     setPendingApproval(false)
+    workingRefForQueue.current = false
+    queueReviewPendingRef.current = null
     setWorking(false)
     setChatTab('chat')
     setRerunRequest(null)
@@ -767,6 +770,41 @@ export default function MainWorkspace({
     setRerunRequest(entry.title)
   }
   /**
+   * 2026-12-15（V1.5 Flow 7）：队列自动推进——收口后取队首 queued（跳过 paused）再开。
+   * 只在 `!failed && !pendingDecision` 时调用（setTimeout(0) 避开 panel state 批处理）。
+   *
+   * 竞态边界（与 send 的 finally 顺序相关）：send 在 finally 里先 releaseWorking，
+   * 再 flushPendingSend——若用户在本回合末尾排了对话消息，flush 已开新回合且
+   * `working` 已为 true；此时推进队列会给新回合开第二个 externalRequest（send 无守卫）。
+   * 因此这里以「同步查 workingRef 不现实 + 延迟一拍后 working 已置位」为准：
+   * 用户排队消息优先于队列推进（用户输入≠自动推进），工作态被占用即放弃推进，条目保持 queued。
+   */
+  const autoAdvanceQueue = (sid: string) => {
+    setTimeout(() => {
+      if (sessionIdRef.current !== sid) return // 会话已切走（新问题/复跑）——不推进
+      void window.neonforge.queue?.list(sid).then((q) => {
+        if (sessionIdRef.current !== sid) return
+        // 对话回合已接管（排队消息 flush 出来的新回合 / 用户已手动发送）——不抢
+        if (workingRefForQueue.current) return
+        const next = q.entries.find((e) => e.status === 'queued')
+        if (!next) return
+        void window.neonforge.queue?.start(sid, next.id).then((r) => {
+          if (!r?.ok) return
+          startedQueueEntryRef.current = { sessionId: sid, entryId: next.id }
+          setRerunRequest(next.title)
+          setQueueRefreshKey((k) => k + 1)
+        })
+      })
+    }, 0)
+  }
+  // 2026-12-15（V1.5 Flow 7）：working 的同步镜像——onWorkingChange 回调到达即更新 ref，
+  // 不等 React 渲染提交（自动推进的 setTimeout(0) 可能早于 effect）。
+  const workingRefForQueue = useRef(false)
+  const setWorkingSynced = (w: boolean) => {
+    workingRefForQueue.current = w
+    setWorking(w)
+  }
+  /**
    * 2026-11-30 全量审计 P1-8 / P1-20：回合收口必须**认回合归属**，不能认「当前会话」。
    *
    * 原实现（P1 修复时引入）只记住「哪一条队列任务在跑」，收口时不校验它属于哪个会话：
@@ -797,8 +835,44 @@ export default function MainWorkspace({
   const abandonRunningTurn = (reason: string): void => {
     settleStartedQueueEntry(true, reason)
   }
-  const handleTurnSettled = (failed: boolean) => {
-    settleStartedQueueEntry(failed, failed ? '执行失败' : undefined, sessionIdRef.current)
+  /** 2026-12-15（V1.5 Flow 7）：审核暂停的挂起态——队列任务的收口存在待决策时记下 sessionId；
+   *  用户在卡/授权上作出决策所触发的**下一次收口**（不再来自队列，startedQueueEntryRef 已清）
+   *  才是本轮推进时机。没有这个显式挂起态，「下一次收口再走」永远不可达
+   *  （settleStartedQueueEntry 在首收口就把 startedQueueEntryRef 清空了）。 */
+  const queueReviewPendingRef = useRef<string | null>(null)
+  const handleTurnSettled = (failed: boolean, ctx?: TurnSettledContext) => {
+    const sid = sessionIdRef.current
+    if (!sid) return
+    const hasStarted = startedQueueEntryRef.current != null
+    settleStartedQueueEntry(failed, failed ? '执行失败' : undefined, sid)
+    // 2026-12-15（V1.5 Flow 7）自动推进语义：
+    // a) 本回合是队列任务：失败 → 停（余项保持 queued 等手动），并清挂起态；
+    //    成功但存在待决策（确认卡/授权卡）→ 审核暂停（记挂起态，不推进）；
+    //    成功且无待决策 → 立即推进。
+    // b) 本回合不是队列任务但存在挂起态：由用户解决决策点触发的收口——成功且仍无待决策才推进；
+    //    再次失败或又出现待决策则继续挂起/停止。
+    if (hasStarted) {
+      if (failed) {
+        queueReviewPendingRef.current = null
+        return
+      }
+      if (ctx?.pendingDecision) {
+        queueReviewPendingRef.current = sid
+        return
+      }
+      queueReviewPendingRef.current = null
+      autoAdvanceQueue(sid)
+      return
+    }
+    if (queueReviewPendingRef.current === sid) {
+      if (failed || ctx?.pendingDecision) {
+        // 决策交互后的回合又失败/又出现新决策点——保持挂起（失败等用户手动）
+        if (failed) queueReviewPendingRef.current = null
+        return
+      }
+      queueReviewPendingRef.current = null
+      autoAdvanceQueue(sid)
+    }
   }
   // BC-11：授权结果 → 仅批准时恢复队列；拒绝保持 blocked（用户可取消/修改后恢复）
   const handleApprovalResolved = (result: 'approved' | 'rejected') => {
@@ -962,7 +1036,7 @@ export default function MainWorkspace({
               rootPath={rootPath}
               currentFile={activePath}
               onKeyExpired={onKeyExpired}
-              onWorkingChange={setWorking}
+              onWorkingChange={setWorkingSynced}
               onApprovalChange={setPendingApproval}
               onApprovalResolved={handleApprovalResolved}
               onActionPromiseHint={setActionHint}
