@@ -471,6 +471,15 @@ export default function MainWorkspace({
   // 2026-11-29（P1-3-2）：外部停止请求（队列取消运行中任务）——自增触发 ConversationPanel 停止
   const [stopRequest, setStopRequest] = useState(0)
   const [queueRefreshKey, setQueueRefreshKey] = useState(0) // BC-11：队列变更后刷新任务面板
+  // 2026-12-15（V1.5 状态栏计数通道）：待审核计数——源 = changeset 中 status==='pending' 的项数。
+  // 0 项不渲染（防「恒 0 假状态」——2026-11-29 审计 #3-18 的同一裁定）；Flow 6 的 pending
+  // 生产者上线后自然出现。已暂存计数本批只预留通道（V1 无暂存语义，D10 一体式），
+  // 生效随 Flow 6（stagedCount 恒 0 → 不渲染）。
+  const [pendingReviewCount, setPendingReviewCount] = useState(0)
+  // 2026-12-15（V1.5 §五 状态栏）：当前 git 分支——TaskPanel 只读视图不复用（状态栏独立一处）。
+  // 非 git 项目/读取失败 → null → 不渲染（不留假占位）。
+  const [statusBranch, setStatusBranch] = useState<string | null>(null)
+  const [stagedCount] = useState(0)
   const [showSettings, setShowSettings] = useState(false)
   // 竞品（Cursor/Claude）：模型名常驻可见——放状态栏右段，不抢对话区
   const [modelLabel, setModelLabel] = useState<string | null>(null)
@@ -626,6 +635,39 @@ export default function MainWorkspace({
   const handleSessionStart = (id: string) => {
     sessionIdRef.current = id
   }
+  // 2026-12-15（V1.5 状态栏计数）：待审核计数按会话加载 + 在「回合收口」时刷新
+  // （changeset 变化发生在回合内——收口后重取一次；Flow 6 逐项审核后另有刷新点）
+  // 2026-12-15：useCallback——effect 依赖列表显式（eslint exhaustive-deps 干净项）
+  const refreshPendingReview = useCallback((sid: string | null) => {
+    if (!sid) {
+      setPendingReviewCount(0)
+      return
+    }
+    void window.neonforge.changeset?.list(sid).then((c) => {
+      if (sessionIdRef.current !== sid) return
+      const n = c ? c.items.filter((i) => i.status === 'pending').length : 0
+      setPendingReviewCount(n)
+    })
+  }, [])
+  useEffect(() => {
+    refreshPendingReview(sessionId)
+  }, [sessionId, refreshPendingReview])
+  useEffect(() => {
+    if (!rootPath) {
+      setStatusBranch(null)
+      return
+    }
+    let cancelled = false
+    // 防御：旧 mock/部分宿主无 git 命名空间时 `git?.read(...)` 返回 undefined——
+    // 直接 .then 会抛 TypeError 被 ErrorBoundary 当成界面故障。Promise.resolve 归一。
+    void Promise.resolve(window.neonforge.git?.read?.('status', rootPath)).then((r) => {
+      if (cancelled) return
+      setStatusBranch(r?.ok ? ((r.data as { branch: string | null }).branch ?? null) : null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [rootPath])
   // BC-11：授权状态与队列同步——等待授权时把运行中任务标为阻塞；恢复只在「授权通过」回调执行
   useEffect(() => {
     const sid = sessionIdRef.current
@@ -845,6 +887,7 @@ export default function MainWorkspace({
     if (!sid) return
     const hasStarted = startedQueueEntryRef.current != null
     settleStartedQueueEntry(failed, failed ? '执行失败' : undefined, sid)
+    refreshPendingReview(sid)
     // 2026-12-15（V1.5 Flow 7）自动推进语义：
     // a) 本回合是队列任务：失败 → 停（余项保持 queued 等手动），并清挂起态；
     //    成功但存在待决策（确认卡/授权卡）→ 审核暂停（记挂起态，不推进）；
@@ -1133,7 +1176,35 @@ export default function MainWorkspace({
             </>
           )}
           {' │ '}
+          {/* 2026-12-15（V1.5 状态栏 §五）：分支名——git 读取成功且有分支时显示；
+              非 git 项目/读取失败 → 整段不渲染（不留假占位）。 */}
+          {statusBranch ? (
+            <>
+              <span className="nf-statusbar__segment" title={`分支 ${statusBranch}`}>
+                {statusBranch}
+              </span>
+              {' │ '}
+            </>
+          ) : null}
           {(rootPath ?? '从零开始').split(/[/\\]/).filter(Boolean).pop()}
+          {/* 待审核 / 已暂存计数——N=0 不渲染（无来源不得显示恒 0 假状态）；
+              已暂存待 Flow 6 的暂存生产者上线（V1 一体式，D10）。 */}
+          {pendingReviewCount > 0 ? (
+            <>
+              {' │ '}
+              <span className="nf-statusbar__segment nf-statusbar__segment--review">
+                待审核 {pendingReviewCount} 处
+              </span>
+            </>
+          ) : null}
+          {stagedCount > 0 ? (
+            <>
+              {' │ '}
+              <span className="nf-statusbar__segment nf-statusbar__segment--staged">
+                已暂存 {stagedCount} 处
+              </span>
+            </>
+          ) : null}
         </span>
         {modelLabel && (
           <span className="nf-statusbar__model" title={modelLabel}>
