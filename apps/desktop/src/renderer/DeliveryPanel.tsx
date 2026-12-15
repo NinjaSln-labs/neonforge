@@ -12,6 +12,8 @@ export default function DeliveryPanel({
   onAdjust,
   onRerun,
   onConfirmed,
+  onChangeSetChange,
+  appliedPaths,
 }: {
   pkg: DeliveryPackage | null
   sessionId?: string
@@ -19,6 +21,10 @@ export default function DeliveryPanel({
   onAdjust: () => void
   onRerun: (prompt: string) => void
   onConfirmed?: () => void // 2026-08-03 A5 审计修复：确认问题关闭 → 通知上层同步台账状态（closed）
+  onChangeSetChange?: () => void // P2 Flow 6：变更集变化（审核/回滚/应用）→ 上层刷新真实 diff 供给与状态栏计数
+  // P2 Flow 6：真实 diff 供给的项已在磁盘（状态 applied）——diff 卡默认显示「已应用 + 回滚」，
+  // 绝不显示「接受并写入」（否则会把已落盘内容再应用一次）。
+  appliedPaths?: string[]
 }) {
   const [items, setItems] = useState(pkg?.acceptance ?? [])
   const [status, setStatus] = useState<'delivered' | 'closed'>(
@@ -33,7 +39,14 @@ export default function DeliveryPanel({
   // BC-10：变更集（真实变更的基线/状态/整集回滚）
   const [changeSet, setChangeSet] = useState<{
     status: string
-    items: Array<{ id: string; path: string; status: string; reviewReason?: string }>
+    items: Array<{
+      id: string
+      path: string
+      status: string
+      reviewReason?: string
+      postWrite?: boolean
+      diff?: string | null
+    }>
   } | null>(null)
   // 2026-08-03 A3 审计修复：操作失败内联错误条（替代原生 alert——深色 UI 割裂 + 阻断式）
   const [error, setError] = useState<string | null>(null)
@@ -51,6 +64,8 @@ export default function DeliveryPanel({
                 path: i.path,
                 status: i.status,
                 ...(i.reviewReason ? { reviewReason: i.reviewReason } : {}),
+                ...(i.postWrite ? { postWrite: true } : {}),
+                ...(i.diff !== undefined ? { diff: i.diff } : {}),
               })),
             }
           : null,
@@ -59,6 +74,7 @@ export default function DeliveryPanel({
       if (sessionIdRef.current === sid) setError(e instanceof Error ? e.message : String(e))
     }
   }
+  const notifyChangeSetChanged = () => onChangeSetChange?.()
   const revertChangeSetAll = async () => {
     if (!sessionId) return
     setError(null)
@@ -74,6 +90,7 @@ export default function DeliveryPanel({
       })
       setReverted(new Set(r.reverted))
       await refreshChangeSet(sessionId)
+      notifyChangeSetChanged()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -105,6 +122,7 @@ export default function DeliveryPanel({
       setReviewFor(null)
       setReviewReason('')
       await refreshChangeSet(sessionId)
+      notifyChangeSetChanged()
     } catch (e) {
       if (sessionIdRef.current === sessionId) setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -224,8 +242,17 @@ export default function DeliveryPanel({
     void refreshChangeSet(sessionId) // BC-10：重取变更集
   }, [sessionId, pkg])
   // 05 执行层 A：diff 审核状态（applied: Set<路径>——已应用；reverted: Set<路径>）
-  const [applied, setApplied] = useState<Set<string>>(new Set())
+  const [applied, setApplied] = useState<Set<string>>(() => new Set(appliedPaths ?? []))
   const [reverted, setReverted] = useState<Set<string>>(new Set())
+  // 真实 diff 供给更新（appliedPaths 变化）→ 已应用集合跟随（只增不减，回滚会单独删除）
+  useEffect(() => {
+    if (!appliedPaths || appliedPaths.length === 0) return
+    setApplied((prev) => {
+      const next = new Set(prev)
+      for (const p of appliedPaths) next.add(p)
+      return next
+    })
+  }, [appliedPaths])
   const [confirming, setConfirming] = useState<string | null>(null) // 待二次确认的 diff 路径
 
   const applyDiff = async (d: { path: string; diff: string }) => {
@@ -234,7 +261,7 @@ export default function DeliveryPanel({
     if (res.ok) {
       setApplied((s) => new Set(s).add(d.path))
       setConfirming(null)
-      void refreshChangeSet(sessionId)
+      void refreshChangeSet(sessionId).then(notifyChangeSetChanged)
     } else {
       setConfirming(null)
       setError(`应用失败：${res.error ?? '未知错误'}`)
@@ -250,7 +277,7 @@ export default function DeliveryPanel({
         n.delete(d.path)
         return n
       })
-      void refreshChangeSet(sessionId)
+      void refreshChangeSet(sessionId).then(notifyChangeSetChanged)
     } else {
       setError(`回滚失败：${res.error ?? '未知错误'}`)
     }
@@ -282,7 +309,7 @@ export default function DeliveryPanel({
       return n
     })
     setAcceptAllBusy(false)
-    void refreshChangeSet(sessionId)
+    void refreshChangeSet(sessionId).then(notifyChangeSetChanged)
     if (fail.length > 0)
       setError(
         `有 ${fail.length} 个改动未应用：${fail.map((f) => `${f.path}（${f.error}）`).join('；')}`,
@@ -523,8 +550,17 @@ export default function DeliveryPanel({
             {changeSet.items.map((it) => (
               <li key={it.id}>
                 <IconFile size={12} /> {it.path}
-                <span className="nf-meta"> · {it.status}</span>
+                <span className="nf-meta">
+                  {' '}
+                  · {it.postWrite && it.status === 'pending' ? '待确认（已写入）' : it.status}
+                </span>
                 {it.reviewReason && <span className="nf-meta"> · 原因：{it.reviewReason}</span>}
+                {/* P2 Flow 6（ADR-026）：写后确认——文件已写入；真实 diff 供审核；确认=保留，拒绝=回滚该处 */}
+                {it.postWrite && it.status === 'pending' && it.diff && (
+                  <div className="nf-diffcard" aria-label={`变更 diff：${it.path}`}>
+                    {renderDiffLines({ path: it.path, diff: it.diff }, false)}
+                  </div>
+                )}
                 {it.status === 'pending' && (
                   <span className="nf-delivery__review-actions">
                     <button
@@ -533,7 +569,7 @@ export default function DeliveryPanel({
                       disabled={reviewBusy}
                       onClick={() => void reviewChangeItem(it.id, 'approved')}
                     >
-                      <IconCheck size={12} /> 批准
+                      <IconCheck size={12} /> {it.postWrite ? '确认保留' : '批准'}
                     </button>
                     <button
                       type="button"
@@ -545,7 +581,7 @@ export default function DeliveryPanel({
                         setReviewFor({ itemId: it.id, decision: 'rejected' })
                       }}
                     >
-                      <IconX size={12} /> 拒绝
+                      <IconX size={12} /> {it.postWrite ? '拒绝并回滚' : '拒绝'}
                     </button>
                   </span>
                 )}

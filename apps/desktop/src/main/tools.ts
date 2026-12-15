@@ -697,17 +697,27 @@ function readExecutor(args: Record<string, unknown>, ctx: { rootPath?: string })
     })
 }
 
-// BC-10：记录真实文件变更（失败不阻断工具执行）
+// BC-10：记录真实文件变更（失败不阻断工具执行）。
+// P2 Flow 6（ADR-026）：决策就在写入发生地——strict 档（用户逐个点了授权卡，contrast 标准档
+// 一体式自动放行）。strict 档写后确认：变更项记 pending+postWrite，交付包展示真实 diff，
+// 用户确认保留 → applied，拒绝 → 回滚该处（原因必填）。
 function recordChange(
   ctx: { rootPath?: string; sessionId?: string },
   filePath: string,
   preWrite?: { content: string | null },
 ): void {
   try {
+    let postWriteReview = false
+    try {
+      postWriteReview = getTrustPolicyStore().load() === 'strict'
+    } catch {
+      /* 读取失败按标准档（一体式） */
+    }
     getChangeSetService().recordMutation(
       ctx.sessionId ?? ctx.rootPath ?? 'default',
       filePath,
       preWrite,
+      postWriteReview,
     )
   } catch {
     /* 变更集记录失败不影响写入本身 */

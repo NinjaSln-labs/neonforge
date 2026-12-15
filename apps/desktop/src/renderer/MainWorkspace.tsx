@@ -979,8 +979,46 @@ export default function MainWorkspace({
       nextSteps: [],
       rerunLabel: '↻ 再跑一遍',
       rerunPrompt: lastPromptRef.current ?? undefined,
+      diffs: prev?.diffs, // P2 Flow 6：保留真实 diff（由变更集同步写入）
     }))
   }, [realChanges])
+
+  // P2 Flow 6（ADR-026）：真实 diff 供给——交付包 `diffs` 不再只依赖 demo 注入。
+  // 数据源 = 变更集（真实写入记录，每项带 buildUnifiedDiff 派生的 diff）。
+  // 变更集在回合内变化（真实写入 / 逐处审核 / 回滚）→ 用 fileTreeRefreshKey 与 changeSetEpoch 触发重取。
+  const [changeSetEpoch, setChangeSetEpoch] = useState(0)
+  // demo 注入的交付包（视觉基线/演示）优先——真实供给只在产品路径（无 demo bridge）时接管
+  const demoDeliveryRef = useRef(getDemoBridge()?.delivery != null)
+  const refreshDeliveryDiffs = useCallback((sid: string | null) => {
+    if (!sid || demoDeliveryRef.current) return
+    void window.neonforge.changeset?.list(sid).then((c) => {
+      if (sessionIdRef.current !== sid) return
+      // 只取「已应用」的真实项（可回滚）；写后待确认项在变更集区走确认/拒绝，不进入 diff 卡
+      //（diff 卡的「接受并写入」会把已落盘内容再应用一次——禁止）
+      const diffs = (c?.items ?? [])
+        .filter((i) => typeof i.diff === 'string' && i.diff.length > 0 && i.status === 'applied')
+        .map((i) => ({ path: i.path, diff: i.diff as string }))
+      const hasChangeSet = (c?.items.length ?? 0) > 0
+      setDeliveryPkg((p) => {
+        if (!hasChangeSet) return p ? { ...p, diffs: [] } : p
+        if (!p) {
+          // 变更集有项（含写后待确认）→ 交付包存在（开发者视图/变更集区可见），diffs 只含可回滚项
+          return {
+            status: 'draft',
+            summary: '',
+            artifacts: [],
+            acceptance: [],
+            nextSteps: [],
+            diffs,
+          }
+        }
+        return { ...p, diffs }
+      })
+    })
+  }, [])
+  useEffect(() => {
+    refreshDeliveryDiffs(sessionId)
+  }, [sessionId, refreshDeliveryDiffs, fileTreeRefreshKey, changeSetEpoch])
 
   function initDeliveryPkg(): DeliveryPackage | null {
     // 数据源：测试注入（window.neonforge.demo.delivery——视觉基线/演示）——产品运行时无 demo 字段 → 空态（真实执行后联动生成）
@@ -1132,6 +1170,15 @@ export default function MainWorkspace({
         onConfirmed={handleConfirmClosed}
         onRerun={(prompt) => setRerunRequest(prompt)}
         fileTreeRefreshKey={fileTreeRefreshKey}
+        // P2 Flow 6（ADR-026）：交付包内审核/回滚 → 重取真实 diff + 刷新状态栏待审核计数
+        onChangeSetChange={() => {
+          setChangeSetEpoch((n) => n + 1)
+          refreshPendingReview(sessionIdRef.current)
+        }}
+        // 真实 diff 项都已在磁盘（状态 applied）——diff 卡只提供回滚，不提供重复 apply
+        appliedDiffPaths={
+          demoDeliveryRef.current ? [] : (deliveryPkg?.diffs ?? []).map((d) => d.path)
+        }
       />
 
       {showSettings && (
