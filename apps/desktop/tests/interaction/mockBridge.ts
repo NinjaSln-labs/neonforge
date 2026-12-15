@@ -165,6 +165,11 @@ export interface MockBridgeOptions {
   } | null
   /** 2026-11-29 逐项审核：changeset:review 入参记录（handle.changeSetReviewCalls 读取） */
   captureChangeSetReview?: boolean
+  /** 2026-12-15（V1.5 Flow 7）：队列种子——按 {id,title,status,...} 生成 entries；
+   *  内置可变队列状态（start 会把它标 running 并记录调用）。 */
+  queueEntries?: Array<Record<string, unknown>>
+  /** 2026-12-15：queue.start 入参记录（handle.queueStartCalls 读取；默认开） */
+  captureQueueStart?: boolean
 }
 
 export interface MockBridgeHandle {
@@ -181,6 +186,8 @@ export interface MockBridgeHandle {
   titleCalls(): Promise<Array<{ p: string; title: string }>>
   /** A-016：session.setPlanConfirmed 镜像调用记录（需 capture.planConfirmedCalls） */
   planConfirmedCalls(): Promise<boolean[]>
+  /** 2026-12-15（V1.5 Flow 7）：queue.start 入参记录（默认开——自动推进断言用） */
+  queueStartCalls(): Promise<Array<{ sessionId: string; entryId: string }>>
   /** D-1 留 3：acceptance:waive 入参记录（需 captureAcceptanceWaive） */
   waiveCalls(): Promise<Array<{ sessionId: string; itemId: string; reason: string }>>
   /** 2026-11-29（P1-3-16）：acceptance:mark 的入参记录 */
@@ -231,6 +238,9 @@ interface Spec {
   acceptanceRecord: unknown
   captureAcceptanceWaive: boolean
   captureAcceptanceMark: boolean
+  /** 2026-12-15（V1.5 Flow 7）：内置可变队列（start/finish 会更新 status 并记录调用） */
+  queueEntries: Array<Record<string, unknown>> | null
+  captureQueueStart: boolean
   changeSet: unknown
   captureChangeSetReview: boolean
 }
@@ -272,6 +282,8 @@ export async function installMockBridge(
     usageExport: opts.usageExport ?? { ok: true, path: '/tmp/nf-usage.csv' },
     usageEntriesFromPoll: opts.usageEntriesFromPoll ?? false,
     acceptanceRecord: opts.acceptanceRecord ?? null,
+    queueEntries: opts.queueEntries ?? null,
+    captureQueueStart: opts.captureQueueStart !== false,
     captureAcceptanceWaive: opts.captureAcceptanceWaive ?? false,
     captureAcceptanceMark: opts.captureAcceptanceMark ?? false,
     changeSet: opts.changeSet ?? null,
@@ -297,6 +309,10 @@ export async function installMockBridge(
     trustSetCalls: () => read<string[]>('__nfTrustSetCalls', page).then((v) => v ?? []),
     titleCalls: () => read<Array<{ p: string; title: string }>>('__nfTitleCalls', page),
     planConfirmedCalls: () => read<boolean[]>('__nfPlanConfirmedCalls', page),
+    queueStartCalls: () =>
+      read<Array<{ sessionId: string; entryId: string }>>('__nfQueueStartCalls', page).then(
+        (v) => v ?? [],
+      ),
     markCalls: () =>
       page.evaluate(
         () =>
@@ -577,23 +593,38 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     preheat: { status: async () => ({ plan: { shouldPreheat: false, why: '', actions: [] }, cache: null }) },
     compaction: { compact: async () => ({ ok: false, error: '未达阈值' }) },
     // BC-11 队列：默认空；测试可用 extra.queue 整体替换（P1-3-2 用例）
-    queue: {
-      list: async () => ({ entries: [] }),
-      enqueue: async () => ({ ok: true }),
-      start: async () => ({ ok: true }),
-      block: async () => ({ ok: true }),
-      resume: async () => ({ ok: true }),
-      pause: async () => ({ ok: true }),
-      complete: async () => ({ ok: true }),
-      // 2026-11-30：任务收口（完成/失败）——记录入参供断言
-      finish: async (sessionId, entryId, outcome, reason) => {
-        window.__nfQueueFinishCalls = window.__nfQueueFinishCalls || []
-        window.__nfQueueFinishCalls.push({ sessionId, entryId, outcome, reason })
-        return { ok: true }
-      },
-      cancel: async () => ({ ok: true }),
-      reorder: async () => ({ ok: true }),
-    },
+    // 2026-12-15（V1.5 Flow 7）：queueEntries 种子 → 内置可变队列（start/finish 会真实改状态，
+    // 自动推进链路才可断言「第二条真的起跑」而不是只能靠调用记录猜）。
+    queue: (() => {
+      const queueState = { entries: (${json(spec.queueEntries)} || []).slice() };
+      return {
+        list: async () => ({ entries: queueState.entries.slice() }),
+        enqueue: async () => ({ ok: true }),
+        start: async (sessionId, entryId) => {
+          if (${json(spec.captureQueueStart)}) {
+            window.__nfQueueStartCalls = window.__nfQueueStartCalls || []
+            window.__nfQueueStartCalls.push({ sessionId, entryId })
+          }
+          const e = queueState.entries.find((x) => x.id === entryId)
+          if (e) e.status = 'running'
+          return { ok: true }
+        },
+        block: async () => ({ ok: true }),
+        resume: async () => ({ ok: true }),
+        pause: async () => ({ ok: true }),
+        complete: async () => ({ ok: true }),
+        // 2026-11-30：任务收口（完成/失败）——记录入参供断言
+        finish: async (sessionId, entryId, outcome, reason) => {
+          window.__nfQueueFinishCalls = window.__nfQueueFinishCalls || []
+          window.__nfQueueFinishCalls.push({ sessionId, entryId, outcome, reason })
+          const e = queueState.entries.find((x) => x.id === entryId)
+          if (e) e.status = outcome === 'completed' ? 'completed' : 'failed'
+          return { ok: true }
+        },
+        cancel: async () => ({ ok: true }),
+        reorder: async () => ({ ok: true }),
+      }
+    })(),
     // BC-12 预算：默认「未达阈值」；测试可用 extra.budget 整体替换（P1-3-7 用例）
     budget: {
       get: async () => ({

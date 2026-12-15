@@ -17,7 +17,7 @@ import { ConversationComposer } from './ConversationComposer'
 import type { SendFn } from './sendOptions'
 // P1-05 阶段 4b/4c：流式事件与应用层轮次编排（历史构建/错误分类/系统提示词随 hook 内聚）
 import { createApplyChunk } from './useChatStream'
-import { useChatEngine } from './useChatEngine'
+import { useChatEngine, type TurnSettledContext } from './useChatEngine'
 // 2026-08-06 DDD 落地（progress-aware 卡住检测——领域层纯逻辑，双源调研驱动）
 import { initialStuckState } from '../domain/agentLoop'
 // 2026-08-14 会话状态机（Task 聚合——A0 §2/§3/§4/§5）：状态单一来源 + 转换唯一入口（session-state-machine.md S2）
@@ -144,7 +144,7 @@ export default function ConversationPanel({
   // P3b（ADR-024）：目标卡退场——onGoalConfirmed 已无消费方（goal 确认路径只余旧快照兼容，
   // 回写职责并入 onPlanConfirmed 的 PlanConfirmResult.goal）；prop 删除
   /** 2026-11-30：本回合收口（成功/失败）——队列任务据此收口（见 MainWorkspace.handleTurnSettled） */
-  onTurnSettled?: (failed: boolean) => void
+  onTurnSettled?: (failed: boolean, ctx?: TurnSettledContext) => void
   /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1 此前 taskId 恒空） */
   taskId?: string | null
   /** P3b（ADR-024）：方案合并卡【确认执行】→ MainWorkspace 镜像/任务边界（消费 PlanConfirmResult） */
@@ -247,7 +247,11 @@ export default function ConversationPanel({
   // 2026-11-29（P1-3-2）：停止入口的延迟绑定——stopRequest effect 可能在 hook 初始化前跑
   const stopGenerationRef = useRef<(() => Promise<void>) | null>(null)
   // P1-3-4（2026-11-30）：文本确认 → 卡按钮同源回调（props 只能在 hook 之后读取——ref 迟绑定）
-  const onTurnSettledRef = useRef<((failed: boolean) => void) | undefined>(onTurnSettled)
+  // 2026-12-15（V1.5 Flow 7）：收口上下文（pendingDecision）透传给上层——队列自动推进据此区分
+  // 「成功且无待决策（可推进）」/「成功但等用户决策（审核暂停）」。
+  const onTurnSettledRef = useRef<
+    ((failed: boolean, ctx?: TurnSettledContext) => void) | undefined
+  >(onTurnSettled)
   const taskIdRef = useRef<string | null>(taskId ?? null)
   const onPlanConfirmedRef = useRef<((info?: PlanConfirmResult) => void) | undefined>(
     onPlanConfirmed,
@@ -592,7 +596,7 @@ export default function ConversationPanel({
     onWorkingChange,
     // P1-3-4（2026-11-30）：文本确认走与卡按钮相同的组件层回调（任务边界/确认位镜像）
     onPlanConfirmed: (info) => onPlanConfirmedRef.current?.(info),
-    onTurnSettled: (failed) => onTurnSettledRef.current?.(failed),
+    onTurnSettled: (failed, ctx) => onTurnSettledRef.current?.(failed, ctx),
     taskIdRef,
     pendingSendRef,
     recentFilesExternal,
