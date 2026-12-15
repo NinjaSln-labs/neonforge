@@ -325,6 +325,18 @@ select:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 2026-12-15（V1.5 §五 状态栏）：分支名与计数段（0 项不渲染——见 MainWorkspace 渲染条件） */
+.nf-statusbar__segment {
+  flex-shrink: 0;
+  font-family: var(--nf-font-mono);
+  font-size: 11px;
+}
+.nf-statusbar__segment--review {
+  color: var(--nf-amber);
+}
+.nf-statusbar__segment--staged {
+  color: var(--nf-accent-text);
+}
 .nf-statusbar__model {
   flex-shrink: 0;
   max-width: 42%;

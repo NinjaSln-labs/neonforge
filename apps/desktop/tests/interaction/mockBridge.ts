@@ -587,6 +587,11 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
         },
       }
     })(),
+    // 2026-12-15（V1.5 状态栏）：默认 git 桩——非 git 项目（read 返回 ok:false）。
+    // 状态栏与 TaskPanel 都读它；测试可用 extra.git 整体替换。
+    git: {
+      read: async () => ({ ok: false, error: '不是 Git 仓库' }),
+    },
     context: { resolve: async () => ({ fragments: [] }) },
     rag: { search: async () => ({ hits: [] }) },
     plugins: { list: async () => [], toggle: async () => true },
