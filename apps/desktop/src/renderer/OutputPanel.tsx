@@ -31,6 +31,8 @@ export default function OutputPanel({
   onConfirmed,
   onRerun,
   fileTreeRefreshKey,
+  onChangeSetChange,
+  appliedDiffPaths,
 }: {
   rootPath: string
   activePath: string | null
@@ -42,6 +44,8 @@ export default function OutputPanel({
   onConfirmed?: () => void // 2026-08-03 A5：交付包确认关闭 → 上层同步台账
   onRerun: (prompt: string) => void
   fileTreeRefreshKey?: number // 2026-08-04 体验修复：真实文件变更（write/edit）后递增 → 文件树重载（用户只看到 README 根因）
+  onChangeSetChange?: () => void // P2 Flow 6：交付包内审核/回滚 → 上层刷新真实 diff 供给与状态栏
+  appliedDiffPaths?: string[] // P2 Flow 6：真实 diff 项已在磁盘（回滚入口，不提供重复 apply）
 }) {
   const [tab, setTab] = useState<'project' | 'output'>('project')
   // 2026-08-04 UX 修复：文件树折叠真实化（原 onToggle 空函数——折叠按钮可见但无效）
@@ -103,6 +107,8 @@ export default function OutputPanel({
             onAdjust={onAdjustProblem}
             onRerun={onRerun}
             onConfirmed={onConfirmed}
+            onChangeSetChange={onChangeSetChange}
+            appliedPaths={appliedDiffPaths}
           />
         ) : activePath ? (
           <Editor
@@ -121,6 +127,8 @@ export default function OutputPanel({
             onAdjust={onAdjustProblem}
             onRerun={onRerun}
             onConfirmed={onConfirmed}
+            onChangeSetChange={onChangeSetChange}
+            appliedPaths={appliedDiffPaths}
           />
         )}
       </div>

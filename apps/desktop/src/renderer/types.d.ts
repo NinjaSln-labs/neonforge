@@ -233,6 +233,10 @@ export interface NeonForgeBridge {
         afterHash: string | null
         snapshotRef: string | null
         reviewReason?: string
+        /** P2 Flow 6（ADR-026）：写后待确认（strict 档写入——文件已落盘，待确认/拒绝回滚） */
+        postWrite?: boolean
+        /** 真实 diff（基线 ↔ 写后内容）；无变化/旧数据为缺省 */
+        diff?: string | null
       }>
       createdAt: string
       updatedAt: string

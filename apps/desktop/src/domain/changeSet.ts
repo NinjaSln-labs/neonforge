@@ -26,6 +26,13 @@ export interface ChangeItemInput {
 export interface ChangeItem extends ChangeItemInput {
   status: ChangeItemStatus
   reviewReason?: string
+  /** P2 Flow 6（ADR-026）：写后待确认——文件已落盘（strict 档逐次授权后），
+   *  变更项仍为 pending，待用户在交付包确认为 applied 或拒绝回滚。
+   *  非写后确认（标准档一体式）为 undefined，保持 applied。 */
+  postWrite?: boolean
+  /** 真实 unified diff（基线 ↔ 写后内容）；无变化/不可得为 null。
+   *  由 ChangeSetService 在记录时派生——diff 卡与逐处审核的数据源。 */
+  diff?: string | null
 }
 
 export interface ChangeSet {
@@ -106,12 +113,19 @@ export function reviewItem(
   if (current.status !== 'pending') {
     throw new TypeError(`变更项状态为 ${current.status}，不可再审核：${itemId}`)
   }
+  // P2 Flow 6（ADR-026）写后确认：文件已落盘，确认保留 = applied；拒绝 = rejected（调用方负责回滚文件）。
+  // 标准档一体式变更项在记录时即为 applied，不进入本分支。
+  const nextStatus: ChangeItemStatus = current.postWrite
+    ? decision === 'approved'
+      ? 'applied'
+      : 'rejected'
+    : decision
   const next = replaceItem(
     set,
     itemId,
     (item) => ({
       ...item,
-      status: decision,
+      status: nextStatus,
       ...(reason ? { reviewReason: reason } : {}),
     }),
     at,
@@ -148,7 +162,8 @@ export function revertChangeSet(
   for (const [itemId, ok] of Object.entries(outcomes)) {
     const item = items.find((i) => i.id === itemId)
     if (!item) throw new TypeError(`变更项不存在：${itemId}`)
-    if (item.status !== 'applied') continue // 未应用项无需回滚
+    // 未应用项无需回滚；写后确认的 pending 项（postWrite，文件已落盘）也允许回滚
+    if (item.status !== 'applied' && !(item.status === 'pending' && item.postWrite)) continue
     items = items.map((i) =>
       i.id === itemId ? { ...i, status: ok ? ('reverted' as const) : ('conflicted' as const) } : i,
     )

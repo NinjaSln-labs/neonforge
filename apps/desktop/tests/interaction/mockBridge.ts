@@ -159,6 +159,8 @@ export interface MockBridgeOptions {
       afterHash: string | null
       snapshotRef: string | null
       reviewReason?: string
+      postWrite?: boolean
+      diff?: string | null
     }>
     createdAt: string
     updatedAt: string

@@ -307,4 +307,81 @@ describe('ChangeSetService（BC-10 持久化 + 基线校验）', () => {
       if (!r.ok) expect(r.error).toMatch(/变更项不存在/)
     })
   })
+
+  // P2 Flow 6（ADR-026）：写后确认（strict 档）——文件已落盘、变更项 pending+postWrite、
+  // 载有真实 diff；确认保留 → applied，拒绝（原因必填）→ 回滚该处并记 rejected。
+  describe('ChangeSetService（P2 Flow 6 写后确认）', () => {
+    it('postWriteReview=true：pending + postWrite + 真实 diff；确认保留 → applied', () => {
+      const file = path.join(proj, 'pw.txt')
+      writeFileSync(file, 'old-content\n', 'utf-8')
+      writeFileSync(file, 'new-content\n', 'utf-8')
+      const set = svc.recordMutation('s1', file, { content: 'old-content\n' }, true)
+      const item = set.items[0]!
+      expect(item.status).toBe('pending')
+      expect(item.postWrite).toBe(true)
+      expect(item.diff).toContain('-old-content')
+      expect(item.diff).toContain('+new-content')
+      expect(set.status).toBe('proposed')
+      const r = svc.review('s1', item.id, 'approved')
+      expect(r.ok).toBe(true)
+      expect(svc.get('s1')?.items[0].status).toBe('applied')
+    })
+
+    it('拒绝（原因必填）→ 回滚文件恢复基线并记 rejected；空原因拒绝且不回滚', () => {
+      const file = path.join(proj, 'pw-reject.txt')
+      writeFileSync(file, 'old-content\n', 'utf-8')
+      writeFileSync(file, 'new-content\n', 'utf-8')
+      const set = svc.recordMutation('s1', file, { content: 'old-content\n' }, true)
+      const itemId = set.items[0]!.id
+      const bad = svc.review('s1', itemId, 'rejected', '   ')
+      expect(bad.ok).toBe(false)
+      expect(readFileSync(file, 'utf-8')).toBe('new-content\n') // 未回滚
+      const ok = svc.review('s1', itemId, 'rejected', '这处改动不要')
+      expect(ok.ok).toBe(true)
+      expect(readFileSync(file, 'utf-8')).toBe('old-content\n') // 已回滚
+      expect(svc.get('s1')?.items[0]).toMatchObject({
+        status: 'rejected',
+        reviewReason: '这处改动不要',
+      })
+    })
+
+    it('拒绝回滚遇到外部修改 → 冲突拒绝覆盖（文件保留用户修改）', () => {
+      const file = path.join(proj, 'pw-conflict.txt')
+      writeFileSync(file, 'old\n', 'utf-8')
+      writeFileSync(file, 'agent-wrote\n', 'utf-8')
+      const set = svc.recordMutation('s1', file, { content: 'old\n' }, true)
+      writeFileSync(file, 'user-edited\n', 'utf-8') // 外部修改
+      const r = svc.review('s1', set.items[0]!.id, 'rejected', '不要')
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error).toMatch(/回滚失败/)
+      expect(readFileSync(file, 'utf-8')).toBe('user-edited\n') // 不覆盖
+    })
+
+    it('postWrite 新建文件被拒 → 删除文件', () => {
+      const file = path.join(proj, 'pw-new.txt')
+      writeFileSync(file, 'created\n', 'utf-8')
+      const set = svc.recordMutation('s1', file, { content: null }, true)
+      const r = svc.review('s1', set.items[0]!.id, 'rejected', '不要这个文件')
+      expect(r.ok).toBe(true)
+      expect(existsSync(file)).toBe(false)
+    })
+
+    it('已应用项再次写入保持 applied（一键回滚仍可用）；pending 项再次写入保持 pending', () => {
+      const file = path.join(proj, 'pw-rewrite.txt')
+      writeFileSync(file, 'v1\n', 'utf-8')
+      writeFileSync(file, 'v2\n', 'utf-8')
+      svc.recordMutation('s1', file, { content: 'v1\n' }, false) // 一体式 applied
+      writeFileSync(file, 'v3\n', 'utf-8')
+      const after = svc.recordMutation('s1', file, undefined, false)
+      expect(after.items[0].status).toBe('applied')
+
+      const f2 = path.join(proj, 'pw-rewrite2.txt')
+      writeFileSync(f2, 'a\n', 'utf-8')
+      writeFileSync(f2, 'b\n', 'utf-8')
+      svc.recordMutation('s1', f2, { content: 'a\n' }, true) // 写后待确认
+      writeFileSync(f2, 'c\n', 'utf-8')
+      const next = svc.recordMutation('s1', f2, undefined, true)
+      expect(next.items.find((i) => i.path === f2)?.status).toBe('pending')
+    })
+  })
 })
