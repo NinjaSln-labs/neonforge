@@ -143,28 +143,28 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node install.js
 **V1 (current — stabilizing)**
 
 - Release assets: macOS `.dmg` packaging (`.zip` already usable) · Blog launch · Landing + waitlist · distribution channels & Product Hunt
-- Real-usage feedback loop: test with real users → fix — this cycle focuses on the **approval-card path** and the new **intent-confirmation interactions** (goal / plan / resolution confirmation cards)
+- Real-usage feedback loop: closed (2026-12-03 S5 real-device acceptance PASS + 2026-12-14 overall acceptance PASS — the approval-card path and the new intent-confirmation interactions (goal / plan / resolution confirmation cards) have both been re-validated on real devices)
 
 **V1.x (experience & robustness)**
 
-- Consecutive-task experience: re-confirmation when switching goals (a fresh 【目标确认】 currently doesn't pop a card once a goal is confirmed — evaluating a complement)
-- Interception guidance polish: `tool.blocked` back-fill with clearer next-step prompts (goal proposal / supplementary approval)
-- e2e simulator convergence detection (long-flow automation stability); test-infra cleanup
+> Refreshed 2026-12-15: #7 goal re-confirmation (ADR-006 + ADR-024 merged card), #8 `tool.blocked` guidance, #9 e2e simulator convergence detection, #10 test-infra cleanup — all completed and closed.
 
 **V2 (planned directions — dependency-ordered)**
 
-1. **Full session snapshots**: task state machine survives restarts (confirmation/execution progress serialized — the approved file plan already landed early: D3); tied to compaction-summary baseline consistency
-2. **Trust tiers**: authorization-fatigue relief (low-risk delegation profiles / mode presets — the next step beyond "Allow and remember" and merged approvals)
-3. **Structured clarification tooling** (AskToAct-style: explicit goal-assumption collection, replacing free-text clarification)
-4. **Multi-model gateway** (interface already converged — `toDeepSeekParams`) + **plugin ecosystem deepening** (built-in plugin registry ready)
-5. **Cloud sync / multi-device problem ledger**
-6. **Mechanism-event completion** (e.g. structured `gate.denied` rejection events)
-7. **Code signing & notarization** (macOS/Windows)
+> Refreshed 2026-12-15: items #1–#6 below already landed (ADR-013 task snapshot across restarts / ADR-015 trust tiers / ADR-014 structured clarification (ask_user) / multi-provider gateway + plugin registry / ADR-018 ledger sync protocol / ADR-016 `gate.denied`) and moved to "Completed"; remaining directions:
+
+1. **Compaction-summary baseline pinning**: summaries stay consistent across restarts (`docs/design/session-snapshot-v2-research.md` V2-1/V2-4) — task snapshots now persist the state machine, summary baseline drift remains
+2. **Usage period settlement** (`usage.period_closed` — budget accumulates per calendar month but has no close action)
+3. **Approval-ticket argument fingerprints** (guards against "approve A, run B" TOCTOU; ADR first)
+4. **Desensitization scan gate** in commit hooks (turns the "no credentials in the repo" discipline into automation)
+5. **Code signing & notarization** (macOS/Windows)
+
+**V2 completed** (2026-11 batch, ADR-013/014/015/016/018): task state machine snapshot across restarts · trust tiers · structured clarification tooling · multi-provider gateway + plugin registry · problem-ledger sync · `gate.denied` mechanism events
 
 ## Known Limitations (V1)
 
-- **Resume scope**: after restart, the conversation history, problem ledger (goal / authorized) and the **approved file plan (D3 — approval facts survive restarts: no re-batch-approval needed to keep writing in-plan files)** are restored, but **confirmation state and execution progress do not survive restarts** (resuming re-starts from goal clarification — safe fallback; session-snapshot persistence is planned for V2)
-- **LSP in packaged builds**: full LSP in dev mode; if `typescript-language-server` isn't installed system-wide, LSP tools report "not connected" in packaged builds — chat/tools/delivery main flow unaffected
+- **Resume scope**: after restart, the conversation history, problem ledger (goal / authorized), the **approved file plan (D3 — approval facts survive restarts)** and the **task state machine snapshot (ADR-013 — confirmation flags / pending decision / execution progress / rejection memory survive restarts)** are restored; **only project-level auto-restore and crash recovery (Flow 8, deferred to V1.5) remain unbuilt** — you re-open the project manually after a restart; compaction-summary baseline consistency across restarts is V2 work
+- **LSP ships with the app**: both dev and packaged builds bundle `typescript-language-server` + `typescript` (`build.extraResources` → `resources/lsp/server`, fixed 2026-11); it degrades only on abnormal user environments and never affects the chat / tools / delivery main flow
 - macOS unsigned (see above); Windows/Linux packaging targets configured but not yet validated
 - Single-instance lock is per-app-scope; watch for leftover test instances (see CI scripts)
 
