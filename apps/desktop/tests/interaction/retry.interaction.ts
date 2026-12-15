@@ -246,12 +246,12 @@ test('服务失败气泡显示「重试」→ 点击后不追加用户消息且�
   await page.locator('.nf-chat__input textarea').fill('帮我看下')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
   await expect(page.locator('.nf-msg--user')).toHaveCount(1)
-  await expect(page.getByRole('button', { name: '重试' })).toBeVisible({ timeout: 5000 })
+  await expect(page.locator('.nf-msg__retry')).toBeVisible({ timeout: 5000 })
   await expect(page.locator('.nf-msg--assistant')).toContainText('服务暂时不可用')
-  await page.getByRole('button', { name: '重试' }).click()
+  await page.locator('.nf-msg__retry').click()
   await expect(page.locator('.nf-msg--user')).toHaveCount(1)
   await expect(page.locator('.nf-msg--assistant')).toContainText('重试后回来了', { timeout: 5000 })
-  await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
+  await expect(page.locator('.nf-msg__retry')).toHaveCount(0)
 })
 
 test('第二轮失败后点「重试」重放第二轮上下文（不回到上一轮）', async ({ page }) => {
@@ -266,8 +266,8 @@ test('第二轮失败后点「重试」重放第二轮上下文（不回到上�
   })
   await page.locator('.nf-chat__input textarea').fill('第二问')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  await expect(page.getByRole('button', { name: '重试' })).toBeVisible({ timeout: 8000 })
-  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.locator('.nf-msg__retry')).toBeVisible({ timeout: 8000 })
+  await page.locator('.nf-msg__retry').click()
   await expect(page.getByText('重放：第二问')).toBeVisible({ timeout: 8000 })
 })
 
@@ -284,8 +284,8 @@ test('计划确认后 service 自动续跑一次；第二次 service 须点重�
   // A-029：闸门用尽 → 再 service 只出「重试」，不自动成功
   await page.locator('.nf-chat__input textarea').fill('再改一下')
   await page.locator('.nf-chat__input textarea').press('Meta+Enter')
-  await expect(page.getByRole('button', { name: '重试' })).toBeVisible({ timeout: 8000 })
+  await expect(page.locator('.nf-msg__retry')).toBeVisible({ timeout: 8000 })
   await page.waitForTimeout(600)
-  await expect(page.getByRole('button', { name: '重试' })).toBeVisible()
+  await expect(page.locator('.nf-msg__retry')).toBeVisible()
   await expect(page.getByText('自动续跑成功')).toHaveCount(1)
 })
