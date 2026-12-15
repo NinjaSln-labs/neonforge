@@ -212,6 +212,45 @@ describe('ToolRegistry 真实执行安全闭环（L3 授权 + 先备份后写 + 
     expect(r.error).toContain('approve-files')
   })
 
+  // P2 Flow 6（ADR-026）：决策点在写入发生地（recordChange 读 trustPolicyStore）——
+  // 从 toolRegistry.execute 真实路径验证：strict 档批准写入 → 变更项 pending+postWrite+真实 diff；
+  // 标准档写入 → applied（一体式 D10 不动）。
+  it('strict 档批准写入 → 变更项 pending+postWrite+diff；standard 档 → applied', async () => {
+    const sid = 'sess-postwrite'
+    const file = path.join(TMP, 'pw-tool.txt')
+    writeFileSync(file, 'ORIGINAL\n', 'utf-8')
+    resetPlanApproved()
+    syncPlanConfirmed(true)
+    getTrustPolicyStore().save('strict')
+    const r = await toolRegistry.execute(
+      'write',
+      { path: file, content: 'NEW-CONTENT\n' },
+      { approved: true, approvalSource: 'user', sessionId: sid },
+    )
+    expect(r.ok).toBe(true)
+    const set = getChangeSetService().get(sid)
+    const item = set?.items.find((i) => i.path === file)
+    expect(item?.status).toBe('pending')
+    expect(item?.postWrite).toBe(true)
+    expect(item?.diff).toContain('-ORIGINAL')
+    expect(item?.diff).toContain('+NEW-CONTENT')
+
+    getTrustPolicyStore().save('standard')
+    const file2 = path.join(TMP, 'std-tool.txt')
+    writeFileSync(file2, 'A\n', 'utf-8')
+    const r2 = await toolRegistry.execute(
+      'write',
+      { path: file2, content: 'B\n' },
+      { approved: true, approvalSource: 'user', sessionId: sid },
+    )
+    expect(r2.ok).toBe(true)
+    const item2 = getChangeSetService()
+      .get(sid)
+      ?.items.find((i) => i.path === file2)
+    expect(item2?.status).toBe('applied')
+    expect(item2?.postWrite).toBeUndefined()
+  })
+
   // D3（ADR-005）：main 门控跨重启一致——syncPlanApprovedFromStore（registerIpc 启动恢复路径）从
   // 持久化 store 恢复 approved → write 不再被「先调 approve-files」规划引导拦（policy 放行）；
   // 授权判定（needApproval）仍正常（approved 由 renderer 侧状态机判定——approved 恢复 ≠ 授权放行）
