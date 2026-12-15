@@ -13,6 +13,7 @@ import { cleanContent, stripMarkdown } from './textClean'
 // P1-05 阶段 1：纯格式化/展示辅助（工具卡文案、假设列表、协议信号、行动承诺判定）
 import { fmtToolArgs, fmtToolResult, hasProtoCall } from './conversationFormat'
 import { PlanConfirmCard, ResolutionConfirmCard } from './DecisionCards'
+import { FailureBanner } from './FailureBanner'
 import { ConversationComposer } from './ConversationComposer'
 import type { SendFn } from './sendOptions'
 // P1-05 阶段 4b/4c：流式事件与应用层轮次编排（历史构建/错误分类/系统提示词随 hook 内聚）
@@ -768,6 +769,15 @@ export default function ConversationPanel({
           <IconClock size={12} /> {compactNote}
         </div>
       )}
+      {/* 2026-12-15（V1.5 Flow 5③）：失败包——非模态，推着下面的内容往下移（02 §12）。
+          数据取最后一条 error 消息；写入数读领域权威 stateRef（不读镜像 prop）。 */}
+      <FailureBanner
+        messages={messages}
+        producedFiles={stateRef.current.producedFiles.size}
+        working={working}
+        onRetry={() => void retryFailedTurn()}
+        onUpdateKey={onKeyExpired}
+      />
       <div
         className="nf-chat__list"
         ref={listRef}

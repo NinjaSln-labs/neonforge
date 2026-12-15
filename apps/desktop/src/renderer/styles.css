@@ -1661,6 +1661,97 @@ models*/model-btn/hint/
   padding: 4px var(--nf-space-3);
 }
 
+/* 2026-12-15（V1.5 Flow 5③）：失败包横幅（02-components §12 ErrorBanner 规格）
+   非模态：宽度 100%、从顶部滑入、推着下面的内容往下移；左 3px 色条 + warning/error 两变体。
+   入场动画走 transform（0.25s ease-out）——不改变布局流，不抢焦点（role=alert 由 aria-live 播报）。 */
+.nf-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nf-space-3);
+  margin-bottom: var(--nf-space-2);
+  padding: var(--nf-space-3);
+  border: 1px solid var(--nf-border);
+  border-left-width: 3px;
+  border-radius: var(--nf-radius-sm);
+  background: var(--nf-bg-elevated);
+  animation: nf-banner-in 0.25s ease-out;
+}
+.nf-banner--warning {
+  border-left-color: var(--nf-amber);
+  background: color-mix(in srgb, var(--nf-amber) 8%, var(--nf-bg-elevated));
+}
+.nf-banner--error {
+  border-left-color: #ff5c5c;
+  background: color-mix(in srgb, #ff5c5c 8%, var(--nf-bg-elevated));
+}
+.nf-banner__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.nf-banner__title {
+  font-size: var(--nf-font-sm);
+  color: var(--nf-text);
+}
+.nf-banner__line {
+  font-size: var(--nf-font-sm);
+  color: var(--nf-text-dim);
+}
+.nf-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--nf-space-2);
+  flex-shrink: 0;
+}
+.nf-banner__btn {
+  font-size: var(--nf-font-sm);
+  padding: 2px var(--nf-space-3);
+  border-radius: var(--nf-radius-sm);
+  border: 1px solid var(--nf-border);
+  background: var(--nf-bg-panel);
+  color: var(--nf-text);
+  cursor: pointer;
+}
+.nf-banner__btn:hover:not(:disabled) {
+  border-color: var(--nf-accent);
+}
+.nf-banner__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.nf-banner__btn--retry {
+  border-color: var(--nf-accent);
+  color: var(--nf-accent-text);
+}
+.nf-banner__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--nf-radius-sm);
+  background: transparent;
+  color: var(--nf-text-dim);
+  cursor: pointer;
+}
+.nf-banner__close:hover {
+  color: var(--nf-text);
+}
+@keyframes nf-banner-in {
+  from {
+    transform: translateY(-8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 /* 2026-11-28 审计清理：聚焦卡 .nf-flow__focus* 无源码引用（与阶段机同批删除） */
 
 /* 工具调用卡片（真实执行：read 自动 / write 等需授权）

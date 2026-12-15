@@ -81,3 +81,17 @@ Flow 7 设计口径（`01-user-flows.md:214`）：
 - `tests/interaction/queueAutoAdvance.interaction.ts`（5 例）：成功无决策→推进；成功有决策→暂停→用户确认后再推进；失败→不推进；paused 跳过；手动回合不推进。
 - 负对照（红→绿各证一次）：撤 `autoAdvanceQueue` → 用例 1 红；撤 `pendingDecision` 门 → 用例 2 红。
 - 回归：`queueTaskSettles` / `queueCancelStops` 全绿（收口语义不变式）。
+
+## 同批（V1.5 Flow 5③）：失败包与 ErrorBanner
+
+本 ADR 同批落地 `docs/product/02-components.md §12` 的 ErrorBanner：
+
+- `src/renderer/failurePackage.ts` 是纯映射：`input {errorType, partial, producedFiles} → FailurePackage | null`。
+  四段 = 发生了什么（人话标题）/ 影响（只陈述可核实事实：写入过 N 个 → 有回滚点；否则「无需回滚」）/ 回滚点 / 下一步。
+- `cancelled` **不是失败**（与 `finishError` 语义对齐）→ 返回 null，不产包。
+- `key-invalid` → error 档 + 更新 Key 动作（走既有 `onKeyExpired`）；其余 → warning 档 + 重试（复用 `retryFailedTurn`）。
+- 渲染组件 `FailureBanner.tsx` 由 `ConversationPanel` 在消息流顶部渲染；数据取**最后一条** error 消息 + 领域权威
+  `stateRef.current.producedFiles`；关闭是本地 dismissedId（同一错误的新消息重新展示）。
+- 测试：L1 `failurePackage.test.ts`（8 例，含 cancelled/空类型/负值防御）；L3 `failureBanner.interaction.ts`（4 例）。
+  负对照：撤渲染 → L3 三例红；撤 cancelled 门 → L1 用例红（L3 用例 2 在该缺陷下仍绿——无活跃流时消息未挂 error；
+  L1 纯函数层覆盖了该分支）。

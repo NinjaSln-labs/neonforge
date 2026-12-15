@@ -465,7 +465,12 @@ Diff 审核的默认入口。搭档修改完成后先展示改动摘要，而非
 
 ---
 
-## 12. ErrorBanner（错误横幅）
+## 12. ErrorBanner（错误横幅）——**已实现（2026-12-15，V1.5 Flow 5③）**
+
+> 实现：`src/renderer/FailureBanner.tsx` + `failurePackage.ts`（四段纯映射）。语义：cancelled 不是失败不展示；
+> key-invalid → error 档 + 更新 Key；其余可重试错误 → warning 档 + 重试（复用 retryFailedTurn）；
+> 「影响」读领域权威 producedFiles（写入过才有回滚点指向产物区）。L3：`failureBanner.interaction.ts`（4 例）。
+> 规格正文保留如下。
 
 ### 结构
 
