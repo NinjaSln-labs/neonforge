@@ -605,4 +605,21 @@ contextBridge.exposeInMainWorld('neonforge', {
         | { ok: false; error: string }
       >,
   },
+  // ADR-027（Flow 8 应用生命周期）：恢复状态 / 上次项目上报 / 退出确认
+  lifecycle: {
+    status: () =>
+      ipcRenderer.invoke('lifecycle:status') as Promise<{
+        crashed: boolean
+        lastRoot: string | null
+      }>,
+    setLastRoot: (root: string | null) => ipcRenderer.invoke('lifecycle:set-last-root', { root }),
+    quitConfirm: (quit: boolean) => ipcRenderer.invoke('lifecycle:quit-confirm', { quit }),
+    /** 退出确认请求推送（主进程拦截关窗/退出时发；pending = 未决变更数） */
+    onQuitRequested: (cb: (pending: number) => void) => {
+      const listener = (_e: unknown, payload: { pending?: unknown }) =>
+        cb(typeof payload?.pending === 'number' ? payload.pending : 0)
+      ipcRenderer.on('lifecycle:quit-requested', listener)
+      return () => ipcRenderer.removeListener('lifecycle:quit-requested', listener)
+    },
+  },
 })

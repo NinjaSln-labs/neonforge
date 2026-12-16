@@ -126,6 +126,8 @@ export type TimelineEventType =
   | 'acceptance.item_failed' // 验收项失败
   | 'acceptance.item_waived' // 验收项豁免
   | 'quality_gate.evaluated' // 门禁判定
+  // —— Lifecycle：应用生命周期（ADR-027 Flow 8）——
+  | 'lifecycle.recovered' // 崩溃后启动自动恢复到上次项目（载荷：rootPath）
   // —— Card：确认/授权卡 UI 生命周期（用户交互路径可观测——2026-08-15 补全）——
   | 'card.shown' // 卡弹出（载荷：card/name?/args?）
   | 'card.resolved' // 卡被确认/批准（载荷：card/action）
@@ -176,6 +178,7 @@ export interface TimelineEventSpec {
     | 'completion'
     | 'gate'
     | 'protocol'
+    | 'lifecycle'
   role?: 'user' | 'assistant' | 'system' | 'tool'
   detailKeys?: string[] // 期望载荷字段（宽松约定——不强制全有，用于 dev 校验提示）
   dedupe?: boolean // 同会话同 detail 只记一次（卡 shown 等）
@@ -483,6 +486,13 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'acceptance',
     role: 'system',
     detailKeys: ['verdict', 'blocking', 'waived'],
+    emitter: 'main',
+  },
+  // ADR-027（Flow 8）：崩溃后启动自动恢复（main 权威——lifecycle.json 的 running 标记判定）
+  'lifecycle.recovered': {
+    domain: 'lifecycle',
+    role: 'system',
+    detailKeys: ['rootPath'],
     emitter: 'main',
   },
   'card.shown': { domain: 'card', role: 'system', detailKeys: ['card'], dedupe: true },

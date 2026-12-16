@@ -65,6 +65,8 @@ import {
 import { getChangeSetService } from './changeSetService.instance.js'
 import { getTaskQueueStore } from './taskQueueStore.instance.js'
 import { getMcpManager } from './mcpManager.instance.js'
+import { getLifecycleStore } from './lifecycleStore.instance.js'
+import { getQuitGuard } from './quitGuard.instance.js'
 import { gitRead } from './gitBridge.js'
 import { IPC_SCHEMAS, validateIpc } from './ipcSchema.js'
 
@@ -811,6 +813,42 @@ export function registerIpc(): void {
   ipcMain.handle('changeset:clear', (_e, sessionId: string) => {
     const valid = validateIpc(sessionId, IPC_SCHEMAS.sessionId)
     if (valid.ok) getChangeSetService().clear(sessionId)
+  })
+
+  // ADR-027（Flow 8 应用生命周期）：上次项目 / 崩溃恢复 / 退出确认
+  // 恢复事实每进程只记一次（StrictMode 双调 effect 会重复调 status——审计链不该出现两条同样的「恢复了」）。
+  let recoveredLogged = false
+  ipcMain.handle('lifecycle:status', () => {
+    const s = getLifecycleStore().status()
+    // 崩溃后启动且目录仍在 → 自动恢复事实落审计链（main 权威；非崩溃不写——不留噪声）
+    if (s.crashed && s.lastRoot && !recoveredLogged) {
+      recoveredLogged = true
+      logTimeline({
+        type: 'lifecycle.recovered',
+        role: 'system',
+        detail: { rootPath: s.lastRoot },
+      })
+    }
+    return s
+  })
+  ipcMain.handle('lifecycle:set-last-root', (_e, opts: { root: string | null }) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.lifecycleLastRoot)
+    if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+    getLifecycleStore().setLastRoot(opts.root)
+    return { ok: true }
+  })
+  ipcMain.handle('lifecycle:quit-confirm', (_e, opts: { quit: boolean }) => {
+    const valid = validateIpc(opts, IPC_SCHEMAS.lifecycleQuitConfirm)
+    if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+    getQuitGuard().confirmQuit(opts.quit)
+    return { ok: true }
+  })
+  // 退出确认请求推送（ADR-027）——主进程拦截关窗/退出后通知渲染层弹应用内确认层。
+  // 通知器在此注册（而非 quitGuard.instance）：IPC 契约护栏只扫描本文件的 .send()，
+  // 通道必须在这里可见，否则 preload 监听端会被误报为「main 未发送」。
+  getQuitGuard().setRendererNotifier((pending) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win?.webContents.send('lifecycle:quit-requested', { pending })
   })
 
   // ticket 03：打开项目 / 文件树 / 读文件（打开成功后自动连接 LSP——ticket 12 真实语言服务器）
