@@ -33,6 +33,8 @@ export default function OutputPanel({
   fileTreeRefreshKey,
   onChangeSetChange,
   appliedDiffPaths,
+  hasNodeModules,
+  packageManager,
 }: {
   rootPath: string
   activePath: string | null
@@ -46,6 +48,9 @@ export default function OutputPanel({
   fileTreeRefreshKey?: number // 2026-08-04 体验修复：真实文件变更（write/edit）后递增 → 文件树重载（用户只看到 README 根因）
   onChangeSetChange?: () => void // P2 Flow 6：交付包内审核/回滚 → 上层刷新真实 diff 供给与状态栏
   appliedDiffPaths?: string[] // P2 Flow 6：真实 diff 项已在磁盘（回滚入口，不提供重复 apply）
+  // ADR-028（Flow 4 S11）：安装预览的环境探测（node_modules 已存在 → 跳过安装）
+  hasNodeModules?: boolean
+  packageManager?: 'npm' | 'pnpm' | 'yarn'
 }) {
   const [tab, setTab] = useState<'project' | 'output'>('project')
   // 2026-08-04 UX 修复：文件树折叠真实化（原 onToggle 空函数——折叠按钮可见但无效）
@@ -109,6 +114,8 @@ export default function OutputPanel({
             onConfirmed={onConfirmed}
             onChangeSetChange={onChangeSetChange}
             appliedPaths={appliedDiffPaths}
+            hasNodeModules={hasNodeModules}
+            packageManager={packageManager}
           />
         ) : activePath ? (
           <Editor
@@ -129,6 +136,8 @@ export default function OutputPanel({
             onConfirmed={onConfirmed}
             onChangeSetChange={onChangeSetChange}
             appliedPaths={appliedDiffPaths}
+            hasNodeModules={hasNodeModules}
+            packageManager={packageManager}
           />
         )}
       </div>

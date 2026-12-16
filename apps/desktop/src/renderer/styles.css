@@ -2790,3 +2790,56 @@ models*/model-btn/hint/
   cursor: pointer;
   font-size: var(--nf-font-sm);
 }
+
+/* ADR-028（Flow 4 S11/S12）：安装预览区块——交付包完成态的一键安装并预览 */
+.nf-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nf-space-2);
+}
+.nf-preview__text {
+  font-size: var(--nf-font-sm);
+  color: var(--nf-text-dim);
+}
+.nf-preview__text--ok {
+  color: var(--nf-cyan);
+}
+.nf-preview__btn {
+  padding: 4px 12px;
+  border-radius: var(--nf-radius-sm);
+  border: 1px solid var(--nf-border);
+  background: transparent;
+  color: var(--nf-text);
+  font-size: var(--nf-font-sm);
+  cursor: pointer;
+}
+.nf-preview__btn:hover {
+  border-color: var(--nf-text-dim);
+}
+.nf-preview__btn--primary {
+  border-color: var(--nf-accent-strong);
+  background: var(--nf-accent-strong);
+  color: #fff;
+}
+.nf-preview__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--nf-amber);
+  font-size: var(--nf-font-sm);
+}
+.nf-preview__details {
+  flex-basis: 100%;
+  font-size: var(--nf-font-sm);
+  color: var(--nf-text-dim);
+}
+.nf-preview__details pre {
+  max-height: 200px;
+  overflow-y: auto;
+  padding: var(--nf-space-2);
+  border-radius: var(--nf-radius-sm);
+  background: var(--nf-bg-elevated);
+  font-family: var(--nf-font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+}

@@ -963,9 +963,16 @@ export default function MainWorkspace({
   }
   // ticket 12 ContextEngine：项目顶层文件 → @mention 列表（真实数据，替换 demo）
   const [projectFiles, setProjectFiles] = useState<string[]>([])
+  // ADR-028（Flow 4 S11）：安装预览的环境探测——node_modules 存在则跳过安装；
+  // 锁文件决定包管理器命令（无锁文件默认 npm）。随项目滚动/写入刷新。
+  const [installEnv, setInstallEnv] = useState<{
+    hasNodeModules: boolean
+    packageManager: 'npm' | 'pnpm' | 'yarn'
+  }>({ hasNodeModules: false, packageManager: 'npm' })
   useEffect(() => {
     if (!rootPath) {
       setProjectFiles([])
+      setInstallEnv({ hasNodeModules: false, packageManager: 'npm' })
       return
     }
     void window.neonforge.workspace
@@ -973,7 +980,16 @@ export default function MainWorkspace({
       .then((entries) =>
         setProjectFiles(entries.filter((e) => e.kind === 'file').map((e) => e.name)),
       )
-  }, [rootPath])
+    // 环境探测走主进程 install:env——listDir 过滤 node_modules（目录白名单不含它），
+    // renderer 看不到该目录（2026-12-01 审计 P2 的同一过滤在 workspace.Ignore 里）。
+    void window.neonforge.install?.env(rootPath).then((r) => {
+      if (!r?.ok) return
+      setInstallEnv({
+        hasNodeModules: !!r.hasNodeModules,
+        packageManager: r.packageManager ?? 'npm',
+      })
+    })
+  }, [rootPath, fileTreeRefreshKey])
   useEffect(() => {
     if (realChanges.length === 0) return
     setDeliveryPkg((prev) => ({
@@ -1190,6 +1206,8 @@ export default function MainWorkspace({
         onConfirmed={handleConfirmClosed}
         onRerun={(prompt) => setRerunRequest(prompt)}
         fileTreeRefreshKey={fileTreeRefreshKey}
+        hasNodeModules={installEnv.hasNodeModules}
+        packageManager={installEnv.packageManager}
         // P2 Flow 6（ADR-026）：交付包内审核/回滚 → 重取真实 diff + 刷新状态栏待审核计数
         onChangeSetChange={() => {
           setChangeSetEpoch((n) => n + 1)
