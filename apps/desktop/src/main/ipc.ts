@@ -34,6 +34,7 @@ import { getPermissionRulesStore } from './permissionRulesStore.instance.js'
 import { getTrustPolicyStore } from './trustPolicyStore.instance.js'
 import { registerLspTools, lsp, isLspServerAvailable } from './lsp.js'
 import { context } from './context.js'
+import { detectEnvironment } from './envManager.js'
 import { buildStandardPrefix, planPreheat, prefixCache, preheating } from './preheat.js'
 import { initPlugins, pluginRegistry, setPluginTimelineSink } from './pluginSystem.js'
 import { compaction } from './compact.js'
@@ -813,6 +814,23 @@ export function registerIpc(): void {
   ipcMain.handle('changeset:clear', (_e, sessionId: string) => {
     const valid = validateIpc(sessionId, IPC_SCHEMAS.sessionId)
     if (valid.ok) getChangeSetService().clear(sessionId)
+  })
+
+  // ADR-028（Flow 4 S11）：安装预览环境探测（只读——node_modules 是否存在 / 包管理器）。
+  // 复用 envManager.detectEnvironment（同一事实源，不重复实现探测逻辑）。
+  ipcMain.handle('install:env', (_e, rootPath: string) => {
+    const valid = validateIpc(rootPath, IPC_SCHEMAS.sessionId)
+    if (!valid.ok) return { ok: false, error: '缺少 rootPath' }
+    try {
+      const env = detectEnvironment(rootPath)
+      return {
+        ok: true,
+        hasNodeModules: env.hasNodeModules,
+        packageManager: (env.packageManager || 'npm') as 'npm' | 'pnpm' | 'yarn',
+      }
+    } catch {
+      return { ok: true, hasNodeModules: false, packageManager: 'npm' }
+    }
   })
 
   // ADR-027（Flow 8 应用生命周期）：上次项目 / 崩溃恢复 / 退出确认

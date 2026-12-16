@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AcceptanceRecord, DeliveryPackage, GateResult } from './types'
 import { parseDiffLines, type DiffLine } from './diffRender'
+import { PreviewPanel } from './PreviewPanel'
 import { IconCheck, IconClock, IconFile, IconRotateCcw, IconX } from './icons'
 
 // 交付包视图（ticket 05）：产物 + 验收对照 + 下一步/指导——「问题已解决」的可验证呈现
@@ -14,6 +15,8 @@ export default function DeliveryPanel({
   onConfirmed,
   onChangeSetChange,
   appliedPaths,
+  hasNodeModules,
+  packageManager,
 }: {
   pkg: DeliveryPackage | null
   sessionId?: string
@@ -25,6 +28,9 @@ export default function DeliveryPanel({
   // P2 Flow 6：真实 diff 供给的项已在磁盘（状态 applied）——diff 卡默认显示「已应用 + 回滚」，
   // 绝不显示「接受并写入」（否则会把已落盘内容再应用一次）。
   appliedPaths?: string[]
+  // ADR-028（Flow 4 S11）：安装预览环境探测
+  hasNodeModules?: boolean
+  packageManager?: 'npm' | 'pnpm' | 'yarn'
 }) {
   const [items, setItems] = useState(pkg?.acceptance ?? [])
   const [status, setStatus] = useState<'delivered' | 'closed'>(
@@ -761,6 +767,19 @@ export default function DeliveryPanel({
           </ul>
         </section>
       )}
+
+      {/* ADR-028（Flow 4 S11）：交付包完成态 → 一键安装并预览（仅未关闭且有产物时出现） */}
+      {status !== 'closed' && rootPath && pkg.artifacts.length > 0 ? (
+        <section className="nf-delivery__block nf-delivery__preview">
+          <h4>安装与预览</h4>
+          <PreviewPanel
+            rootPath={rootPath}
+            sessionId={sessionId}
+            hasNodeModules={hasNodeModules}
+            packageManager={packageManager}
+          />
+        </section>
+      ) : null}
 
       {pkg.rerunLabel && (
         <button

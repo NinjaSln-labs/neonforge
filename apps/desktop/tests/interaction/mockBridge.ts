@@ -172,6 +172,8 @@ export interface MockBridgeOptions {
   queueEntries?: Array<Record<string, unknown>>
   /** 2026-12-15：queue.start 入参记录（handle.queueStartCalls 读取；默认开） */
   captureQueueStart?: boolean
+  /** ADR-028（Flow 4 S11）：install:env 返回值（node_modules/包管理器探测） */
+  installEnv?: { hasNodeModules: boolean; packageManager: 'npm' | 'pnpm' | 'yarn' }
 }
 
 export interface MockBridgeHandle {
@@ -245,6 +247,7 @@ interface Spec {
   captureQueueStart: boolean
   changeSet: unknown
   captureChangeSetReview: boolean
+  installEnv: { hasNodeModules: boolean; packageManager: 'npm' | 'pnpm' | 'yarn' }
 }
 
 export async function installMockBridge(
@@ -290,6 +293,7 @@ export async function installMockBridge(
     captureAcceptanceMark: opts.captureAcceptanceMark ?? false,
     changeSet: opts.changeSet ?? null,
     captureChangeSetReview: opts.captureChangeSetReview ?? false,
+    installEnv: opts.installEnv ?? { hasNodeModules: false, packageManager: 'npm' },
   }
 
   const source = buildInitSource(spec, opts)
@@ -486,6 +490,9 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
         window.__nfCancelStreamCalls = (window.__nfCancelStreamCalls || 0) + 1
         return { ok: true, cancelled: true }
       },
+    },
+    install: {
+      env: async () => ({ ok: true, ...${json(spec.installEnv)} }),
     },
     delivery: {
       applyDiff: async () => ({ ok: true, file: '/test/a.txt' }),

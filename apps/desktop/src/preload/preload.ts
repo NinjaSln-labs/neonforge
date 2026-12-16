@@ -390,6 +390,16 @@ contextBridge.exposeInMainWorld('neonforge', {
     // ticket 14 可撤销：停止当前活动命令（bash 高危——任何时刻可停）
     cancel: () => ipcRenderer.invoke('tools:cancel') as Promise<{ ok: boolean; error?: string }>,
   },
+  // ADR-028（Flow 4 S11）：安装预览环境探测（只读；node_modules / 包管理器）
+  install: {
+    env: (rootPath: string) =>
+      ipcRenderer.invoke('install:env', rootPath) as Promise<{
+        ok: boolean
+        error?: string
+        hasNodeModules?: boolean
+        packageManager?: 'npm' | 'pnpm' | 'yarn'
+      }>,
+  },
   // D3（ADR-005）：PlannedFiles 三件套契约（权威在 main——落盘 userData；取代 files-approved/-reset）
   plannedFiles: {
     load: () => ipcRenderer.invoke('planned-files:load') as Promise<PlannedFilesPayload>,

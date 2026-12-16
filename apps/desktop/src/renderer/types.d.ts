@@ -460,6 +460,15 @@ export interface NeonForgeBridge {
   }
   /** ADR-027（Flow 8 应用生命周期）：崩溃恢复 / 上次项目 / 退出确认。
    *  可选通道——视觉页/旧 bridge 可能没有；渲染层必须容错降级（不自动恢复）。 */
+  /** ADR-028（Flow 4 S11）：安装预览环境探测（只读） */
+  install?: {
+    env: (rootPath: string) => Promise<{
+      ok: boolean
+      error?: string
+      hasNodeModules?: boolean
+      packageManager?: 'npm' | 'pnpm' | 'yarn'
+    }>
+  }
   lifecycle?: {
     status: () => Promise<{ crashed: boolean; lastRoot: string | null }>
     setLastRoot: (root: string | null) => Promise<unknown>
