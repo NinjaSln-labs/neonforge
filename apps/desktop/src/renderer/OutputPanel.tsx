@@ -6,6 +6,7 @@ import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import FileTree from './FileTree'
 import DeliveryPanel from './DeliveryPanel'
 import type { DeliveryPackage } from './types'
+import { PageGridView, ViewSwitch, type ProjectView } from './PageGridView'
 
 // 2026-08-03 v30 D3：Monaco 本地打包（@monaco-editor/react 默认 CDN 加载——离线空白；改为本地 monaco-editor 包 + vite worker）
 // 只读查看器：TS worker 足够；其他语言回退 editor worker
@@ -53,6 +54,8 @@ export default function OutputPanel({
   packageManager?: 'npm' | 'pnpm' | 'yarn'
 }) {
   const [tab, setTab] = useState<'project' | 'output'>('project')
+  // ADR-029（非技术视图）：工程 Tab 内的代码/页面视图切换（组件态——不持久化）
+  const [projectView, setProjectView] = useState<ProjectView>('code')
   // 2026-08-04 UX 修复：文件树折叠真实化（原 onToggle 空函数——折叠按钮可见但无效）
   const [treeCollapsed, setTreeCollapsed] = useState(false)
 
@@ -75,10 +78,31 @@ export default function OutputPanel({
             产物
           </button>
         </div>
+        {tab === 'project' ? <ViewSwitch view={projectView} onChange={setProjectView} /> : null}
       </header>
       {/* 双渲染 + 隐藏切换（保持组件状态——打勾/已关闭不因切 Tab 丢失） */}
       {/* 2026-08-04 授权架构重构：工程 tab 内查看文件——点击文件留在工程 tab 右侧看内容（原跳产物区——用户无法看真实文件内容根因） */}
-      <div style={{ display: tab === 'project' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
+      {/* ADR-029：页面视图在工程 Tab 内替换「文件树 + 查看器」（选中文件后可切回代码视图查看） */}
+      {tab === 'project' && projectView === 'pages' ? (
+        <div style={{ display: 'flex', flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          <PageGridView
+            rootPath={rootPath}
+            sessionId={sessionId}
+            refreshKey={fileTreeRefreshKey}
+            onOpenFile={(p) => {
+              onOpenFile(p)
+              setProjectView('code')
+            }}
+          />
+        </div>
+      ) : null}
+      <div
+        style={{
+          display: tab === 'project' && projectView === 'code' ? 'flex' : 'none',
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
         <FileTree
           rootPath={rootPath}
           selectedPath={activePath}

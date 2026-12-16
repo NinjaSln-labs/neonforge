@@ -513,7 +513,12 @@ Diff 审核的默认入口。搭档修改完成后先展示改动摘要，而非
 
 ---
 
-## 13. PageCard（页面卡片，非技术视图专用）
+## 13. PageCard（页面卡片，非技术视图专用）——**已实现（2026-12-16，ADR-029）**
+
+> 实现：`src/renderer/PageGridView.tsx` + `pageCards.ts`（纯映射）。入口 = 工程 Tab 内的
+> `nf-viewswitch`（§15 Switch，代码/页面视图）；数据源 = `workspace.listDir`（根 + 一层子目录 HTML）+
+> `workspace.readFile`（<title>）+ `changeset.list`（蓝点 = applied/pending）。零新 IPC、零模型依赖。
+> 空态如实显示「还没有页面」。规格正文保留如下。
 
 ### 结构
 
