@@ -384,4 +384,34 @@ describe('ChangeSetService（BC-10 持久化 + 基线校验）', () => {
       expect(next.items.find((i) => i.path === f2)?.status).toBe('pending')
     })
   })
+
+  // ADR-027（Flow 8 退出确认）：pending 项跨会话汇总——退出是全局动作，不能只看当前会话。
+  describe('ChangeSetService（ADR-027 pendingCount 跨会话计数）', () => {
+    function pendingFile(session: string, name: string): void {
+      const file = path.join(proj, name)
+      writeFileSync(file, 'before\n', 'utf-8')
+      writeFileSync(file, 'after\n', 'utf-8')
+      svc.recordMutation(session, file, { content: 'before\n' }, true)
+    }
+
+    it('无变更集 → 0；applied 项不计；多个会话的 pending 项相加', () => {
+      expect(svc.pendingCount()).toBe(0)
+      const applied = path.join(proj, 'applied.txt')
+      writeFileSync(applied, 'a\n', 'utf-8')
+      writeFileSync(applied, 'b\n', 'utf-8')
+      svc.recordMutation('s-applied', applied, { content: 'a\n' }, false) // 一体式 applied
+      expect(svc.pendingCount()).toBe(0)
+
+      pendingFile('s-a', 'p-a.txt')
+      pendingFile('s-b', 'p-b.txt')
+      pendingFile('s-b', 'p-c.txt')
+      expect(svc.pendingCount()).toBe(3)
+
+      // 确认保留一处 → 计数减一（退出确认只提醒真正未决的改动）
+      const itemA = svc.get('s-a')?.items[0]
+      const r = svc.review('s-a', itemA!.id, 'approved')
+      expect(r.ok).toBe(true)
+      expect(svc.pendingCount()).toBe(2)
+    })
+  })
 })

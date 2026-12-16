@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import ConfigPage from './ConfigPage'
 import StartPage from './StartPage'
 import MainWorkspace from './MainWorkspace'
+import { QuitConfirm } from './QuitConfirm'
 import { clearSession } from './sessionStore'
 import { saveProblems } from './problemStore'
 
@@ -12,6 +13,8 @@ type Screen = 'boot' | 'config' | 'start' | 'workspace' | 'new-project'
 export default function App() {
   const [screen, setScreen] = useState<Screen>('boot')
   const [rootPath, setRootPath] = useState<string | null>(null)
+  // ADR-027（Flow 8）：本次启动是否为崩溃后自动恢复（工作区顶部显示一次性恢复条）
+  const [recovered, setRecovered] = useState(false)
   // 2026-08-04 启动页方案 A：启动页输入/点选的问题 → 进入工作区后自动发送首句（initialPrompt）。
   // 2026-12-14 真机修复（long-second-task-isolation 隔离探针 FAIL 根因）：**一次性消费**——
   // 该值只属于「启动页首句」，ConversationPanel 每次重挂载（新问题 chatKey+1/面板恢复）都会
@@ -38,8 +41,26 @@ export default function App() {
     }
     void bridge.config
       .hasKey()
-      .then((v) => {
-        if (mounted) setScreen(v ? 'start' : 'config')
+      .then(async (v) => {
+        if (!mounted) return
+        if (!v) {
+          setScreen('config')
+          return
+        }
+        // ADR-027（Flow 8）：崩溃后启动且上次项目目录仍在 → 自动恢复到工作区。
+        // 恢复失败（无该通道/目录已删/读取异常）一律回落启动页——自动恢复不得造假跳转。
+        try {
+          const s = await bridge.lifecycle?.status?.()
+          if (mounted && s?.crashed && s.lastRoot) {
+            setRootPath(s.lastRoot)
+            setRecovered(true)
+            setScreen('workspace')
+            return
+          }
+        } catch (err) {
+          console.error('[App] lifecycle.status failed', err)
+        }
+        if (mounted) setScreen('start')
       })
       .catch((err) => {
         console.error('[App] hasKey failed', err)
@@ -50,6 +71,15 @@ export default function App() {
     }
   }, [])
 
+  // ADR-027：项目切换上报「上次项目」（null = 回到启动页/未打开）。
+  // 恢复启动时同样上报（值不变）——语义一致，无需特判。
+  useEffect(() => {
+    if (screen !== 'workspace' && screen !== 'start') return
+    void window.neonforge.lifecycle
+      ?.setLastRoot?.(screen === 'workspace' ? rootPath : null)
+      .catch((err) => console.error('[App] lifecycle.setLastRoot failed', err))
+  }, [screen, rootPath])
+
   const openExisting = async () => {
     const path = await window.neonforge.workspace.openFolder()
     if (!path) return
@@ -57,18 +87,27 @@ export default function App() {
     setScreen('workspace')
   }
 
-  if (screen === 'boot') return <div className="nf-app" />
+  // ADR-027：退出确认层挂在**所有屏幕**（启动页/配置页上退出同样要确认——
+  // 拦截发生在主进程，渲染层任何一屏都必须有监听者，否则确认请求无人应答、退出被卡住）。
+  const withQuitConfirm = (content: ReactNode) => (
+    <>
+      {content}
+      <QuitConfirm />
+    </>
+  )
+
+  if (screen === 'boot') return withQuitConfirm(<div className="nf-app" />)
 
   if (screen === 'config') {
-    return (
+    return withQuitConfirm(
       <div className="nf-app nf-app--config">
         <ConfigPage onDone={() => setScreen('start')} />
-      </div>
+      </div>,
     )
   }
 
   if (screen === 'start') {
-    return (
+    return withQuitConfirm(
       <div className="nf-app nf-app--start">
         <StartPage
           onOpenProject={(prefill) => {
@@ -84,14 +123,16 @@ export default function App() {
             setScreen('workspace')
           }}
         />
-      </div>
+      </div>,
     )
   }
 
   if (screen === 'workspace') {
-    return (
+    return withQuitConfirm(
       <MainWorkspace
         rootPath={rootPath ?? null}
+        recovered={recovered}
+        onRecoveredDismiss={() => setRecovered(false)}
         onBackStart={() => {
           setRootPath(null)
           setScreen('start')
@@ -99,7 +140,7 @@ export default function App() {
         onKeyExpired={() => setScreen('config')}
         onProjectCreated={(p) => setRootPath(p)}
         initialPrompt={prefillPrompt}
-      />
+      />,
     )
   }
 

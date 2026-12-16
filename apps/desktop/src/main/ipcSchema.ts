@@ -367,6 +367,21 @@ export const IPC_SCHEMAS = {
     },
     required: ['path', 'rootPath'],
   },
+  // ADR-027（Flow 8）：上次项目上报（null = 回到启动页/未打开）
+  lifecycleLastRoot: {
+    type: 'object',
+    properties: {
+      root: { type: 'string', minLength: 1, maxLength: 4000, nullable: true },
+    },
+    required: ['root'],
+  },
+  lifecycleQuitConfirm: {
+    type: 'object',
+    properties: {
+      quit: { type: 'boolean' },
+    },
+    required: ['quit'],
+  },
   // P1-04 收尾：工作区/网关/日志入口的结构校验
   gatewayValidate: {
     type: 'object',

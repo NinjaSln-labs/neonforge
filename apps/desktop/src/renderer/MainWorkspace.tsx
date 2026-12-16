@@ -446,12 +446,17 @@ export default function MainWorkspace({
   onKeyExpired,
   onProjectCreated,
   initialPrompt,
+  recovered,
+  onRecoveredDismiss,
 }: {
   rootPath: string | null
   onBackStart: () => void
   onKeyExpired: () => void
   onProjectCreated?: (path: string) => void
   initialPrompt?: string // 2026-08-04 启动页方案 A：进入工作区预填对话输入框（不自动发送）
+  /** ADR-027（Flow 8）：崩溃后启动自动恢复——顶部一次性恢复条 */
+  recovered?: boolean
+  onRecoveredDismiss?: () => void
 }) {
   const [chatTab, setChatTab] = useState<'chat' | 'tasks'>('chat')
   // P1 修复：会话 ID 由工作区持有（Tab 切换会卸载对话面板——不得每次重挂载生成新会话导致台账/验收/变更集失联）
@@ -1058,6 +1063,7 @@ export default function MainWorkspace({
       {/* 中：对话区（核心，最大）——对话 / 任务 Tabs */}
       <aside className="nf-panel nf-panel--center">
         <header className="nf-panel__header">
+          {' '}
           <div className="nf-tabs">
             <button
               type="button"
@@ -1093,6 +1099,20 @@ export default function MainWorkspace({
             </button>
           </div>
         </header>
+        {/* ADR-027（Flow 8）：崩溃后启动自动恢复的一次性提示条——说明「你现在在哪」，
+            可关闭（不阻断使用）。恢复内容本身由 ADR-013 会话快照按 rootPath 键重建。 */}
+        {recovered ? (
+          <div className="nf-recovery" role="status" aria-label="恢复提示">
+            <span className="nf-recovery__text">已恢复到上次意外关闭之前的位置</span>
+            <button
+              type="button"
+              className="nf-recovery__dismiss"
+              onClick={() => onRecoveredDismiss?.()}
+            >
+              知道了
+            </button>
+          </div>
+        ) : null}
         {/* 2026-08-04 UX 修复：0-1 交付流面板移出滚动容器（原在 .nf-panel__body 内被对话内容滚出视口）
             2026-08-07 无阶段重构 S4：阶段卡/推进按钮删除 → 目标确认卡 + 执行确认卡（无阶段交互）
             2026-08-07 无阶段修复（用户「最上面的那块都不需要了」）：dock 顶部全清——GoalCard/执行确认卡都删除，

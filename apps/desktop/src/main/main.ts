@@ -13,6 +13,8 @@ import { TEST_HOOKS } from './testHooks.js'
 import { configStore } from './configStore.js'
 import { setTimelineUserData, drainTimelineDlq, drainTimelineOutbox } from './timelineLogger.js'
 import { drainStateTransactions } from './stateTransaction.instance.js'
+import { getLifecycleStore } from './lifecycleStore.instance.js'
+import { getQuitGuard } from './quitGuard.instance.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -43,6 +45,9 @@ const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
   app.quit()
 } else {
+  // ADR-027（Flow 8）：崩溃标记判定——本次是否由上次异常退出（SIGKILL/崩溃）遗留。
+  // 必须在拿到单实例锁之后（第二实例不得判定/改写共享状态）。
+  getLifecycleStore().beginRun()
   // P1-02：重放必须在拿到单实例锁之后——第二个实例不得改写/删除共享日志文件
   // ① 跨存储事务 WAL：先补状态写入与领域事件（事件进入 timeline outbox）
   try {
@@ -119,6 +124,10 @@ if (!gotTheLock) {
 
     // 2026-11-24 审计（Electron 加固）：产品是本地工作台，渲染进程无需打开新窗口/跳站外 URL——
     // 一律拒绝（外链交给系统浏览器由用户判断）；应用内导航只允许开发服务器或打包渲染页。
+    // ADR-027（Flow 8）：有未决改动时拦截关窗——确认层弹在窗口上（关掉窗口后再拦已无处显示）。
+    win.on('close', (event) => {
+      getQuitGuard().onWindowClose(event)
+    })
     win.webContents.setWindowOpenHandler(({ url }) => {
       // 外链交给系统浏览器；打不开（无默认浏览器/被拦截）不阻断应用——用户仍可复制链接
       if (/^https?:\/\//.test(url)) void shell.openExternal(url).catch(() => {})
@@ -171,7 +180,11 @@ if (!gotTheLock) {
 
   // 2026-08-05 用户反馈 1（服务反复起/端口冲突）：app 退出时清理所有 bash 子进程
   // （模型起的 dev server 是 detached 进程组——exec 时代残留孤儿 → 下次会话端口被占 → 模型反复换端口）
-  app.on('before-quit', () => {
+  // ADR-027（Flow 8）：先过退出确认守卫——有未决改动且用户取消时应用要继续运行，
+  // 子进程也不能在这一刻被杀（否则「取消关闭」之后搭档的后台服务全没了）。
+  app.on('before-quit', (event) => {
+    getQuitGuard().onBeforeQuit(event)
+    if (event.defaultPrevented) return
     killAllSubprocesses()
     stopAllServices() // 2026-08-06 服务生命周期独立
     getMcpManager().closeAll() // BC-13：MCP 外部进程随应用关闭清理
@@ -180,6 +193,7 @@ if (!gotTheLock) {
 
   // 2026-08-05：外部终止（SIGTERM——playwright close/系统关闭）不走 before-quit——兜底清理
   process.on('SIGTERM', () => {
+    getLifecycleStore().markCleanExit() // ADR-027：系统终止 = 正常退出（下次启动不自动恢复）
     killAllSubprocesses()
     stopAllServices() // 2026-08-06 服务生命周期独立
     getMcpManager().closeAll()

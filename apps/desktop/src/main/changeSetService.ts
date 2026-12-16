@@ -108,6 +108,17 @@ export class ChangeSetService {
     return this.loadAll().sets[sessionId] ?? null
   }
 
+  /** ADR-027（Flow 8 退出确认）：全部会话中 pending 项总数（跨项目——应用退出是全局动作）。
+   *  数据源同状态栏「待审核」：生产上是 strict 档写后待确认（ADR-026）。 */
+  pendingCount(): number {
+    const sets = this.loadAll().sets
+    let n = 0
+    for (const id of Object.keys(sets)) {
+      n += sets[id]?.items?.filter((i) => i.status === 'pending').length ?? 0
+    }
+    return n
+  }
+
   list(sessionId: string): ChangeSet | null {
     return this.get(sessionId)
   }

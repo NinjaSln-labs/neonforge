@@ -719,6 +719,7 @@ describe('TIMELINE_EVENT_SPECS 注册表遍历（事件 schema 自洽）', () =>
     'completion',
     'gate',
     'protocol',
+    'lifecycle',
   ])
   const VALID_ROLES = new Set(['user', 'assistant', 'system', 'tool'])
   const entries = Object.entries(TIMELINE_EVENT_SPECS)
