@@ -302,6 +302,15 @@
 | 快照 v3 往返与 v1/v2 兼容（旧会话永不自动确认）                                             | `taskSnapshot.test.ts`（v3 roundtrip / v1 v2 SUPPORTED / 损坏 quickAuthorization 拒绝）                                                      | ✅   |
 | 真机双机验证（真实网关）：轻 21s 零卡自动收口 / 重 90–189s 两卡 / 「先给我方案」覆盖 35–52s | `write-single` / `long-refactor-module` / `plan-first-override`（Linux 本机 + Mac LAN 直连 magpie，数据见 ADR-023 验证节）                   | ✅   |
 
+## 表 18：入库前脱敏闸 ↔ 测试（ADR-034，2026-12-17）
+
+| 功能                                                             | 覆盖测试                                                                                     | 判定 |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---- |
+| 凭据值与私钥块拦下（已知前缀令牌 / Bearer / 键值字面量）         | `python3 tools/desens-scan.py --selftest`（正例 9 全中）+ 临时仓库暂存真实形状凭据 → exit 1  | ✅   |
+| 环境变量引用与占位符不误报                                       | `--selftest` 负例 14 全不误报 + 全仓现存文件扫描 0 命中                                      | ✅   |
+| 只扫暂存新增行；删除行不触发；豁免文件跳过；git 失败 fail-closed | `--selftest` diff 解析断言 + 临时仓库（旧凭据未动 / 豁免文件 / 非 git 目录 exit 2）          | ✅   |
+| pre-commit 与 CI 接线                                            | `lefthook.yml` `desens-scan` 命令 + `.github/workflows/qa.yml` quality job `--selftest` 步骤 | ✅   |
+
 ## L5 视觉基线纪律（K8）
 
 - 2026-11-17 macOS 宿主全量 **37/37** 通过并更新基线（trust-ladder、settings、delivery、toolcalls 7 张）；WSL/Linux 不复现像素，不更新基线。

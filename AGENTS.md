@@ -4,8 +4,8 @@
 
 ## 通用规则
 
-1. 凭据只引用环境变量或本机凭据文件路径，不写值（防入库泄密）。
-2. 提交用 Conventional Commits（`feat` / `fix` / `docs` / `test` / `refactor` / `chore` / `perf`）；走 lefthook → lint-staged（钩子与历史一致）。
+1. 凭据只引用环境变量或本机凭据文件路径，不写值（防入库泄密；pre-commit 由 `tools/desens-scan.py` 机械检查，见 ADR-034）。
+2. 提交用 Conventional Commits（`feat` / `fix` / `docs` / `test` / `refactor` / `chore` / `perf`）；走 lefthook → lint-staged + desens-scan（钩子与历史一致）。
 3. 单步预计超过 60s 时中途报告进度（防会话假死）。
 4. 测试与回归遵守硬闸 ADR-012（测完再修 / p000127；防测中改码与擅自开修）。正文：`docs/decisions/012-test-batch-then-fix.md`。
 5. 工具私货目录（如 `.cursor/rules`）只写一行指针到本文件（全 agent 入口在此）。
