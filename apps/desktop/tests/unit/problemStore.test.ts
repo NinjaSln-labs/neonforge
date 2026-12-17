@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import {
   createProblem,
+  deriveProblemStatus,
   loadProblems,
   loadProblemsAuthoritative,
   saveProblems,
@@ -9,6 +10,7 @@ import {
   reopenProblemForRerun,
   PROBLEMS_KEY,
   PROBLEMS_MAX,
+  type ProblemFlowFacts,
 } from '../../src/renderer/problemStore'
 
 // localStorage 在 node 环境不存在——vitest jsdom/happy-dom 才提供；用 stub 模拟
@@ -31,9 +33,9 @@ function stubLocalStorage(): void {
 describe('problemStore（问题台账——创建/持久化）', () => {
   beforeEach(() => stubLocalStorage())
 
-  it('createProblem：标题截断 20 字 + status 执行中', () => {
+  it('createProblem：标题截断 20 字 + 初始 status 理解中（ADR-030）', () => {
     const p = createProblem('帮我整理 Downloads 里的发票和合同文件并分类归档到对应文件夹')
-    expect(p.status).toBe('executing')
+    expect(p.status).toBe('understanding')
     expect(p.title.length).toBeLessThanOrEqual(21) // 20 + …
     expect(p.title.endsWith('…')).toBe(true)
     expect(p.id).toMatch(/^p\d+$/)
@@ -46,7 +48,7 @@ describe('problemStore（问题台账——创建/持久化）', () => {
     const loaded = loadProblems()
     expect(loaded).toHaveLength(1)
     expect(loaded[0].title).toBe('做一个旅行手册网页')
-    expect(loaded[0].status).toBe('executing')
+    expect(loaded[0].status).toBe('understanding')
   })
 
   it('loadProblems：空存储 → fallback', () => {
@@ -187,7 +189,7 @@ describe('问题会话快照（基线 §21 断点续做深度——2026-08-02 �
       const next = reopenProblemForRerun(old, { text: '做登录页', sessionId: 'sess-new', ...at })
       expect(next.sessionId).toBe('sess-new')
       expect(next.id).toBe('p42') // 同一问题实例（台账不新增）
-      expect(next.status).toBe('executing')
+      expect(next.status).toBe('understanding')
     })
 
     it('复跑 → 快照记录新目标且在待办末尾（保留既有待办，去重）', () => {
@@ -219,5 +221,84 @@ describe('问题会话快照（基线 §21 断点续做深度——2026-08-02 �
       const next = reopenProblemForRerun(old, { text: '做登录页', sessionId: 'sess-new', ...at })
       expect(next.updatedAtIso).toBe('2026-11-30T12:34:00.000Z')
     })
+  })
+})
+
+// 2026-12-17（ADR-030）：问题台账 7 态全部赋值——纯函数派生矩阵（每个状态都有真实流程事实入口）。
+describe('deriveProblemStatus（ADR-030 7 态派生）', () => {
+  const base: ProblemFlowFacts = {
+    closed: false,
+    failed: false,
+    pending: 'none',
+    working: false,
+    planConfirmed: false,
+    delivered: false,
+  }
+  const derive = (patch: Partial<ProblemFlowFacts>) => deriveProblemStatus({ ...base, ...patch })
+
+  it('理解中：刚创建/分析中（未确认方案、无待决策、无交付）', () => {
+    expect(derive({})).toBe('understanding')
+    expect(derive({ working: true })).toBe('understanding') // 分析中运行
+  })
+
+  it('方案待确认：pending=plan（方案卡在等用户）', () => {
+    expect(derive({ pending: 'plan', working: false })).toBe('awaiting-plan')
+  })
+
+  it('待你操作：授权卡 / 强制澄清 / 旧目标卡待决策', () => {
+    expect(derive({ pending: 'approval', planConfirmed: true, working: true })).toBe(
+      'awaiting-input',
+    )
+    expect(derive({ pending: 'system_clarify' })).toBe('awaiting-input')
+    expect(derive({ pending: 'goal' })).toBe('awaiting-input')
+  })
+
+  it('执行中：方案已确认（运行中或等待续跑）', () => {
+    expect(derive({ planConfirmed: true, working: true })).toBe('executing')
+    expect(derive({ planConfirmed: true, working: false })).toBe('executing')
+  })
+
+  it('已交付：交付包就绪（不依赖 planConfirmed）或解决确认卡待决策', () => {
+    expect(derive({ planConfirmed: true, delivered: true })).toBe('delivered')
+    expect(derive({ delivered: true })).toBe('delivered')
+    expect(derive({ pending: 'resolution', planConfirmed: true })).toBe('delivered')
+  })
+
+  it('运行中优先于交付包：已写入但回合未收口仍是执行中', () => {
+    expect(derive({ planConfirmed: true, working: true, delivered: true })).toBe('executing')
+  })
+
+  it('失败可恢复：最后回合失败（失败包出现）——优先于执行中/待决策/交付', () => {
+    expect(derive({ failed: true, planConfirmed: true, working: false })).toBe('failed-recoverable')
+    expect(derive({ failed: true, pending: 'plan' })).toBe('failed-recoverable')
+    expect(derive({ failed: true, delivered: true })).toBe('failed-recoverable')
+  })
+
+  it('已关闭：终态优先于一切（失败/待决策也不覆盖）', () => {
+    expect(derive({ closed: true })).toBe('closed')
+    expect(derive({ closed: true, failed: true, pending: 'plan' })).toBe('closed')
+  })
+
+  it('7 态全部可达（穷举矩阵覆盖 7 个输出——防收敛回 2 态）', () => {
+    const seen = new Set([
+      derive({}),
+      derive({ pending: 'plan' }),
+      derive({ pending: 'approval' }),
+      derive({ planConfirmed: true, working: true }),
+      derive({ delivered: true }),
+      derive({ closed: true }),
+      derive({ failed: true }),
+    ])
+    expect([...seen].sort()).toEqual(
+      [
+        'awaiting-input',
+        'awaiting-plan',
+        'closed',
+        'delivered',
+        'executing',
+        'failed-recoverable',
+        'understanding',
+      ].sort(),
+    )
   })
 })

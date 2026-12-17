@@ -4,7 +4,7 @@
 
 > 2026-08-07 重新生成——事件目录基于无阶段目标驱动领域模型（02 领域模型 / 04 战术设计）。
 > 替代旧六阶段版（ContextEngine/Compaction/AgentChain 等产品流水线事件）。
-> **事件名权威（2026-08-16 第 16 轮审计 #1，2026-12-05 计数刷新）**：事件注册表实现（`timeline.ts` TIMELINE_EVENT_SPECS——当前 **94 事件**，含 2026-12-05 ADR-023 新增 `task.quick_authorized` / `plan.auto_confirmed` / `plan.quick_fallback` / `quick.authorization_skipped` / `completion.quick_resolved` 共 5 条快速路径事件）为**事件名实现权威**；本文档为**语义视图**（触发时机/携带数据/消费方）——本文已按注册表补录全部实现事件（§1.3/§1.5/§1.6）并标注文档声明但注册表未实现事件的承接/别名——S1 扩展注册表（proposal/decision/completion/gate）时以注册表为准逐名登记。
+> **事件名权威（2026-08-16 第 16 轮审计 #1，2026-12-17 计数刷新）**：事件注册表实现（`timeline.ts` TIMELINE_EVENT_SPECS——当前 **96 事件**，含 2026-12-05 ADR-023 新增 `task.quick_authorized` / `plan.auto_confirmed` / `plan.quick_fallback` / `quick.authorization_skipped` / `completion.quick_resolved` 共 5 条快速路径事件，及 2026-12-17 ADR-030 新增 `task.started` / `task.written` 两条指标推导事件）为**事件名实现权威**；本文档为**语义视图**（触发时机/携带数据/消费方）——本文已按注册表补录全部实现事件（§1.3/§1.5/§1.6）并标注文档声明但注册表未实现事件的承接/别名——S1 扩展注册表（proposal/decision/completion/gate）时以注册表为准逐名登记。
 
 ---
 
@@ -12,18 +12,20 @@
 
 ### 1.1 确认点事件（Conversation BC——核心）
 
-| 事件                         | 触发时机                                                                                                                                    | 携带数据                 | 消费方                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------- |
-| `task.goal_proposed`         | 模型澄清后给出目标提议                                                                                                                      | taskId, goalText         | 确认卡渲染（UI）                                          |
-| `task.goal_confirmed`        | 用户点「确认目标」                                                                                                                          | taskId, goalText, source | 状态机（→goal-confirmed）、Timeline                       |
-| `task.goal_rejected`         | 用户点「重新描述」                                                                                                                          | taskId                   | 状态机（→clarifying）、模型（重新澄清）                   |
-| `task.execution_proposed`    | 模型给出执行方案（**历史——2026-08-16 起由 proposal.plan 替代**）                                                                            | taskId, plan, files      | 执行确认卡渲染（UI——2026-08-16 起为方案卡）               |
-| `task.execution_confirmed`   | 用户点「确认执行」（**历史——2026-08-16 起由 decision.resolved 替代**）                                                                      | taskId, source           | 状态机（→executing）、推进保障生效                        |
-| `task.execution_rejected`    | 用户点「修改方案」（**历史——2026-08-16 起由 decision.resolved（reject+RejectReason）替代**）                                                | taskId                   | 状态机（→goal-confirmed）、模型（改方案）                 |
-| `task.achievement_proposed`  | 模型汇报达成（**历史——2026-08-16 起由 proposal.completion 替代**）                                                                          | taskId, summary          | 达成确认卡渲染（UI——2026-08-16 起为解决确认卡，证据对账） |
-| `task.achievement_confirmed` | 用户点「已解决」（**历史——2026-08-16 起由 decision.resolved 替代**）                                                                        | taskId, source           | 状态机（→resolved）、推进保障释放                         |
-| `task.achievement_rejected`  | 用户点「还要改」（**历史——2026-08-16 起由 decision.resolved（reject+RejectReason）替代**）                                                  | taskId                   | 状态机（→executing 继续）                                 |
-| `task.resolved`              | 用户确认解决（**#1 承接标注：注册表未实现——S1 起由 `decision.resolved`（kind=resolution）承接任务收敛语义——task.resolved 为语义视图保留**） | taskId                   | 任务收敛、Timeline                                        |
+| 事件                               | 触发时机                                                                                                                                    | 携带数据                 | 消费方                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------- |
+| `task.goal_proposed`               | 模型澄清后给出目标提议                                                                                                                      | taskId, goalText         | 确认卡渲染（UI）                                          |
+| `task.goal_confirmed`              | 用户点「确认目标」                                                                                                                          | taskId, goalText, source | 状态机（→goal-confirmed）、Timeline                       |
+| `task.goal_rejected`               | 用户点「重新描述」                                                                                                                          | taskId                   | 状态机（→clarifying）、模型（重新澄清）                   |
+| `task.execution_proposed`          | 模型给出执行方案（**历史——2026-08-16 起由 proposal.plan 替代**）                                                                            | taskId, plan, files      | 执行确认卡渲染（UI——2026-08-16 起为方案卡）               |
+| `task.execution_confirmed`         | 用户点「确认执行」（**历史——2026-08-16 起由 decision.resolved 替代**）                                                                      | taskId, source           | 状态机（→executing）、推进保障生效                        |
+| `task.execution_rejected`          | 用户点「修改方案」（**历史——2026-08-16 起由 decision.resolved（reject+RejectReason）替代**）                                                | taskId                   | 状态机（→goal-confirmed）、模型（改方案）                 |
+| `task.achievement_proposed`        | 模型汇报达成（**历史——2026-08-16 起由 proposal.completion 替代**）                                                                          | taskId, summary          | 达成确认卡渲染（UI——2026-08-16 起为解决确认卡，证据对账） |
+| `task.achievement_confirmed`       | 用户点「已解决」（**历史——2026-08-16 起由 decision.resolved 替代**）                                                                        | taskId, source           | 状态机（→resolved）、推进保障释放                         |
+| `task.achievement_rejected`        | 用户点「还要改」（**历史——2026-08-16 起由 decision.resolved（reject+RejectReason）替代**）                                                  | taskId                   | 状态机（→executing 继续）                                 |
+| `task.resolved`                    | 用户确认解决（**#1 承接标注：注册表未实现——S1 起由 `decision.resolved`（kind=resolution）承接任务收敛语义——task.resolved 为语义视图保留**） | taskId                   | 任务收敛、Timeline                                        |
+| `task.started`（ADR-030 指标口径） | 用户消息发送并创建/复跑问题实例（`problem.created`/`problem.rerun` 同点）                                                                   | problemId, ?rerun        | 指标 JSONL 推导（07 §6）、台账                            |
+| `task.written`（ADR-030 指标口径） | 同一任务实例第一次 write/edit 成功（每任务实例一次；与 `task.files_produced` 的按文件增量语义不同）                                         | problemId, file          | 指标 JSONL 推导（07 §6）                                  |
 
 ### 1.2 计划清单事件（Workspace BC）
 
