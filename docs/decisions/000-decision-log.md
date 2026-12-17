@@ -43,3 +43,4 @@
 | 032 | `usage.period_closed` 周期结算：已结束自然月各关账一次（幂等持久化；启动/入账两触发点）                      | accepted | 2026-12-17 |
 | 033 | 授权票据 args 指纹（canonical JSON + djb2）：流式 tool-call 签票、`approved=true` 核销，防「批 A 跑 B」      | accepted | 2026-12-17 |
 | 034 | 入库前脱敏闸：`tools/desens-scan.py` 扫暂存新增行的凭据值/私钥块（白名单压误报），接 lefthook + CI selftest  | accepted | 2026-12-17 |
+| 035 | V2 收尾：CI darwin 冒烟（macos-latest 三 tsconfig + L1）；第二台物理 Mac 不可得；代码签名 #17 阻塞发布闸     | accepted | 2026-12-17 |

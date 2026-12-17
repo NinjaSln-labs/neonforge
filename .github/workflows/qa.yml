@@ -128,6 +128,35 @@ jobs:
       # 备注：L5 视觉回归建议本地跑（像素基线跨平台差异——Linux vs macOS 渲染不同）
       # 如需 CI 视觉：单独 job 用 ubuntu 生成/对比 Linux 基线（snapshots-linux）
 
+  # 多机 macOS 验证矩阵（2026-12-17 / ADR-035）：GitHub macos-latest（arm64）跑三 tsconfig + L1，
+  # 提供 darwin 平台编译/单测冒烟；完整 L3/L5/产品探针仍由本机 x86_64 Mac 手工同步验证。
+  # 不装 Electron 二进制 / Playwright（L1 不需要）。
+  macos-smoke:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install deps
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: 三 tsconfig 类型检查（darwin）
+        working-directory: apps/desktop
+        run: |
+          for cfg in tsconfig.json tsconfig.main.json tsconfig.tests.json; do
+            ./node_modules/.bin/tsc -p "$cfg" --noEmit
+          done
+
+      - name: L1 领域逻辑（darwin / Vitest）
+        working-directory: apps/desktop
+        run: npx vitest run
+
   # 性能回归门（2026-12-02 接入）。
   #
   # 2026-12-09 转硬门禁（观察期提前结束）。观察期为 continue-on-error + 2–3 周积累分布；
