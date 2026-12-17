@@ -51,6 +51,8 @@ import { getBudgetStore } from './budgetStore.instance.js'
 import { getPriceStore } from './priceStore.instance.js'
 import { getUsageStore } from './usageStore.instance.js'
 import { runUsagePeriodClose } from './usagePeriodClose.js'
+import { getApprovalTicketStore } from './approvalTicketStore.instance.js'
+import { argsFingerprint } from '../domain/approvalTicket.js'
 import { getAcceptanceStore } from './acceptanceStore.instance.js'
 import { getProblemLedgerStore } from './problemLedgerStore.instance.js'
 import {
@@ -83,6 +85,9 @@ export function registerIpc(): void {
   )
   initPlugins() // 08：注册内置扩展（生命周期钩子）
   registerLspTools(toolRegistry)
+  /** ADR-033：执行时需要授权票据的工具（与 tools:execute 的票据核验同一判据） */
+  const toolRequiresApprovalTicket = (name: string): boolean =>
+    toolRegistry.list().some((t) => t.name === name && t.requiresApproval)
   // BC-02：权限规则跨重启恢复（deny > allow > ask；IPC 保存后同步 registry）
   toolRegistry.setRules(getPermissionRulesStore().load())
   // BC-12：预算按自然月累计（周期预算语义；usage 台账本身保留全部历史）
@@ -499,8 +504,22 @@ export function registerIpc(): void {
           tools: opts.tools ?? false,
           messages: opts.messages,
           cancel: controller.signal,
-          onDelta: (chunk) =>
-            send(chunk.type, chunk.text, 'toolCall' in chunk ? chunk.toolCall : undefined),
+          onDelta: (chunk) => {
+            // ADR-033：模型流式 tool-call 是审批卡展示参数的 main 侧事实源——为需授权工具签发
+            // args 指纹票据；之后 tools:execute approved=true 必须消费一张指纹一致的票据。
+            if (
+              chunk.type === 'tool-call' &&
+              chunk.toolCall &&
+              toolRequiresApprovalTicket(chunk.toolCall.name)
+            ) {
+              getApprovalTicketStore().issue({
+                sessionId: opts.sessionId ?? null,
+                name: chunk.toolCall.name,
+                args: chunk.toolCall.args ?? {},
+              })
+            }
+            send(chunk.type, chunk.text, 'toolCall' in chunk ? chunk.toolCall : undefined)
+          },
           // BC-12：Provider 真实 usage → 本机用量台账（不含内容；sessionId 由 renderer 传入）
           // 2026-11-29：Provider 未返回 usage 时仍落一条「计量未知」条目（spec：缺少 usage → 标记 unknown）
           // 2026-11-30 全量审计 P1-7：判定与入账统一走 recordUsage（见下方共用实现）
@@ -1123,6 +1142,21 @@ export function registerIpc(): void {
       }
     }
   })
+  // ADR-033：UI 明示动作（安装预览 / 基准脚本）申请 args 指纹票据——执行时由 tools:execute 核销。
+  // 模型调用不走这里（票据由 main 在流式 tool-call 时自动签发，绑定展示给用户的 args）。
+  ipcMain.handle(
+    'approval:request-ticket',
+    (_e, opts: { name: string; args: Record<string, unknown>; sessionId?: string }) => {
+      const valid = validateIpc(opts, IPC_SCHEMAS.approvalTicketRequest)
+      if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+      const { fingerprint } = getApprovalTicketStore().issue({
+        sessionId: opts.sessionId ?? null,
+        name: opts.name,
+        args: opts.args ?? {},
+      })
+      return { ok: true, fingerprint }
+    },
+  )
   ipcMain.handle(
     'tools:execute',
     async (
@@ -1138,6 +1172,27 @@ export function registerIpc(): void {
     ) => {
       const valid = validateIpc(opts, IPC_SCHEMAS.toolsExecute)
       if (!valid.ok) return { ok: false, error: `参数校验失败：${valid.error}` }
+      // ADR-033：approved=true 只对「有匹配 args 指纹票据」的调用放行（防「批 A 跑 B」TOCTOU）。
+      if (opts.approved === true && toolRequiresApprovalTicket(opts.name)) {
+        const ticketOk = getApprovalTicketStore().consume({
+          sessionId: opts.sessionId ?? null,
+          name: opts.name,
+          args: opts.args ?? {},
+        })
+        if (!ticketOk) {
+          const fingerprint = argsFingerprint(opts.name, opts.args ?? {})
+          logTimeline({
+            session: opts.sessionId,
+            type: 'security.approval_ticket_denied',
+            role: 'system',
+            detail: { name: opts.name, fingerprint, reason: 'no-matching-approval-ticket' },
+          })
+          return {
+            ok: false,
+            error: `授权票据核验失败：「${opts.name}」本次参数与已展示/已申请的调用不一致（args 指纹不匹配）——未执行，请重新发起`,
+          }
+        }
+      }
       const res = await toolRegistry.execute(opts.name, opts.args ?? {}, {
         approved: opts.approved ?? false,
         approvalSource: opts.approvalSource,

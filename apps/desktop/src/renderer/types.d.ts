@@ -469,6 +469,14 @@ export interface NeonForgeBridge {
       packageManager?: 'npm' | 'pnpm' | 'yarn'
     }>
   }
+  /** ADR-033（V2）：授权票据——UI 明示动作执行 approved=true 前申请 args 指纹票据（可选通道，旧 bridge 容错） */
+  approval?: {
+    requestTicket: (
+      name: string,
+      args: Record<string, unknown>,
+      sessionId?: string,
+    ) => Promise<{ ok: boolean; fingerprint?: string; error?: string }>
+  }
   lifecycle?: {
     status: () => Promise<{ crashed: boolean; lastRoot: string | null }>
     setLastRoot: (root: string | null) => Promise<unknown>

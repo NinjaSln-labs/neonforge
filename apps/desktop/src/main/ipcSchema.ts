@@ -132,6 +132,16 @@ export const IPC_SCHEMAS = {
     },
     required: ['name'],
   },
+  // ADR-033：授权票据（UI 明示动作申请 args 指纹票据）
+  approvalTicketRequest: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', minLength: 1, maxLength: 200 },
+      args: { type: 'object' },
+      sessionId: { type: 'string' },
+    },
+    required: ['name'],
+  },
   // ADR-015：三档信任模式（main 持久化；非法模式在 IPC 边界拒绝）
   trustSet: {
     type: 'object',

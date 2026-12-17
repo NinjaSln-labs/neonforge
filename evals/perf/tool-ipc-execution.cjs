@@ -136,6 +136,14 @@ async function run(wc) {
         }
         return { type: typeof data, preview: String(data).slice(0, 160) };
       };
+      // ADR-033：approved=true 需 args 指纹票据（由 main 在流式 tool-call / approval:request-ticket 签发）
+      const requestTicket = async (name, args) => {
+        if (!bridge.approval || typeof bridge.approval.requestTicket !== 'function') {
+          throw new Error('window.neonforge.approval.requestTicket missing');
+        }
+        const r = await bridge.approval.requestTicket(name, args, opts.sessionId);
+        if (!r || !r.ok) throw new Error('approval ticket request failed: ' + ((r && r.error) || 'unknown'));
+      };
       const bench = async (name, makeArgs) => {
         const samples = [];
         const failures = [];
@@ -143,6 +151,12 @@ async function run(wc) {
         let firstData;
         const runOne = async (i, measured) => {
           const args = makeArgs(i, () => editState);
+          try {
+            await requestTicket(name, args);
+          } catch (e) {
+            failures.push({ i, error: String(e && e.message ? e.message : e) });
+            return;
+          }
           const s = performance.now();
           const result = await bridge.tools.execute(name, args, opts);
           const elapsed = performance.now() - s;
