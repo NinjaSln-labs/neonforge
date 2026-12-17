@@ -708,6 +708,37 @@ select:focus-visible,
 .nf-start__scene svg {
   color: var(--nf-accent);
 }
+/* ADR-031（V1.5 Flow 1）：输入少于 5 字/未识别意图 + 回车 → 输入框下方二选一芯片 */
+.nf-start__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+.nf-start__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  cursor: pointer;
+  background: var(--nf-bg-elevated);
+  border: 1px solid var(--nf-border);
+  color: var(--nf-text);
+  font-size: var(--nf-font-md);
+}
+.nf-start__chip:hover {
+  border-color: var(--nf-accent);
+  color: var(--nf-accent);
+}
+.nf-start__chip svg {
+  color: var(--nf-accent);
+}
+.nf-start__chip--primary {
+  border-color: var(--nf-accent);
+  background: var(--nf-accent-soft, rgba(99, 102, 241, 0.16));
+  font-weight: 600;
+}
 .nf-start__actions {
   margin-top: 28px;
   display: flex;
