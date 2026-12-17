@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/desktop/**'
       - 'evals/**'
+      - 'tools/**'
       - 'docs/**'
       - '*.md'
       - '.github/workflows/qa.yml'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'apps/desktop/**'
       - 'evals/**'
+      - 'tools/**'
       - 'docs/**'
       - '*.md'
       - '.github/workflows/qa.yml'
@@ -86,6 +88,12 @@ jobs:
           node apps/desktop/node_modules/prettier/bin/prettier.cjs --check "evals/**/*.{cjs,mjs,md}" || fail=1
           node --test evals/perf/test/*.test.mjs || fail=1
           exit $fail
+
+      # 脱敏闸自测（2026-12-17 / ADR-034）：pre-commit 钩子装在本机 .git/hooks，CI 不触发钩子——
+      # 这里跑 --selftest（正例全中 / 负例全不误报 / diff 解析），至少保证扫描器逻辑不坏。
+      - name: 脱敏闸自测（desens-scan --selftest）
+        working-directory: .
+        run: python3 tools/desens-scan.py --selftest
 
       # L1 领域逻辑（确定性——CI 必跑）
       - name: L1 领域逻辑（Vitest）

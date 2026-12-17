@@ -42,3 +42,4 @@
 | 031 | 启动页「<5 字 / 未识别意图 → 二选一芯片」（确定性分类 `startIntent.ts`；回车路径消歧，常驻按钮不变）         | accepted | 2026-12-17 |
 | 032 | `usage.period_closed` 周期结算：已结束自然月各关账一次（幂等持久化；启动/入账两触发点）                      | accepted | 2026-12-17 |
 | 033 | 授权票据 args 指纹（canonical JSON + djb2）：流式 tool-call 签票、`approved=true` 核销，防「批 A 跑 B」      | accepted | 2026-12-17 |
+| 034 | 入库前脱敏闸：`tools/desens-scan.py` 扫暂存新增行的凭据值/私钥块（白名单压误报），接 lefthook + CI selftest  | accepted | 2026-12-17 |

@@ -5,7 +5,7 @@
 ## 提交规范
 
 - **Conventional Commits**：`type(scope): subject`——feat / fix / docs / test / refactor / chore / perf
-- pre-commit（lefthook → lint-staged）自动跑 ESLint + Prettier，失败即阻断——不要 `--no-verify` 绕过
+- pre-commit（lefthook → lint-staged + desens-scan）自动跑 ESLint + Prettier + 暂存新增行凭据扫描（ADR-034），失败即阻断——不要 `--no-verify` 绕过
 - push 后 GitHub Actions 跑全量验证链（单元 / 双 tsc / 交互测试 / lint），CI 绿才算收口
 
 ## CI 红了的处理惯例
