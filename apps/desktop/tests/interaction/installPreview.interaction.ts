@@ -59,6 +59,16 @@ test('delivered 包 → 「一键安装并预览」出现；安装（无 node_mo
     () => (window as unknown as { __nfExecCalls: unknown[] }).__nfExecCalls,
   )
   expect(calls[0]).toMatchObject({ name: 'bash', args: { command: 'npm install' } })
+  // ADR-033：安装（approved=true）前必须向 main 申请 args 指纹票据（同一 bash 参数）
+  const ticketCalls = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __nfTicketCalls?: Array<{ name: string; args: { command?: string } }>
+        }
+      ).__nfTicketCalls ?? [],
+  )
+  expect(ticketCalls[0]).toMatchObject({ name: 'bash', args: { command: 'npm install' } })
   // 打开预览 → window.open 入参 =
   await page.getByRole('button', { name: '在浏览器中打开' }).click()
   await expect

@@ -494,6 +494,14 @@ function buildInitSource(spec: Spec, opts: MockBridgeOptions): string {
     install: {
       env: async () => ({ ok: true, ...${json(spec.installEnv)} }),
     },
+    // ADR-033：授权票据申请（mock 不校票据；记录调用供断言）
+    approval: {
+      requestTicket: async (name, args, sessionId) => {
+        window.__nfTicketCalls = window.__nfTicketCalls || []
+        window.__nfTicketCalls.push({ name, args, sessionId })
+        return { ok: true, fingerprint: 'mock' }
+      },
+    },
     delivery: {
       applyDiff: async () => ({ ok: true, file: '/test/a.txt' }),
       revertDiff: async () => ({ ok: true }),

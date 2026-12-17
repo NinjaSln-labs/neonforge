@@ -80,6 +80,8 @@ export type TimelineEventType =
   // 2026-11-30 全量审计 P1-5：自动批准（auto/未标注来源）的写入越出主进程可见边界被拦
   // （载荷：name/path/source/reason）——原实现只信 renderer 布尔，edit 在 main 无任何门控
   | 'security.auto_approval_boundary_denied'
+  // 2026-12-17 ADR-033：授权票据核验失败（approved=true 但无匹配 args 指纹票据）——「批 A 跑 B」被拦
+  | 'security.approval_ticket_denied'
   // —— Capability/Environment（06 §1.4）——
   | 'capability.checked' // 能力检查（载荷：capabilities/missing）
   | 'capability.ledger_updated' // Ledger 回填（载荷：capabilityId/ok——bash 失败归因降级）
@@ -299,6 +301,13 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     domain: 'security',
     role: 'system',
     detailKeys: ['name', 'path', 'source', 'reason'],
+    emitter: 'main',
+  },
+  // ADR-033：授权票据核验失败（tools:execute approved=true 无匹配 args 指纹票据）——安全事实可追溯
+  'security.approval_ticket_denied': {
+    domain: 'security',
+    role: 'system',
+    detailKeys: ['name', 'fingerprint', 'reason'],
     emitter: 'main',
   },
   'capability.checked': {

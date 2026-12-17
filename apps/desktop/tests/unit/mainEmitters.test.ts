@@ -52,6 +52,12 @@ const CHAT_SSE = [
   'data: [DONE]',
   '',
 ]
+// ADR-033：带 tool_call 的 SSE（gateway 解析完整 JSON 参数后 emit tool-call 给 renderer）
+const toolCallSse = (name: string, args: Record<string, unknown>) => [
+  `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name, arguments: JSON.stringify(args) } }] } }] })}`,
+  'data: [DONE]',
+  '',
+]
 let server: Server
 let mockOrigin = ''
 const received: Array<{ method: string; url: string; body: string }> = []
@@ -302,6 +308,14 @@ describe(
       expect(handler).toBeTypeOf('function')
       const projectRoot = '/tmp/nf-main-harness-proj'
       mkdirSync(projectRoot, { recursive: true })
+      // ADR-033：approved=true 需匹配 args 指纹票据（模型调用由流式 tool-call 自动签发；此处直接签）
+      const { getApprovalTicketStore } =
+        await import('../../src/main/approvalTicketStore.instance.js')
+      getApprovalTicketStore().issue({
+        sessionId: 'sess-bash-1',
+        name: 'bash',
+        args: { command: 'node -e "process.exit(1)"' },
+      })
 
       // node 命令失败（exit 1）→ 归因 node-runtime（首个命中 id）
       const r = (await handler!(
@@ -335,6 +349,11 @@ describe(
 
       // 不归因命令（ls 无输出 exit 1——不可构造 exit≠0 而不归因；用 `sh -c 'exit 3'`：
       // 命令文本不含 node/python/npm 关键词 → 不发 ledger 事件，但 tool.failed 照发）
+      getApprovalTicketStore().issue({
+        sessionId: 'sess-bash-1',
+        name: 'bash',
+        args: { command: "sh -c 'exit 3'" },
+      })
       const r2 = (await handler!(
         {},
         {
@@ -349,6 +368,92 @@ describe(
       const events2 = readEvents('sess-bash-1')
       expect(events2.filter((e) => e.type === 'capability.ledger_updated')).toHaveLength(1)
       expect(events2.filter((e) => e.type === 'tool.failed')).toHaveLength(2)
+      rmSync(projectRoot, { recursive: true, force: true })
+    })
+
+    // 2026-12-17 ADR-033（V2）：授权票据 args 指纹——流式 tool-call 签发 → tools:execute approved=true
+    // 须有指纹一致的未消费票据；参数被替换（批 A 跑 B）拒绝、不消费原票据并落审计事件。
+    it('ADR-033：流式 tool-call 签发票据 → tools:execute approved=true 核验 args 指纹（替换拒绝 + 审计）', async () => {
+      const { initTools } = await import('../../src/main/tools.js')
+      const { registerIpc } = await import('../../src/main/ipc.js')
+      const { setTimelineUserData, resetTimelineRuntimeState, timelineFile } =
+        await import('../../src/main/timelineLogger.js')
+      const { argsFingerprint } = await import('../../src/domain/approvalTicket.js')
+
+      rmSync(UD, { recursive: true, force: true })
+      mkdirSync(path.join(UD, 'config'), { recursive: true })
+      mkdirSync(path.join(UD, 'logs'), { recursive: true })
+      setTimelineUserData(UD)
+      resetTimelineRuntimeState()
+      initTools()
+      registerIpc()
+      const streamHandler = handlers.get('gateway:stream-chat')
+      const execHandler = handlers.get('tools:execute')
+      expect(streamHandler).toBeTypeOf('function')
+      expect(execHandler).toBeTypeOf('function')
+      const projectRoot = '/tmp/nf-main-harness-ticket-proj'
+      mkdirSync(projectRoot, { recursive: true })
+
+      const sent: Array<Record<string, unknown>> = []
+      const event = {
+        sender: { send: (_ch: string, payload: Record<string, unknown>) => sent.push(payload) },
+      }
+      const streamCall = async (command: string) => {
+        sent.length = 0
+        sseForNext = toolCallSse('bash', { command })
+        const r = (await streamHandler!(event, {
+          messages: [{ role: 'user', content: 'go' }],
+          sessionId: 'sess-ticket-1',
+        })) as { ok: boolean }
+        expect(r.ok).toBe(true)
+        const chunk = sent.find((p) => p.type === 'tool-call') as
+          { toolCall?: { name: string; args: Record<string, unknown> } } | undefined
+        expect(chunk?.toolCall).toEqual({ name: 'bash', args: { command } })
+      }
+      const exec = (command: string) =>
+        execHandler!(
+          {},
+          {
+            name: 'bash',
+            args: { command },
+            approved: true,
+            approvalSource: 'user',
+            rootPath: projectRoot,
+            sessionId: 'sess-ticket-1',
+          },
+        ) as Promise<{ ok: boolean; error?: string }>
+
+      // ① 流式发出 A → 签发票据 → 执行 A（同 args）放行一次；同 args 再次执行被拒（票据已消费、无票）
+      await streamCall('printf ticket-ok')
+      expect((await exec('printf ticket-ok')).ok).toBe(true)
+      const replay = await exec('printf ticket-ok')
+      expect(replay.ok).toBe(false)
+      expect(String(replay.error)).toContain('授权票据核验失败')
+
+      // ② 流式发出 A → 执行 B（参数被替换）→ 拒绝且不消费 A 的票据 → 执行 A 仍放行
+      await streamCall('printf ticket-ok')
+      const swapped = await exec('printf DIFFERENT')
+      expect(swapped.ok).toBe(false)
+      expect(String(swapped.error)).toContain('args 指纹不匹配')
+      expect((await exec('printf ticket-ok')).ok).toBe(true)
+
+      // ③ 两次拒绝各落一条 security.approval_ticket_denied（含 args 指纹）
+      const denied = readFileSync(timelineFile('sess-ticket-1'), 'utf-8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { type: string; detail?: Record<string, unknown> })
+        .filter((e) => e.type === 'security.approval_ticket_denied')
+      expect(denied).toHaveLength(2)
+      expect(denied[0]?.detail).toEqual({
+        name: 'bash',
+        fingerprint: argsFingerprint('bash', { command: 'printf ticket-ok' }),
+        reason: 'no-matching-approval-ticket',
+      })
+      expect(denied[1]?.detail).toMatchObject({
+        name: 'bash',
+        fingerprint: argsFingerprint('bash', { command: 'printf DIFFERENT' }),
+        reason: 'no-matching-approval-ticket',
+      })
       rmSync(projectRoot, { recursive: true, force: true })
     })
 

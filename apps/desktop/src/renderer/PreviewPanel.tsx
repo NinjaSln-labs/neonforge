@@ -48,20 +48,37 @@ export function PreviewPanel({
     let installOk = true
     if (!hasNodeModules) {
       setState({ phase: 'installing' })
-      const install = await exec(
-        'bash',
-        { command: installCommandFor(pm), dir: rootPath },
-        { rootPath, sessionId, approved: true, approvalSource: 'user' },
-      )
-      if (!install.ok) {
+      const installArgs = { command: installCommandFor(pm), dir: rootPath }
+      // ADR-033：UI 明示动作经 approval:request-ticket 申请 args 指纹票据——main 的
+      // tools:execute approved=true 只放行与票据指纹一致的调用（旧 bridge 无该通道时降级）。
+      const ticket = window.neonforge.approval?.requestTicket
+        ? await window.neonforge.approval.requestTicket('bash', installArgs, sessionId)
+        : ({ ok: true } as const)
+      if (!ticket.ok) {
         installOk = false
         setState({
           phase: 'failed',
           failure: classifyInstallFailure({
-            error: install.error,
-            output: typeof install.data === 'string' ? install.data : undefined,
+            error: ticket.error || '授权票据申请失败',
           }),
         })
+      } else {
+        const install = await exec('bash', installArgs, {
+          rootPath,
+          sessionId,
+          approved: true,
+          approvalSource: 'user',
+        })
+        if (!install.ok) {
+          installOk = false
+          setState({
+            phase: 'failed',
+            failure: classifyInstallFailure({
+              error: install.error,
+              output: typeof install.data === 'string' ? install.data : undefined,
+            }),
+          })
+        }
       }
     }
     if (!installOk) return

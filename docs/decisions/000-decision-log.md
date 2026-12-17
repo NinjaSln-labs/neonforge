@@ -41,3 +41,4 @@
 | 030 | 问题台账 7 态全部赋值（真实流程事实派生）+ 指标改按 JSONL 实际口径（新增 `task.started`/`task.written`）     | accepted | 2026-12-17 |
 | 031 | 启动页「<5 字 / 未识别意图 → 二选一芯片」（确定性分类 `startIntent.ts`；回车路径消歧，常驻按钮不变）         | accepted | 2026-12-17 |
 | 032 | `usage.period_closed` 周期结算：已结束自然月各关账一次（幂等持久化；启动/入账两触发点）                      | accepted | 2026-12-17 |
+| 033 | 授权票据 args 指纹（canonical JSON + djb2）：流式 tool-call 签票、`approved=true` 核销，防「批 A 跑 B」      | accepted | 2026-12-17 |

@@ -4,7 +4,7 @@
 
 > 2026-08-07 重新生成——事件目录基于无阶段目标驱动领域模型（02 领域模型 / 04 战术设计）。
 > 替代旧六阶段版（ContextEngine/Compaction/AgentChain 等产品流水线事件）。
-> **事件名权威（2026-08-16 第 16 轮审计 #1，2026-12-17 计数刷新）**：事件注册表实现（`timeline.ts` TIMELINE_EVENT_SPECS——当前 **96 事件**，含 2026-12-05 ADR-023 新增 `task.quick_authorized` / `plan.auto_confirmed` / `plan.quick_fallback` / `quick.authorization_skipped` / `completion.quick_resolved` 共 5 条快速路径事件，及 2026-12-17 ADR-030 新增 `task.started` / `task.written` 两条指标推导事件）为**事件名实现权威**；本文档为**语义视图**（触发时机/携带数据/消费方）——本文已按注册表补录全部实现事件（§1.3/§1.5/§1.6）并标注文档声明但注册表未实现事件的承接/别名——S1 扩展注册表（proposal/decision/completion/gate）时以注册表为准逐名登记。
+> **事件名权威（2026-08-16 第 16 轮审计 #1，2026-12-17 计数刷新）**：事件注册表实现（`timeline.ts` TIMELINE_EVENT_SPECS——当前 **97 事件**，含 2026-12-05 ADR-023 新增 `task.quick_authorized` / `plan.auto_confirmed` / `plan.quick_fallback` / `quick.authorization_skipped` / `completion.quick_resolved` 共 5 条快速路径事件，2026-12-17 ADR-030 新增 `task.started` / `task.written` 两条指标推导事件，及 2026-12-17 ADR-033 新增 `security.approval_ticket_denied` 一条授权票据拒绝事件）为**事件名实现权威**；本文档为**语义视图**（触发时机/携带数据/消费方）——本文已按注册表补录全部实现事件（§1.3/§1.5/§1.6）并标注文档声明但注册表未实现事件的承接/别名——S1 扩展注册表（proposal/decision/completion/gate）时以注册表为准逐名登记。
 
 ---
 

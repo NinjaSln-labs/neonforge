@@ -400,6 +400,15 @@ contextBridge.exposeInMainWorld('neonforge', {
         packageManager?: 'npm' | 'pnpm' | 'yarn'
       }>,
   },
+  // ADR-033（V2）：授权票据——UI 明示动作（安装预览等）在执行 approved=true 前申请 args 指纹票据
+  approval: {
+    requestTicket: (name: string, args: Record<string, unknown>, sessionId?: string) =>
+      ipcRenderer.invoke('approval:request-ticket', { name, args, sessionId }) as Promise<{
+        ok: boolean
+        fingerprint?: string
+        error?: string
+      }>,
+  },
   // D3（ADR-005）：PlannedFiles 三件套契约（权威在 main——落盘 userData；取代 files-approved/-reset）
   plannedFiles: {
     load: () => ipcRenderer.invoke('planned-files:load') as Promise<PlannedFilesPayload>,
