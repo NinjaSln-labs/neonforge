@@ -236,6 +236,22 @@ describe('validateTimelineEvent（注册表——A2 接入约束）', () => {
       validateTimelineEvent('tool.blocked', { name: 'write', gate: 'pending', reason: 'x' }),
     ).toEqual([])
   })
+  // 2026-12-17（ADR-030）：指标推导事件 task.started / task.written 登记 + 载荷契约。
+  it('ADR-030 指标事件：task.started / task.written 已登记且载荷校验通过', () => {
+    expect(validateTimelineEvent('task.started', { problemId: 'p1' })).toEqual([])
+    expect(validateTimelineEvent('task.started', { problemId: 'p1', rerun: true })).toEqual([])
+    expect(validateTimelineEvent('task.written', { problemId: 'p1', file: '/x/a.js' })).toEqual([])
+    expect(TIMELINE_EVENT_SPECS['task.started']).toMatchObject({
+      domain: 'task',
+      detailKeys: ['problemId', '?rerun'],
+    })
+    expect(TIMELINE_EVENT_SPECS['task.written']).toMatchObject({
+      domain: 'task',
+      detailKeys: ['problemId', 'file'],
+    })
+    // 必选字段缺失 → 警告（防事件载荷漂移）
+    expect(validateTimelineEvent('task.written', { problemId: 'p1' }).length).toBeGreaterThan(0)
+  })
   it('未登记事件 → 警告（防散落——A2 三步登记）', () => {
     const warns = validateTimelineEvent('custom-random-event', {})
     expect(warns.some((w) => w.includes('未登记'))).toBe(true)

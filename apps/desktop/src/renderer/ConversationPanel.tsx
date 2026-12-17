@@ -27,6 +27,7 @@ import { initialStuckState } from '../domain/agentLoop'
 import {
   isSideEffectAction,
   type CompletionClaim,
+  type PendingKind,
   type PlanProposal,
 } from '../domain/conversationState'
 // S2 提议解析/历史构建已随 P1-05 阶段 4b 迁入 useChatStream.ts / conversationHistory.ts
@@ -100,6 +101,14 @@ interface Msg {
 }
 export type { Msg }
 
+/** ADR-030（2026-12-17）：问题台账 7 态派生用的流程事实——由本组件从领域权威 stateRef
+ *  与消息流实时上报（MainWorkspace 据此写活动问题的 status，经 problemStore.deriveProblemStatus）。 */
+export interface ConversationFlowState {
+  pending: PendingKind
+  planConfirmed: boolean
+  failed: boolean
+}
+
 // P1-05 阶段 1：工具格式化/关键假设/协议信号/行动承诺判定已提取到 conversationFormat.tsx
 
 export default function ConversationPanel({
@@ -117,6 +126,7 @@ export default function ConversationPanel({
   onUserMessage,
   onPlanConfirmed,
   onTurnSettled,
+  onFlowChange,
   taskId,
   onPlanRejected,
   onTaskStateRestored,
@@ -146,6 +156,8 @@ export default function ConversationPanel({
   // 回写职责并入 onPlanConfirmed 的 PlanConfirmResult.goal）；prop 删除
   /** 2026-11-30：本回合收口（成功/失败）——队列任务据此收口（见 MainWorkspace.handleTurnSettled） */
   onTurnSettled?: (failed: boolean, ctx?: TurnSettledContext) => void
+  /** ADR-030（2026-12-17）：流程事实变化上报（pending/planConfirmed/failed）——问题台账 7 态派生用 */
+  onFlowChange?: (flow: ConversationFlowState) => void
   /** 2026-11-30：当前任务（问题台账 id）——用量条目按任务归属（spec usage-cost R1 此前 taskId 恒空） */
   taskId?: string | null
   /** P3b（ADR-024）：方案合并卡【确认执行】→ MainWorkspace 镜像/任务边界（消费 PlanConfirmResult） */
@@ -631,6 +643,29 @@ export default function ConversationPanel({
   onPlanConfirmedRef.current = onPlanConfirmed
   onTurnSettledRef.current = onTurnSettled
   taskIdRef.current = taskId ?? null
+
+  // ADR-030（2026-12-17）：流程事实上报——待决策 kind 与方案确认位读领域权威 stateRef（含快速路径
+  // 自动确认）；failed = 最后一条 assistant 消息为 error 且不是 cancelled（与失败包同一口径，
+  // 重试/新回合会替换该消息 → 自动回落）。用 key 去重：流式期间 messages 每 chunk 变化，
+  // 事实没变就不回调。
+  const lastFlowKeyRef = useRef('')
+  useEffect(() => {
+    let lastAssistant: Msg | null = null
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'assistant') {
+        lastAssistant = messages[i]
+        break
+      }
+    }
+    const pending = stateRef.current.pending
+    const planConfirmedNow = stateRef.current.planConfirmed
+    const failed =
+      lastAssistant?.status === 'error' && String(lastAssistant.error ?? '') !== 'cancelled'
+    const key = `${pending}|${planConfirmedNow ? 1 : 0}|${failed ? 1 : 0}`
+    if (lastFlowKeyRef.current === key) return
+    lastFlowKeyRef.current = key
+    onFlowChange?.({ pending, planConfirmed: planConfirmedNow, failed })
+  }, [messages, stateVersion, onFlowChange, stateRef])
 
   const addTrust = (args: Record<string, unknown>): void => {
     // 2026-08-06 安全漏洞（用户反馈「启动服务没弹授权卡」）：bash 点「允许并记住」→ trustPath('') fallback rootPath → 整个项目根被信任 → 后续所有 bash 绕过授权！

@@ -45,6 +45,8 @@ export type TimelineEventType =
   | 'task.resolution_confirmed' // 用户确认解决
   | 'task.resolution_rejected' // 用户还要改
   | 'task.files_produced' // 产出文件增量（与 tool.executed 分离——P2-05 去重）
+  | 'task.started' // 2026-12-17（ADR-030）：任务开始（指标口径——用户消息创建/复跑问题实例）
+  | 'task.written' // 2026-12-17（ADR-030）：任务首次写入成功（指标口径——每任务实例一次）
   // —— Conversation 聚合：会话级单一 PENDING（06 §3.2 核心）——
   | 'session.pending_set' // 卡弹出 → 会话进入 PENDING（载荷：kind）
   | 'session.pending_cleared' // 用户决策 → PENDING 解除
@@ -255,6 +257,11 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
   'task.resolution_confirmed': { domain: 'task', role: 'system', detailKeys: ['point', '?via'] },
   'task.resolution_rejected': { domain: 'task', role: 'system', detailKeys: ['point'] },
   'task.files_produced': { domain: 'task', role: 'tool', detailKeys: ['files'] },
+  // ADR-030（指标口径，docs/product/07-success-metrics.md §6）：任务开始 = 用户消息创建/复跑问题实例；
+  // ?rerun = 同标题复跑复用既有问题实例（新 Task 关联同一 Problem——problemId 相同）。
+  'task.started': { domain: 'task', role: 'system', detailKeys: ['problemId', '?rerun'] },
+  // ADR-030（指标口径）：同一任务实例第一次 write/edit 成功——每周完成写入的任务数 / 任务续时按其计数。
+  'task.written': { domain: 'task', role: 'system', detailKeys: ['problemId', 'file'] },
   'session.pending_set': { domain: 'session', role: 'system', detailKeys: ['kind'] },
   'session.pending_cleared': { domain: 'session', role: 'system', detailKeys: ['kind'] },
   'dialogue.loop_guard': { domain: 'session', role: 'system', detailKeys: ['rounds'] },

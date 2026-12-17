@@ -1,19 +1,28 @@
 import type { ReactElement } from 'react'
 import type { ProblemInstance, ProblemStatus } from './types'
-import { IconCheck, IconDot, IconPlus } from './icons'
+import { IconCheck, IconDot, IconPlus, IconX } from './icons'
 
 // 问题台账（ticket 06）：问题 = 一等公民 + 断点续做 + 复开
-// 2026-12-01 全量审计 D-9：状态收窄到实现真实产出的两种（执行中 / 已关闭）。
-// 原 7 态里「理解中/方案待确认/待你操作/已交付/失败可恢复」没有任何写入方，
-// 属于未落地的目标态——保留它们只会让 UI 承诺一个永远不出现的状态机。
+// 2026-12-17（ADR-030）：7 态全部由真实流程事实派生（problemStore.deriveProblemStatus →
+// MainWorkspace 状态派生 effect）——2026-12-01 D-9 曾因 5 态无写入方收窄到 2 态，现已补回写入方与测试。
 const STATUS_LABEL: Record<ProblemStatus, string> = {
+  understanding: '理解中',
+  'awaiting-plan': '方案待确认',
   executing: '执行中',
+  'awaiting-input': '待你操作',
+  delivered: '已交付',
   closed: '已关闭',
+  'failed-recoverable': '失败可恢复',
 }
 // 2026-08-03 B2 审计修复：状态圆点字符（●◉✓✕）→ SVG（颜色由 .nf-ledger__dot--<status> 控制，文本标签已双编码）
 const STATUS_DOT: Record<ProblemStatus, () => ReactElement> = {
+  understanding: () => <IconDot size={12} />,
+  'awaiting-plan': () => <IconDot size={12} />,
   executing: () => <IconDot size={12} />,
+  'awaiting-input': () => <IconDot size={12} />,
+  delivered: () => <IconDot size={12} />,
   closed: () => <IconCheck size={12} />,
+  'failed-recoverable': () => <IconX size={12} />,
 }
 
 export default function SessionPanel({

@@ -1,6 +1,7 @@
 # 07 — 产品成功指标（Success Metrics）
 
-> version: v1.3 · 2026-11-24（v1.2 · 2026-08-16；v1.1 · 2026-08-16；v1 · 2026-07-31）
+> version: v1.4 · 2026-12-17（v1.3 · 2026-11-24；v1.2 · 2026-08-16；v1.1 · 2026-08-16；v1 · 2026-07-31）
+> 修订（v1.4）：2026-12-17 ADR-030——指标口径统一为**本地 JSONL 实际口径**（时间线 + usage 两份 JSONL；无 SQLite events 表）；新增推导事件 `task.started` / `task.written`；§6 逐指标给出事件推导口径与采集现状（未采集项如实标注）。
 > 修订（v1.3）：2026-11-24 审计批次 4——数据来源改为**实际实现**（JSONL 时间线 + usage 记账）；逐项埋点现状标注（多数指标事件未接线，V1.5 延后，见 `00-product-design.md`「V1.5 明确延后」）。
 > 修订（v1.1）：意图确认重设计落地同步（第 5 轮产品文档审计 #1-#3）——补「确认交互质量」指标组（授权卡滞留率/方案修改率/证据核验通过率）+ 解决确认率（北极星口径对齐解决语义）+ 反指标澄清
 > 来源：write-spec 技能方法（leading/lagging）+ `.agents/product-marketing.md` 目标
@@ -34,7 +35,7 @@
 | **方案修改率**（确认交互质量——#1）                                                          | 方案卡被修改/重出（拒绝 kind=modify）的占比（意图对齐质量：过低=橡皮图章化、过高=方案质量差）                                                                               | **15-40%**（区间）  | Beta 起（decision.resolved 带 RejectReason.kind 埋点）                                                         |
 | **证据核验通过率**（确认交互质量——#1）                                                      | 完成声明中系统核验（verifyCompletion——只读命令代跑/diff 派生）通过占比；未通过 = `ok=false` / `evidence_missing`；混有 unverifiable 但已有一条 V1a 过 **算通过**（ADR-011） | **≥ 70%**           | Beta 起（verifyCompletion 埋点——含 completion.evidence_missing）                                               |
 
-**测量方法**：应用内事件埋点（本地统计，不上传；TokenTracker 扩展事件计数）——`task.started` / `task.written` / `diff.accepted` / `preheat.hit` + 非技术细分：`project.created_nondev` / `project.preview_started` / `diff.accepted_summary`（用户自报「不会写代码」时标记 segment）。确认交互指标（v1.1 新增）：`decision.requested/resolved`（含 RejectReason.kind——方案修改率）、`decision.requested(kind=approval)→decision.resolved` 时长（授权卡滞留率——2026-08-16 第 14 轮审计 #4：`approval.requested` 为埋点别名，事件目录以 `docs/domain/06-domain-events.md` 为准——授权请求出现 = decision.requested kind=approval）、`verifyCompletion` 通过/未通过（证据核验通过率——未通过打 `completion.evidence_missing`）。
+**测量方法**：本地 JSONL 事件（不上传；**无 SQLite events 表**）——时间线 `timeline-<session>.jsonl`（事件注册表 `src/domain/timeline.ts`，落盘 `src/main/timelineLogger.ts`）+ 用量 `usage.jsonl`（`src/main/usageStore.ts`）。逐指标的推导口径与采集现状见 §6。关键事件：`task.started`（任务开始——用户消息创建/复跑问题实例，ADR-030 新增）、`task.written`（同一任务实例首次 write/edit 成功，每任务一次，ADR-030 新增）、`task.plan_confirmed` / `plan.auto_confirmed`、`changeset.applied` / `changeset.reverted` / `changeset.reviewed`、`decision.requested` / `decision.resolved`、`proposal.completion` / `completion.evidence_missing`、`task.resolution_confirmed` / `completion.quick_resolved`。确认交互指标（v1.1 新增）：授权卡滞留率 = `decision.requested(kind=approval)` → `decision.resolved(point=approval)` 的 `ts` 差（2026-08-16 第 14 轮审计 #4：`approval.requested` 不是独立事件——事件名以 `docs/domain/06-domain-events.md` 与注册表为准）；方案修改率 = `decision.resolved(point=plan, action=reject)` 占比（`reason` 带 RejectReason）；证据核验通过率 = `proposal.completion` 与 `completion.evidence_missing` 的比值（未通过打 `completion.evidence_missing`）。
 
 **阈值依据说明（专家评审补强）**：非技术用户两阈值（≥50% 新建成功率 / ≥60% 任务完成率）为**经验初值**（类比低代码工具非技术用户独立完成基线），无竞品实测支撑——**Beta 期前 30 天校准**：若实际完成率 <30% 或 >85%，回查产品阻塞点（安装分支/改动说明可理解性）后重设阈值，并记录校准依据于本节。
 
@@ -75,11 +76,36 @@
 
 ## 6. 数据来源与工具
 
-**实现现状（2026-11-24 审计核实）**：
+**数据源（实际实现；2026-12-17 ADR-030 核准）**：
 
-- 事件埋点：**本地 JSONL**——时间线 `timeline-*.jsonl`（`src/domain/timeline.ts` 注册表，`src/main/timelineLogger.ts` 落盘）与用量 `usage.jsonl`（`src/main/usageStore.ts`）。**没有 SQLite `events` 表**（原文「对话/任务/用量已存 → 增加 events 表」是实现前的规划描述，已过期）。
-- 指标事件接线现状：`07` 所列 `task.started` / `task.written` / `diff.accepted` / `preheat.hit` / `project.created_nondev` / `project.preview_started` / `diff.accepted_summary` 在 `src` 中 **0 命中**（近似语义可由现有事件推导：`task.goal_confirmed` / `task.files_produced` / `plan.approved` / `changeset.applied`，但口径不同、未定义为指标）；`approval.requested` 别名不存在（授权卡以 `tool.failed needApproval:true` + 工具卡状态表达）。
-- 首 token 时延：产品运行时不测；已有独立探针基线（`docs/evals/baselines/2026-11-22-product-first-token-baseline.md` 等）。
-- 逐项埋点补齐与仪表视图列为 **V1.5 延后**（见 `00-product-design.md`「V1.5 明确延后」表）；在此之前，本文所列指标为**设计口径**而非已采集数据，不得对外宣称已有指标证据。
-- 问卷：Beta 期 PMF 问卷（NPS + 竞品迁移 + 推荐理由）；
-- 指标仪表：V1 不做 UI，开发期用脚本导出（基于上述 JSONL）；V1.1 视需要加「用量」视图扩展。
+- 时间线 JSONL：`timeline-<session>.jsonl`（`src/domain/timeline.ts` 注册表，`src/main/timelineLogger.ts` 落盘；每条带 `ts` ISO 时间戳、`session`、`type`、`role`、`detail`）。
+- 用量 JSONL：`usage.jsonl`（`src/main/usageStore.ts`——tokens / cost / `prompt_cache_hit_tokens`）。
+- **没有 SQLite `events` 表**（旧版「对话/任务/用量已存 → 增加 events 表」是实现前的规划描述，已过期）。指标仪表 V1 不做 UI——开发期用脚本读上述 JSONL 导出；V1.1 视需要扩展「用量」视图。
+
+**逐指标 JSONL 推导口径**：
+
+| 指标                                        | JSONL 推导口径                                                                                                                                                                | 现状                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| 北极星·每周完成写入的任务数                 | 按自然周统计 `task.written` 事件数（同一任务实例只发一次——ADR-030）                                                                                                           | ✅ 已接线（`MainWorkspace.handleToolResult`）                         |
+| 激活率                                      | 安装后 7 天内出现首个任务开始的会话占比：最早 `task.started`（或 `problem.created`/`problem.rerun`）`ts` − 安装日期（无安装事件，用首个 `timeline-*.jsonl` 文件创建时间近似） | ⚠️ 近似口径（无安装埋点）                                             |
+| 任务完成率                                  | 同一会话内 `task.started` 之后出现 `task.written` 的任务数 ÷ `task.started` 数（按会话内时序归属：`task.started` 后首个 `task.written` 归该任务）                             | ✅ 可推导                                                             |
+| 执行转化率                                  | 同一任务 `task.started` → `task.plan_confirmed`（含 `?via=quick`）或 `plan.auto_confirmed` → 随后出现 `task.written` 的占比                                                   | ✅ 可推导                                                             |
+| 缓存命中率                                  | `usage.jsonl` 的 `prompt_cache_hit_tokens` ÷ `prompt_tokens` 汇总（同 `usageStore.summary` 的 `cacheHitRate`）                                                                | ✅ 已采集                                                             |
+| 首字延迟                                    | 产品运行时不测——独立探针基线（`docs/evals/baselines/2026-11-22-product-first-token-baseline.md` 等）                                                                          | ⚠️ 探针基线（非运行时指标）                                           |
+| 任务平均耗时                                | 同一任务 `task.written.ts` − `task.started.ts` 的均值                                                                                                                         | ✅ 可推导                                                             |
+| 写入采用率                                  | `changeset.applied` 的 files 数 ÷（`changeset.applied` + `changeset.reverted` 的 files 数）；strict 档写后确认的拒绝另见 `changeset.reviewed(decision=rejected)`              | ✅ 可推导（标准档一体式写入直接 applied——无拒绝样本时按实际分布解读） |
+| 解决确认率                                  | （`task.resolution_confirmed` + `completion.quick_resolved`）数 ÷ `task.written` 数（完成任务中确认解决的占比）                                                               | ✅ 事件已接线（状态机派生 / 快速路径）                                |
+| 非技术用户新建成功率 / 非技术用户任务完成率 | 需 segment 标记（用户自报「不会写代码」）——当前**无 segment 字段**                                                                                                            | ❌ 未采集（无 segment）                                               |
+| 授权卡滞留率                                | 配对的 `decision.requested(kind=approval)` → `decision.resolved(point=approval)` 时长 >30s 的占比（按 `ts` 差）                                                               | ✅ 事件已接线                                                         |
+| 方案修改率                                  | `decision.resolved(point=plan, action=reject)` 数 ÷ `decision.resolved(point=plan)` 总数（`reason.kind` 区分原因）                                                            | ✅ 事件已接线                                                         |
+| 证据核验通过率                              | 1 − `completion.evidence_missing` 次数 ÷ `proposal.completion(ok=true)` 次数（完成声明未被打回的比例；同一声明被多次打回会多次计数）                                          | ✅ 可推导                                                             |
+
+**旧事件名处置（2026-11-24 审计列出的 0 命中项）**：
+
+- `task.started` / `task.written`：**已补**为指标推导事件（ADR-030，见上表）。
+- `diff.accepted` / `diff.accepted_summary`：不单列——口径并入 `changeset.reviewed(decision=approved)` 与 `changeset.applied`（标准档「全部接受并写入」= 一体式写入 → `changeset.applied`）。
+- `preheat.hit`：无独立事件——本地前缀复用只是 TaskPanel 展示（≠ Provider 缓存命中）；缓存命中率看 `usage.jsonl`。
+- `project.created_nondev` / `project.preview_started`：无 segment 且项目创建/预览无独立时间线事件 → 归入「未采集」（非技术细分）。
+- `approval.requested`：不存在该别名——授权请求出现 = `decision.requested(kind=approval)`。
+
+**纪律**：标 ❌/⚠️ 的指标不得对外宣称已有采集证据；问卷仍为 Beta 期 PMF 问卷（NPS + 竞品迁移 + 推荐理由）；指标仪表 V1 不做 UI，开发期用脚本导出（基于上述 JSONL）；V1.1 视需要加「用量」视图扩展。

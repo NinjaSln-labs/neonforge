@@ -76,7 +76,8 @@ test('发送问题 → 台账创建实例（问题 = 一等公民）', async ({ 
   await page.waitForTimeout(600)
   await expect(page.locator('.nf-ledger__item')).toHaveCount(1)
   await expect(page.locator('.nf-ledger__item')).toContainText('帮我整理发票文件')
-  await expect(page.locator('.nf-ledger__item')).toContainText('执行中')
+  // 2026-12-17（ADR-030）：创建初始态 = 理解中（未确认方案；旧断言「执行中」是 D-9 两态时代的默认值）
+  await expect(page.locator('.nf-ledger__item')).toContainText('理解中')
 })
 
 test('closed 问题复开 → 复跑（上次那个再跑一遍）', async ({ page }) => {

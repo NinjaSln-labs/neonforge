@@ -1,5 +1,6 @@
 // 问题台账存储（ticket 06）：ProblemInstance 创建/持久化——断点续做基础（基线 §21 问题实例持久化）
-import type { ProblemInstance, ProblemSnapshot } from './types'
+import type { PendingKind } from '../domain/conversationState'
+import type { ProblemInstance, ProblemSnapshot, ProblemStatus } from './types'
 
 export const PROBLEMS_KEY = 'nf-problems'
 // 2026-11-28 审计：上限单源——domain/problemLedger 的 PROBLEMS_MAX（原字面量重复，两处可漂移）
@@ -7,14 +8,15 @@ export { PROBLEMS_MAX } from '../domain/problemLedger'
 import { PROBLEMS_MAX as MAX } from '../domain/problemLedger'
 const PROBLEMS_MAX = MAX // 本地别名保持既有调用点不变
 
-// 发送消息 → 创建问题实例（title 截断 20 字；status 执行中；updatedAt 时分；快照 goal=首句）
+// 发送消息 → 创建问题实例（title 截断 20 字；status 理解中；updatedAt 时分；快照 goal=首句）
+// ADR-030：初始态 = understanding（分析/澄清阶段；方案卡出现后由 deriveProblemStatus 推进）。
 export function createProblem(text: string, sessionId?: string): ProblemInstance {
   const title = text.length > 20 ? text.slice(0, 20) + '…' : text
   const now = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
   return {
     id: `p${Date.now()}`,
     title,
-    status: 'executing',
+    status: 'understanding',
     updatedAt: now,
     updatedAtIso: new Date().toISOString(),
     revision: 1,
@@ -66,8 +68,39 @@ export function reopenProblemForRerun(
     ...(next.sessionId ? { sessionId: next.sessionId } : {}),
     updatedAt: next.updatedAt,
     updatedAtIso: next.updatedAtIso,
-    status: 'executing',
+    status: 'understanding',
   }
+}
+
+/** 问题台账 7 态派生（2026-12-17，ADR-030）——输入全是当前会话的真实流程事实：
+ *  - closed：交付包「确认问题关闭」（终态，用户消息复跑时才由 reopenProblemForRerun 重开）
+ *  - failed：最后一个 assistant 消息是错误（非 cancelled——对齐失败包口径）
+ *  - pending：会话级单一决策点（plan=方案卡 / approval·goal·system_clarify=待你操作 / resolution=已交付待确认）
+ *  - working：回合运行中；planConfirmed：方案确认位（卡片/文本/快速路径三通道同源）
+ *  - delivered：交付包就绪（deliveryPkg.status === 'delivered'）
+ * 优先级：closed > failed > 待决策 > 运行中/已交付 > 兜底（方案未确认=理解中；已确认=执行中）。
+ * 纯函数、无 IO——L1 可枚举全部 7 态。 */
+export interface ProblemFlowFacts {
+  closed: boolean
+  failed: boolean
+  pending: PendingKind
+  working: boolean
+  planConfirmed: boolean
+  delivered: boolean
+}
+
+export function deriveProblemStatus(flow: ProblemFlowFacts): ProblemStatus {
+  if (flow.closed) return 'closed'
+  if (flow.failed) return 'failed-recoverable'
+  if (flow.pending === 'plan') return 'awaiting-plan'
+  if (flow.pending === 'approval' || flow.pending === 'goal' || flow.pending === 'system_clarify') {
+    return 'awaiting-input'
+  }
+  if (flow.pending === 'resolution') return 'delivered'
+  if (flow.working) return flow.planConfirmed ? 'executing' : 'understanding'
+  if (flow.delivered) return 'delivered'
+  if (flow.planConfirmed) return 'executing'
+  return 'understanding'
 }
 
 // localStorage 加载（损坏数据忽略 → fallback；2026-08-15 Q9：旧版 authorized string[] 迁移为结构化 {tool, file}）

@@ -480,7 +480,7 @@ V1 仅深色主题。详细色值见 `product/03-design-tokens.md`。屏幕级�
 - 主工作区（问题台账 + 对话区 + 产物区交付包）
 - 问题闭环流（DoD 对齐（DoD 对齐 ⏸ V2——2026-08-15 裁决；V1 以解决确认卡（证据对账）+交付包为可验证闭环） → 执行 → 交付包验收 → 确认关闭）
 - 交付包（产物 + 验收对照逐项打勾 + 复跑入口 + 不装能指导）
-- 问题台账（活跃态 `executing`/`closed` + 复开/断点续做（V1 限制：消息+台账恢复、状态机不跨重启——V2 会话快照，2026-08-15 裁决）；其余 5 个设计态 V1.5 延后）
+- 问题台账（7 态全部赋值（2026-12-17，ADR-030——由真实流程事实派生：理解中/方案待确认/执行中/待你操作/已交付/已关闭/失败可恢复）+ 复开/断点续做（V1 限制：消息+台账恢复、状态机不跨重启——V2 会话快照，2026-08-15 裁决））
 - 0-1 交付流（无阶段确认驱动——目标确认 → 方案批准（PlanProposal）→ 解决确认（证据对账）——无固定阶段；分步确认/迭代可 demo）
 - 数字产物交付（文件整理/合并/转换/清洗 + 变更预览 + L3 授权）
 - 信任阶梯（L1 只读 / L3 逐次授权 + 快照回滚 / L4 低危委托；全量阶梯面板为 demo-only，V1.5 延后）
@@ -514,7 +514,7 @@ V1 仅深色主题。详细色值见 `product/03-design-tokens.md`。屏幕级�
 | Flow 6 真实 diff 供给（逐处审核 / 批注 / 键盘 / ConfirmStrip / 原子 apply）                                                                                                      | `01-user-flows.md` Flow 6、`02-components.md` §6   | **真实 diff 供给已落地（2026-12-15，ADR-026）**：变更项带 `diff`（基线↔写后内容），交付包开发者视图消费；strict 档写入后为「待确认（已写入）」（确认保留/拒绝并回滚，拒绝原因必填）。逐处键盘导航/批注回路/写前暂存（审核后统一写入）仍延后         |
 | 应用生命周期 Flow 8（上次项目恢复、退出暂存确认、崩溃恢复）                                                                                                                      | `01-user-flows.md` Flow 8                          | **已实现（2026-12-16，ADR-027）**：崩溃标记 + 自动恢复上次项目 + 恢复提示条；退出时有未决改动（pending 变更项）弹应用内确认「有 N 处改动待你确认」。文案如实标注「已写入」——V1.5 的写前暂存仍未实现，「已暂存未写入」不冒充                         |
 | 状态栏分支 / 「待审核 / 已暂存」计数                                                                                                                                             | `00-product-design.md` §五、`05-visual-spec.md`    | **分支名 + 待审核计数已落地（2026-12-15）**；待审核的**真实生产者**（strict 档写后确认）随 ADR-026 上线（2026-12-15）；已暂存计数通道预留、随 Flow 6 的写前暂存上线（写后确认≠暂存，不冒充）                                                        |
-| 问题台账 7 态全部赋值                                                                                                                                                            | `01-user-flows.md` Flow 5、`07-success-metrics.md` | 只写 `executing` / `closed`                                                                                                                                                                                                                         |
-| 指标埋点（`task.started` / `task.written` / `diff.accepted` / `preheat.hit` / `project.created_nondev` / `project.preview_started` / `diff.accepted_summary`；SQLite events 表） | `07-success-metrics.md`                            | 0 命中；实现为 JSONL（`timelineLogger.ts` / `usageStore.ts`），文档应改述 JSONL 口径                                                                                                                                                                |
+| 问题台账 7 态全部赋值                                                                                                                                                            | `01-user-flows.md` Flow 5、`07-success-metrics.md` | **已落地（2026-12-17，ADR-030）**：7 态全部由真实流程事实派生（`deriveProblemStatus` + MainWorkspace 派生 effect）；每态有生产者与测试（L1 派生矩阵 + L3 `ledgerStates.interaction.ts`）                                                            |
+| 指标埋点（`task.started` / `task.written` / `diff.accepted` / `preheat.hit` / `project.created_nondev` / `project.preview_started` / `diff.accepted_summary`；SQLite events 表） | `07-success-metrics.md`                            | **已处置（2026-12-17，ADR-030）**：文档改按 JSONL 实际口径（时间线 + usage 两份 JSONL，**无 SQLite events 表**）；新增推导事件 `task.started` / `task.written`；其余旧事件名映射与未采集项（非技术 segment）在 `07-success-metrics.md §6` 如实标注  |
 
 延后不等于删除：每项应在后续版本单独立项（含验收标准与测试承载）后再进入实现；在此之前，产品文档的新增段落不得把它们当作既有能力引用。

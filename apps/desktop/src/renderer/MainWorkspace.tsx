@@ -6,9 +6,11 @@ import SettingsPanel from './SettingsPanel'
 // 2026-08-07 无阶段重构 S4：DeliveryFlowPanel（阶段卡/推进按钮/STAGE_HINT）删除——阶段体系移除
 import OutputPanel from './OutputPanel'
 import ConversationPanel from './ConversationPanel'
+import type { ConversationFlowState } from './ConversationPanel'
 import type { DeliveryPackage, ProblemInstance, QueueEntry, QueueResult, QueueState } from './types'
 import {
   createProblem,
+  deriveProblemStatus,
   loadProblems,
   loadProblemsAuthoritative,
   saveProblems,
@@ -469,6 +471,22 @@ export default function MainWorkspace({
   const [working, setWorking] = useState(false)
   // 2026-08-04 审计修复（D2）：有待批准工具操作（授权卡）——状态栏提示（键盘用户感知，Shift+Tab 可回退到授权卡）
   const [pendingApproval, setPendingApproval] = useState(false)
+  // ADR-030（2026-12-17）：问题台账 7 态派生——ConversationPanel 上报的流程事实（待决策 kind /
+  // 方案确认位 / 失败）；与 working / deliveryPkg 合成后经 deriveProblemStatus 写活动问题状态。
+  const [convFlow, setConvFlow] = useState<ConversationFlowState>({
+    pending: 'none',
+    planConfirmed: false,
+    failed: false,
+  })
+  const onFlowChange = useCallback((flow: ConversationFlowState) => {
+    setConvFlow((prev) =>
+      prev.pending === flow.pending &&
+      prev.planConfirmed === flow.planConfirmed &&
+      prev.failed === flow.failed
+        ? prev
+        : flow,
+    )
+  }, [])
   // 2026-08-05 用户反馈 2：isActionPromise 状态栏提示（非侵入——不插入对话流）——模型说要做没动手时提示可回复「继续」
   const [actionHint, setActionHint] = useState<string | null>(null)
   const [chatKey, setChatKey] = useState(0)
@@ -510,6 +528,9 @@ export default function MainWorkspace({
     setSessionId(nextSession)
     sessionIdRef.current = nextSession
     setActiveProblem(null)
+    activeProblemRef.current = null
+    currentTaskRef.current = null
+    setConvFlow({ pending: 'none', planConfirmed: false, failed: false })
     // 2026-11-17 审查修复：新任务必须清空旧任务确认位/主进程计划清单/交付镜像——
     // 原仅换 sessionId + 清消息，新面板继承 goalConfirmed/planConfirmed，方案卡不弹、写入门提前放行。
     setGoalConfirmed(false)
@@ -578,6 +599,10 @@ export default function MainWorkspace({
       .finally(() => setProblemsHydrated(true))
   }, [])
   const [activeProblem, setActiveProblem] = useState<string | null>(null)
+  // ADR-030：活动问题镜像 + 当前任务记账。派生 effect 只改 activeProblemRef 指向的问题
+  // （切换选中不改写历史问题状态）；currentTaskRef 让 task.written 每个任务实例只发一次。
+  const activeProblemRef = useRef<string | null>(null)
+  const currentTaskRef = useRef<{ problemId: string; written: boolean } | null>(null)
   // 13 交付包联动：真实工具执行（write/edit）成功 → 收集变更 → 生成真实交付包（覆盖 demo）
   const [realChanges, setRealChanges] = useState<Array<{ file: string; op: string }>>([])
   // 2026-08-04 体验修复：真实文件变更 → 文件树/@mention 刷新（write 成功后用户看不到新文件的根因）
@@ -593,6 +618,13 @@ export default function MainWorkspace({
   const lastPromptRef = useRef<string | null>(null) // 最近用户输入——复跑 rerunPrompt 兜底
   const handleToolResult = (r: { name: string; file?: string; ok: boolean }) => {
     if (!r.ok || !r.file) return
+    // ADR-030（指标口径）：task.written = 同一任务实例首次 write/edit 成功（每周完成写入的任务数
+    // 的计数源；task.files_produced 仍由状态机按文件增量发——两者语义不同：这里每任务一次）。
+    const task = currentTaskRef.current
+    if (task && !task.written) {
+      task.written = true
+      tlog('task.written', { problemId: task.problemId, file: r.file })
+    }
     setRealChanges((prev) =>
       prev.some((c) => c.file === r.file)
         ? prev
@@ -758,11 +790,16 @@ export default function MainWorkspace({
     // 2026-08-04 修复：setActiveProblem 移出 setProblems updater（React 严格模式 updater 双调 + updater 内 setState 反模式——activeProblem 设置不可靠，导致目标确认回写台账失败）
     const inst = createProblem(text, sessionId)
     const dup = problems.find((x) => x.title === inst.title)
+    const targetId = dup ? dup.id : inst.id
+    activeProblemRef.current = targetId
+    currentTaskRef.current = { problemId: targetId, written: false }
     tlog(dup ? 'problem.rerun' : 'problem.created', {
-      problemId: dup ? dup.id : inst.id,
+      problemId: targetId,
       title: inst.title,
     })
-    setActiveProblem(dup ? dup.id : inst.id)
+    // ADR-030（指标口径）：任务开始 = 用户消息创建/复跑问题实例（同标题复跑标 rerun=true）。
+    tlog('task.started', { problemId: targetId, ...(dup ? { rerun: true } : {}) })
+    setActiveProblem(targetId)
     setProblems((prev) => {
       if (dup) {
         // 复跑/续做：保留快照（目标更新 + 记录待办）
@@ -803,10 +840,40 @@ export default function MainWorkspace({
   }, [problems, problemsHydrated])
   // 06 问题台账：选中问题——closed 复开 → 复跑（「上次那个再跑一遍」）
   const handleSelectProblem = (id: string) => {
+    activeProblemRef.current = id
     setActiveProblem(id)
     const p = problems.find((x) => x.id === id)
     if (p && p.status === 'closed') setRerunRequest(p.title)
   }
+  // ADR-030（2026-12-17）：问题台账 7 态赋值——把当前会话的真实流程事实（待决策 kind / 方案确认位 /
+  // 运行中 / 交付包就绪 / 失败包）派生为「当前活动问题」的 status 并写回台账。
+  // 边界：
+  //  - 只改 activeProblemRef 指向的问题（切换选中不重算/不改写历史问题——activeProblem 不在依赖里）；
+  //  - closed 是终态——派生永不覆盖 closed（复开只经 handleUserMessage → reopenProblemForRerun）；
+  //  - 派生只在事实变化时写（status 相同返回原数组，避免保存 effect 空转）。
+  useEffect(() => {
+    const pid = activeProblemRef.current
+    if (!pid) return
+    const delivered = deliveryPkg?.status === 'delivered'
+    setProblems((prev) => {
+      let changed = false
+      const next = prev.map((p) => {
+        if (p.id !== pid) return p
+        const status = deriveProblemStatus({
+          closed: p.status === 'closed',
+          failed: convFlow.failed,
+          pending: convFlow.pending,
+          working,
+          planConfirmed: convFlow.planConfirmed,
+          delivered,
+        })
+        if (status === p.status) return p
+        changed = true
+        return { ...p, status }
+      })
+      return changed ? next : prev
+    })
+  }, [convFlow, working, deliveryPkg])
   // BC-11：用户从任务队列点「开始」→ 切回对话并发送该任务标题（走既有 externalRequest 通道）
   // 2026-11-30 审计修复：记住是**哪一条**队列任务——本回合收口时要把它标完成/失败。
   // 原来任务开跑后队列条目永远停在 running（UI 的「失败」标签写不出来，还占着并发位）。
@@ -1164,6 +1231,7 @@ export default function MainWorkspace({
               onUserMessage={handleUserMessage}
               onPlanConfirmed={handlePlanConfirmed}
               onTurnSettled={handleTurnSettled}
+              onFlowChange={onFlowChange}
               taskId={activeProblem}
               onPlanRejected={handleExecutionRejected}
               onTaskStateRestored={handleTaskStateRestored}

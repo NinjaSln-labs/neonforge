@@ -587,13 +587,18 @@ export interface DeliveryPackage {
 
 // 问题台账（ticket 06：问题 = 一等公民 + 断点续做 + 复开）
 //
-// 2026-12-01 全量审计 D-9：原类型声明 7 态，实现只产出 2 态（executing 创建/复跑、
-// closed 交付包关闭同步）——「理解中/方案待确认/待你操作/已交付/失败可恢复」从来没有任何
-// 写入方，UI 上永远不可见。7 态属于未落地的目标态，先删到实现真实产出的集合；
-// 若将来要把流程态接进来，应同时给出写入方与测试，而不是只扩类型。
+// 2026-12-01 全量审计 D-9 曾把 7 态收窄到 2 态（其余 5 态当时没有任何写入方）。
+// 2026-12-17（ADR-030）7 态重新全部赋值：由 problemStore.deriveProblemStatus 从真实流程事实
+// （待决策 kind / 方案确认位 / 运行中 / 交付包就绪 / 失败包）派生，写入方 = MainWorkspace 的
+// 状态派生 effect；每个状态都有真实生产者与测试（problemStore.test.ts + ledgerStates.interaction.ts）。
 export type ProblemStatus =
-  | 'executing' // 用户消息创建/复跑时的默认态（problemStore.createProblem/reopenProblemForRerun）
-  | 'closed' // 交付包「确认关闭」同步（MainWorkspace.handleProblemClosed）
+  | 'understanding' // 已创建/复跑，方案未确认且无待决策（分析中/被拒绝后重拟）
+  | 'awaiting-plan' // 方案卡待决策（pending === 'plan'）
+  | 'executing' // 方案已确认（或执行中）；含批准后继续执行
+  | 'awaiting-input' // 待你操作：授权卡 / 强制澄清卡 / 旧目标卡待决策
+  | 'delivered' // 交付包就绪（或解决确认卡待决策）
+  | 'closed' // 交付包「确认关闭」同步（终态；复跑由 handleUserMessage 重开）
+  | 'failed-recoverable' // 回合失败（失败包出现）——可重试/换方案/回滚
 // 会话级状态快照（基线 §21 断点续做深度——目标/已决策/已授权/待办；2026-08-02 增强）
 export interface ProblemSnapshot {
   goal: string // 目标（用户问题第一句）
