@@ -133,6 +133,8 @@ describe('ApprovalTicketStore（签发/核销/幂等/持久化/损坏容忍/上�
     expect(store.consume({ sessionId: 's1', name: 'bash', args: { command: 'ls' } })).toBe(true)
   })
 
+  // 205 次 issue = 205 次同步原子写；Mac 全量 L1 并发下可能超过默认 5s（2026-12-17 实测 timeout），
+  // 与进程类重测试同口径给 30s。
   it('超过上限丢弃最旧条目（防未消费票据无限膨胀）', () => {
     const store = new ApprovalTicketStore(FILE)
     for (let i = 0; i < MAX_APPROVAL_TICKETS + 5; i++) {
@@ -147,7 +149,7 @@ describe('ApprovalTicketStore（签发/核销/幂等/持久化/损坏容忍/上�
         args: { path: `/f${MAX_APPROVAL_TICKETS + 4}` },
       }),
     ).toBe(true)
-  })
+  }, 30000)
 
   it('validateApprovalTickets：过滤非数组/缺字段/非法计数', () => {
     expect(validateApprovalTickets(null)).toEqual([])
