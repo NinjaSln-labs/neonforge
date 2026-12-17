@@ -4,6 +4,8 @@
 > 对应：`docs/domain/04-tactical-design.md` §5（ITaskRepository：「**V2 必做**：会话快照（含状态机序列化）持久化——**与 compaction 摘要上下文的基准一致性为 V2 实现前置约束**」）
 > 本文件为**只读调研 + 方案方向**——不实现（V2 排期后按 spec-first）
 
+> **落地状态（2026-12-17）**：V2-1 摘要固化已由 ADR-022 E 以「压缩标记」实现（`conversationArchive.ts` + `useMessageStore` 随会话存档持久化 `compaction: {summary, atMsgId, at}`，原计划的 `appendix.summary`/`nf-summary-<sessionId>` 未采用）；V2-2/V2-3 状态机快照与恢复时序由 ADR-013（`taskSnapshot.ts` + 恢复 effect）落地；V2-4 基准一致性断言本次补齐（`compactionRework.interaction.ts` 两例：恢复逐字复用固化摘要/不重压 + 边界失效降级）。
+
 ## 1. 现状（证据链）
 
 ### 1.1 Compaction 链路（compact.ts + ConversationPanel）

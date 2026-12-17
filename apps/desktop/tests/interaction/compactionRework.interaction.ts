@@ -63,6 +63,9 @@ async function seedTokenHeavy(page: import('@playwright/test').Page, key = 'nf-s
  */
 const compactStubInit = `
   window.__nfCompactCalls = 0;
+  // V2-4：每次页面加载（含 reload）一个唯一 nonce——若恢复路径错误地重压，
+  // 新摘要会带不同 nonce，逐字比较即转红（不只靠 __nfCompactCalls 计数）。
+  window.__nfCompactNonce = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   window.__nfCompactFirstRole = null;
   bridge.compaction = {
     compact: async (history) => {
@@ -70,7 +73,7 @@ const compactStubInit = `
       window.__nfCompactFirstRole = history && history[0] ? history[0].role : null;
       return {
         ok: true,
-        summary: '五节摘要：目标是对账脚本；方案已确认；已完成 20 轮读取。',
+        summary: '五节摘要#' + window.__nfCompactCalls + '·' + window.__nfCompactNonce + '：目标是对账脚本；方案已确认；已完成 20 轮读取。',
         kept: history.slice(-6),
         scrubbedChars: 100,
         originalChars: 1000,
@@ -168,4 +171,127 @@ test('ADR-022 E：压缩标记随存档持久化——重开项目后请求历�
       { timeout: 10000 },
     )
     .toBe(true)
+})
+
+// V2-4（2026-12-17）：快照摘要基准一致性断言——session-snapshot-v2-research.md 的
+// 「恢复用固化、禁止恢复路径重压」从「包含五节摘要」升级为**逐字比较 + 计数为零**：
+//   - 压缩当轮请求里的摘要行 = 固化摘要原文（前缀 + summary）；
+//   - reload 恢复本身不调压缩；下一轮请求的摘要行与压缩当轮逐字相同；
+//   - 存档中的标记摘要未被重写；UI 存档完整。
+// 桩摘要在每次页面加载带唯一 nonce（见 compactStubInit）——恢复路径若重压会生成新 nonce。
+test('V2-4 摘要基准固化：恢复逐字复用固化摘要、恢复路径不重压', async ({ page }) => {
+  const h = await installMockBridge(page, {
+    project: 'open',
+    capture: { sentMsgs: true },
+    defaultRound: [chunk.content('收到'), chunk.done()],
+    extraInit: compactStubInit,
+  })
+  await seedTokenHeavy(page)
+  await gotoStart(page)
+  await page.getByRole('button', { name: '打开已有项目' }).click()
+  await expect(page.locator('.nf-chat')).toBeVisible()
+
+  await sendChat(page, '继续')
+  await expect.poll(() => h.readCapture<number>('__nfCompactCalls'), { timeout: 10000 }).toBe(1)
+  await expect(page.locator('body')).toContainText('收到', { timeout: 10000 })
+  const storedSummary = await page.evaluate((key) => {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    return (JSON.parse(raw) as { compaction?: { summary?: string } }).compaction?.summary ?? null
+  }, 'nf-session:/test')
+  expect(storedSummary).toContain('五节摘要#1·')
+
+  const SENT_PREFIX = '对话早期摘要（压缩）：\n'
+  const sentBefore =
+    (await h.readCapture<Array<{ role: string; content: string | null }>>('__nfSentMsgs')) ?? []
+  expect(sentBefore[1]?.role).toBe('system')
+  expect(sentBefore[1]?.content).toBe(SENT_PREFIX + storedSummary)
+  expect(sentBefore.length).toBeLessThan(40)
+
+  // 重开项目（同一 rootPath）→ 恢复；恢复与下一轮发送都不应重压。
+  await page.reload()
+  await gotoStart(page)
+  await page.getByRole('button', { name: '打开已有项目' }).click()
+  await expect(page.locator('.nf-chat')).toBeVisible()
+  await page.waitForTimeout(800)
+  expect(await h.readCapture<number>('__nfCompactCalls')).toBe(0)
+
+  await sendChat(page, '接着来')
+  await expect
+    .poll(
+      async () => {
+        const msgs =
+          (await h.readCapture<Array<{ role: string; content: string | null }>>('__nfSentMsgs')) ??
+          []
+        return msgs.length > 0
+      },
+      { timeout: 10000 },
+    )
+    .toBe(true)
+  const sentAfter =
+    (await h.readCapture<Array<{ role: string; content: string | null }>>('__nfSentMsgs')) ?? []
+  // 负对照：恢复路径不载入存档标记（compactionMarkerRef 保持 null）→ 全量 20 轮超阈值 →
+  // 再次压缩（__nfCompactCalls=1、摘要带新 nonce）→ 以下断言红。
+  expect(await h.readCapture<number>('__nfCompactCalls')).toBe(0)
+  expect(sentAfter.length).toBeLessThan(40)
+  expect(sentAfter[1]?.role).toBe('system')
+  expect(sentAfter[1]?.content).toBe(sentBefore[1]?.content)
+  expect((sentAfter[1]?.content ?? '').includes(storedSummary ?? '\u0000')).toBe(true)
+
+  // 存档里的标记摘要未被重写；UI 存档完整（工具卡 20 张都在）。
+  const storedAfter = await page.evaluate((key) => {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    return (JSON.parse(raw) as { compaction?: { summary?: string } }).compaction?.summary ?? null
+  }, 'nf-session:/test')
+  expect(storedAfter).toBe(storedSummary)
+  await page.waitForTimeout(500)
+  expect(await page.locator('.nf-toolcall').count()).toBe(ROUNDS)
+})
+
+// V2-4 降级路径：存档里的标记边界已不在（旧数据 / 存档被换过）→ 丢弃标记、全量发送、
+// 不注入「假摘要」（不能拿一条对应别的历史的摘要继续用）。
+test('V2-4 降级：标记边界失效 → 丢弃标记、全量发送、不注入假摘要', async ({ page }) => {
+  const h = await installMockBridge(page, {
+    project: 'open',
+    capture: { sentMsgs: true },
+    defaultRound: [chunk.content('好'), chunk.done()],
+    extraInit: compactStubInit,
+  })
+  await page.addInitScript(() => {
+    const key = 'nf-session:/test'
+    if (localStorage.getItem(key)) return
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 2,
+        messages: [
+          { id: 'u-1', role: 'user', content: '种子消息一' },
+          { id: 'a-1', role: 'assistant', content: '种子回复一' },
+        ],
+        compaction: {
+          summary: '旧固化摘要不应被注入',
+          atMsgId: 'ghost-id',
+          at: '2026-12-01T00:00:00.000Z',
+        },
+      }),
+    )
+  })
+  await gotoStart(page)
+  await page.getByRole('button', { name: '打开已有项目' }).click()
+  await expect(page.locator('.nf-chat')).toBeVisible()
+  await sendChat(page, '接着来')
+  await expect
+    .poll(async () => ((await h.readCapture<Array<unknown>>('__nfSentMsgs')) ?? []).length > 0, {
+      timeout: 10000,
+    })
+    .toBe(true)
+  const sent =
+    (await h.readCapture<Array<{ role: string; content: string | null }>>('__nfSentMsgs')) ?? []
+  expect(await h.readCapture<number>('__nfCompactCalls')).toBe(0)
+  expect(sent.some((m) => (m.content ?? '').includes('旧固化摘要不应被注入'))).toBe(false)
+  expect(sent.some((m) => m.role === 'user' && (m.content ?? '').includes('种子消息一'))).toBe(true)
+  expect(sent.some((m) => m.role === 'assistant' && (m.content ?? '').includes('种子回复一'))).toBe(
+    true,
+  )
 })
