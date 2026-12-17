@@ -115,3 +115,11 @@
     采纳为标记，调用方本轮不压缩下次重试），失败落 `conversation.compaction_failed`
     时间线事件（此前失败在时间线上完全无痕）。L1 `tests/unit/gatewaySummarize.test.ts`
     锁住（负对照：去掉 finish 检查 → 红）。
+- 2026-12-17 V2-4 基准一致性断言补齐（`docs/design/session-snapshot-v2-research.md` 收口）：
+  L3 `compactionRework.interaction.ts` 新增 2 例——① **恢复逐字复用固化摘要、恢复路径不重压**：
+  压缩当轮请求摘要行 = 前缀 + 固化摘要；reload 恢复本身与下一轮发送后 `__nfCompactCalls`
+  均为 0；下一轮摘要行与压缩当轮逐字相同；存档中的标记摘要未被改写、UI 工具卡完整。
+  桩摘要带**每次页面加载唯一 nonce**——恢复路径若重压会生成新 nonce（负对照：恢复不载入
+  存档标记 → 全量 20 轮重压 → `__nfCompactCalls` 1 → 红）。② **降级路径**：存档标记边界
+  失效（旧数据/存档被换）→ 丢弃标记、全量发送、不注入「假摘要」（负对照：跳过
+  `isMarkerUsable` 边界校验 → 假摘要被注入 → 红）。
