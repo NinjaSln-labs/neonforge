@@ -50,6 +50,7 @@ import {
 import { getBudgetStore } from './budgetStore.instance.js'
 import { getPriceStore } from './priceStore.instance.js'
 import { getUsageStore } from './usageStore.instance.js'
+import { runUsagePeriodClose } from './usagePeriodClose.js'
 import { getAcceptanceStore } from './acceptanceStore.instance.js'
 import { getProblemLedgerStore } from './problemLedgerStore.instance.js'
 import {
@@ -159,6 +160,12 @@ export function registerIpc(): void {
           detail: { limit: settings.limitUsd, spent: state.spent },
         })
       }
+    }
+    // ADR-032：周期结算——应用开着跨月时，新月份的首条用量入账即把上一周期关账（幂等）。
+    try {
+      runUsagePeriodClose()
+    } catch {
+      /* 周期结算失败不阻断用量入账 */
     }
   }
   /** 辅助请求（压缩摘要等）入账：与主流同一张台账、同一套预算判定。 */
