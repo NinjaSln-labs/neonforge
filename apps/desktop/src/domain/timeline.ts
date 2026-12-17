@@ -99,7 +99,7 @@ export type TimelineEventType =
   // —— 用量与成本（BC-12）——
   | 'usage.recorded' // Provider 真实 usage 已入账（tokens/cost）
   | 'usage.budget_threshold_reached' // 周期预算达阈值（默认提醒一次；不硬中断）
-  | 'usage.period_closed' // 周期结算（V2 预留——ADR-019）
+  | 'usage.period_closed' // 周期结算（ADR-032：已结束自然月关账，main 启动/入账后检查）
   // —— ChangeSet（BC-10）——
   | 'changeset.proposed' // 变更集产生（真实变更记录）
   | 'changeset.reviewed' // 用户审核变更项
@@ -342,7 +342,8 @@ export const TIMELINE_EVENT_SPECS: Record<TimelineEventType, TimelineEventSpec> 
     detailKeys: ['limit', 'spent'],
     emitter: 'main',
   },
-  // 2026-11-28 审计：保留登记（V2 周期结算预留——见 ADR-019）
+  // 2026-11-28 审计保留登记（V2 周期结算预留——见 ADR-019）；2026-12-17 ADR-032 落地：
+  // main 启动/用量入账后检查——已结束未关账的自然月各发一次（total = 该周期 summarizeUsage）
   'usage.period_closed': {
     domain: 'usage',
     role: 'system',

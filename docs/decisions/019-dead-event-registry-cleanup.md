@@ -30,3 +30,4 @@
 - 若 V1.5 实装变更审核，`changeset.reviewed` 的登记仍在（事件名稳定）；`plan.rejected` 若未来出现「按清单逐项拒绝」的独立语义，应新登记而非复用旧名。
 - **后续（2026-11-29）**：`changeset.reviewed` 已接线——`changeset:review` IPC 端点 + `ChangeSetService.review()` + `DeliveryPanel` 逐项 批准/拒绝（拒绝原因必填）。**但需明确记录**：生产路径目前**不产生可审核项**——`recordMutation` 记录变更即置 `status: 'applied'`（写前已授权），`createChangeSet` 的 `pending` 分支在生产无调用方；`reviewItem` 因此收紧为「只有 pending 项可审核」，对已应用项明确报错而不是改写成 approved（否则可把真实变更降级为待应用，绕过授权事实）。UI/事件/IPC 已就绪，待 Flow 6（V1.5 真实 diff 供给）落地后才会在真实链路上可见。`usage.period_closed` 仍为 V2 预留。
 - `dialogue.needs_human` 删除不等于 ADR-010 三级设计作废：三级语义（强制卡被拒后的人工接管）当前由 `stuck.needs_human` + 状态栏提示承载；若未来恢复独立的对话级三级路径，应新立 ADR。
+- **后续（2026-12-17）**：`usage.period_closed` 已由 ADR-032 接线（已结束自然月关账 + 幂等持久化，main 启动/入账后检查）——ADR-019 保留的两个登记（`changeset.reviewed`、`usage.period_closed`）至此全部清零。`docs/ddd-rebuild` 中的事件清单为历史语义视图，当前权威仍为 `timeline.ts`。

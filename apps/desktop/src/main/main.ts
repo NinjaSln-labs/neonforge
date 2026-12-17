@@ -15,6 +15,7 @@ import { setTimelineUserData, drainTimelineDlq, drainTimelineOutbox } from './ti
 import { drainStateTransactions } from './stateTransaction.instance.js'
 import { getLifecycleStore } from './lifecycleStore.instance.js'
 import { getQuitGuard } from './quitGuard.instance.js'
+import { runUsagePeriodClose } from './usagePeriodClose.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -163,6 +164,12 @@ if (!gotTheLock) {
     // 2026-08-04 体验修复：隐藏默认应用菜单（全屏时顶部不再显示「Electron」菜单栏——产品化；Cmd+Q/Cmd+C 等系统快捷键仍由窗口/系统兜底）
     Menu.setApplicationMenu(null)
     registerIpc()
+    // ADR-032：周期结算——启动时把已结束且未关账的自然月各结算一次（应用关着时跨月）
+    try {
+      runUsagePeriodClose()
+    } catch (e) {
+      console.error('[usage-period] 周期结算检查失败', e)
+    }
     createWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
